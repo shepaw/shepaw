@@ -1,13 +1,17 @@
 import 'package:uuid/uuid.dart';
 
 import '../models/instruction_set.dart';
+import '../storage/instruction_documents.dart';
+import '../storage/store_service.dart';
 import 'local_database_service.dart';
 import 'she_service.dart';
 
 /// 指令集业务服务：管理可复用的任务指令。
 ///
 /// 每个指令记录生成它的 agent（[InstructionSet.ownerAgentId]），
-/// 执行时自动路由回该 agent。存储于 `shepaw.db` 的 `instruction_sets` 表。
+/// 执行时自动路由回该 agent。已配对主机时，权威在储物袋
+/// `instruction:<id>`，和主机惜宝的 `instructions save` 是同一份；
+/// 没配对时仍落在 `shepaw.db` 的 `instruction_sets` 表。
 ///
 /// 使用单例模式，与项目其他服务保持一致。
 class InstructionSetService {
@@ -27,8 +31,14 @@ class InstructionSetService {
   /// 列出全部指令，可按 owner 过滤（更新时间倒序）。
   /// 每次读取都会确保内置系统指令存在（幂等）。
   Future<List<InstructionSet>> list({String? ownerAgentId}) async {
-    await seedSystemInstructions();
-    return _db.queryAllInstructionSets(ownerAgentId: ownerAgentId);
+    final docs = await _documents();
+    if (docs == null) {
+      await seedSystemInstructions();
+      return _db.queryAllInstructionSets(ownerAgentId: ownerAgentId);
+    }
+    await _migrateSqlite(docs);
+    await _seedPouch(docs);
+    return docs.list(ownerAgentId: ownerAgentId);
   }
 
   /// 播种内置系统指令（幂等：按名称查询，不存在才创建）。
@@ -78,11 +88,28 @@ class InstructionSetService {
       : item.content;
 
   /// 按主键查询。
-  Future<InstructionSet?> getById(String id) => _db.queryInstructionSetById(id);
+  Future<InstructionSet?> getById(String id) async {
+    final docs = await _documents();
+    if (docs == null) return _db.queryInstructionSetById(id);
+    final found = await docs.getById(id);
+    if (found != null) return found;
+    final legacy = await _db.queryInstructionSetById(id);
+    if (legacy == null) return null;
+    await docs.putIfNameAbsent(legacy);
+    return await docs.getById(legacy.id) ?? legacy;
+  }
 
   /// 按唯一名称查询。
-  Future<InstructionSet?> getByName(String name) =>
-      _db.queryInstructionSetByName(name);
+  Future<InstructionSet?> getByName(String name) async {
+    final docs = await _documents();
+    if (docs == null) return _db.queryInstructionSetByName(name);
+    final found = await docs.getByName(name);
+    if (found != null) return found;
+    final legacy = await _db.queryInstructionSetByName(name);
+    if (legacy == null) return null;
+    await docs.putIfNameAbsent(legacy);
+    return await docs.getByName(name) ?? legacy;
+  }
 
   /// 新建指令。name 已存在时抛 [InstructionSetNameTaken]（CLI 应引导更新）。
   Future<InstructionSet> create({
@@ -99,6 +126,27 @@ class InstructionSetService {
     if (content.trim().isEmpty) {
       throw ArgumentError('instruction content cannot be empty');
     }
+    final docs = await _documents();
+    if (docs != null) {
+      if (await docs.getByName(trimmedName) != null) {
+        throw InstructionSetNameTaken(trimmedName);
+      }
+      try {
+        return await docs.create(
+          name: trimmedName,
+          description: description,
+          content: content,
+          ownerAgentId: ownerAgentId,
+          ownerAgentName: ownerAgentName,
+        );
+      } on StateError catch (error) {
+        if (error.toString().contains('name taken')) {
+          throw InstructionSetNameTaken(trimmedName);
+        }
+        rethrow;
+      }
+    }
+
     final existing = await _db.queryInstructionSetByName(trimmedName);
     if (existing != null) {
       throw InstructionSetNameTaken(trimmedName);
@@ -131,9 +179,34 @@ class InstructionSetService {
     String? ownerAgentId,
     String? ownerAgentName,
   }) async {
-    final existing = await _db.queryInstructionSetById(id);
+    final docs = await _documents();
+    final existing = docs != null
+        ? await getById(id)
+        : await _db.queryInstructionSetById(id);
     if (existing == null) {
       throw StateError('instruction not found: $id');
+    }
+    if (docs != null) {
+      final newName = (name ?? existing.name).trim();
+      if (newName.isEmpty) {
+        throw ArgumentError('instruction name cannot be empty');
+      }
+      if (newName != existing.name &&
+          (await docs.getByName(newName))?.id != null &&
+          (await docs.getByName(newName))!.id != id) {
+        throw InstructionSetNameTaken(newName);
+      }
+      final clearDescription =
+          description != null && _clean(description) == null;
+      return docs.update(
+        id: id,
+        name: name,
+        description: description,
+        content: content,
+        ownerAgentId: ownerAgentId,
+        ownerAgentName: ownerAgentName,
+        clearDescription: clearDescription,
+      );
     }
 
     final newName = (name ?? existing.name).trim();
@@ -179,7 +252,41 @@ class InstructionSetService {
 
   /// 删除指令。
   Future<void> delete(String id) async {
+    final docs = await _documents();
+    if (docs != null) await docs.delete(id);
     await _db.deleteInstructionSet(id);
+  }
+
+  Future<InstructionDocuments?> _documents() async {
+    final store = await StoreService.instance.scopeStoreOrNull();
+    if (store == null) return null;
+    return InstructionDocuments(store);
+  }
+
+  /// 把还只在 SQLite 里的旧指令抄进储物袋。同名已在袋子里则保留袋子那份。
+  Future<void> _migrateSqlite(InstructionDocuments docs) async {
+    try {
+      final rows = await _db.queryAllInstructionSets();
+      for (final row in rows) {
+        await docs.putIfNameAbsent(row);
+      }
+    } catch (_) {
+      // 迁移失败不挡住这次读取；下次列表会再试。
+    }
+  }
+
+  Future<void> _seedPouch(InstructionDocuments docs) async {
+    try {
+      if (await docs.getByName(systemInstructionName) != null) return;
+      await docs.create(
+        name: systemInstructionName,
+        content: systemInstructionContent,
+        ownerAgentId: SheService.sheId,
+        ownerAgentName: SheService.sheName,
+      );
+    } catch (_) {
+      // 播种失败不阻塞指令集列表。
+    }
   }
 
   String? _clean(String? value) {

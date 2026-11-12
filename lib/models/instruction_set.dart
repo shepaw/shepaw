@@ -25,7 +25,7 @@ class InstructionSet {
   final int createdAt;
   final int updatedAt;
 
-  /// 储物袋约定路径（近期列表用；权威仍在 SQLite，尚未整区落盘）。
+  /// 旧的近期列表路径。已配对时权威在 `instruction:<id>`，不在这条路径上。
   String get relPath => 'sets/$id.json';
 
   static bool isRecordPath(String path) {
@@ -75,9 +75,8 @@ class InstructionSet {
       InstructionSet(
         id: id,
         name: name ?? this.name,
-        description: clearDescription
-            ? null
-            : (description ?? this.description),
+        description:
+            clearDescription ? null : (description ?? this.description),
         content: content ?? this.content,
         ownerAgentId: ownerAgentId ?? this.ownerAgentId,
         ownerAgentName: ownerAgentName ?? this.ownerAgentName,
