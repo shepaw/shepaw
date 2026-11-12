@@ -143,12 +143,17 @@ class _AgentStorageBagScreenState extends State<AgentStorageBagScreen> {
     }
   }
 
-  /// 本机 Agent 的认知在 v3 的 `agent:<owner>` scope 里。
-  void _openAgentScope(String owner, {required String title}) {
+  /// 本机 Agent 的认知、自己的工具都在 v3 的 `agent:<owner>` scope 里。
+  void _openAgentScope(
+    String owner, {
+    required String title,
+    String initialPath = '',
+  }) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => PouchScopeBrowserScreen(
           initialScope: MemoryPaths.scopeFor(owner),
+          initialPath: initialPath,
           title: '${widget.displayName} · $title',
         ),
       ),
@@ -269,12 +274,18 @@ class _AgentStorageBagScreenState extends State<AgentStorageBagScreen> {
             icon: Icons.build_outlined,
             title: l10n.storage_spaceTools,
             subtitle: l10n.agentBag_toolsHint,
-            onTap: () => _openSpace(
-              space: StoreSpace.tools,
-              path:
-                  '${StoreSpace.toolsAgentsDir}/${RuntimePaths.sanitizeSegment(owner)}',
-              title: l10n.storage_spaceTools,
-            ),
+            onTap: _preferLocalCache
+                ? () => _openSpace(
+                      space: StoreSpace.tools,
+                      path:
+                          '${StoreSpace.toolsAgentsDir}/${RuntimePaths.sanitizeSegment(owner)}',
+                      title: l10n.storage_spaceTools,
+                    )
+                : () => _openAgentScope(
+                      owner,
+                      title: l10n.storage_spaceTools,
+                      initialPath: StoreSpace.agentToolsDir,
+                    ),
           ),
           ..._workspaceRows(l10n),
           if (_hasLegacyMemory)

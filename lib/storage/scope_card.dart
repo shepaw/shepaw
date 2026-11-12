@@ -154,10 +154,10 @@ class ScopeCard {
       memoryEntriesUri:
           pouchId == null ? null : uri('${MemoryPaths.entriesDir()}/'),
       runtimeRootUri: RuntimePaths.uri(
-                relPath: RuntimePaths.runtimeRoot(agentId),
+        relPath: RuntimePaths.runtimeRoot(agentId),
       ),
       manifestUri: RuntimePaths.uri(
-                relPath: RuntimePaths.contextManifest(agentId),
+        relPath: RuntimePaths.contextManifest(agentId),
       ),
       injected: injected,
       capabilities: ScopeCardCapabilities(writeMemory: writeMemory),
@@ -182,8 +182,7 @@ class ScopeCard {
           agentId: agentId,
           path: path,
         );
-    final entriesRel =
-        '${MemoryPaths.entriesDir(peerClientId: peerClientId)}/';
+    final entriesRel = '${MemoryPaths.entriesDir(peerClientId: peerClientId)}/';
     return ScopeCard(
       mode: ScopeCardMode.peer,
       ownerId: agentId,
@@ -195,10 +194,10 @@ class ScopeCard {
       soulUri: pouchId == null ? null : uri(MemoryPaths.soulPath()),
       memoryEntriesUri: pouchId == null ? null : uri(entriesRel),
       runtimeRootUri: RuntimePaths.uri(
-                relPath: RuntimePaths.runtimeRoot(agentId),
+        relPath: RuntimePaths.runtimeRoot(agentId),
       ),
       manifestUri: RuntimePaths.uri(
-                relPath: RuntimePaths.contextManifest(agentId),
+        relPath: RuntimePaths.contextManifest(agentId),
       ),
       injected: injected,
       capabilities: ScopeCardCapabilities.peerDefault,
@@ -222,10 +221,10 @@ class ScopeCard {
       deviceId: deviceId,
       channelId: channelId,
       runtimeRootUri: RuntimePaths.uri(
-                relPath: RuntimePaths.runtimeRoot(groupId),
+        relPath: RuntimePaths.runtimeRoot(groupId),
       ),
       manifestUri: RuntimePaths.uri(
-                relPath: RuntimePaths.contextManifest(groupId),
+        relPath: RuntimePaths.contextManifest(groupId),
       ),
       injected: const ScopeCardInjected(),
       capabilities: ScopeCardCapabilities.groupMember,
@@ -297,8 +296,7 @@ class ScopeCard {
 
   bool get _hubStore => cliSurface == ScopeCardCliSurface.hubStoreCli;
 
-  static const _hubSessionId =
-      'session_id=本轮 agent.chat 的 session_id';
+  static const _hubSessionId = 'session_id=本轮 agent.chat 的 session_id';
 
   String get _soulReadNote => _hubCli
       ? '（未内嵌；需要时 `hub.cli.execute` pouch read 本 URI，带 $_hubSessionId）'
@@ -341,11 +339,12 @@ class ScopeCard {
   /// `pouch://tools/`，里面是 App 的 mcp / rules / skills。
   String get toolsRootUri => storeUriWithRef(StoreSpace.tools, '');
 
-  /// `pouch://tools/agents/<owner>/`。
-  String get agentToolsUri => storeUriWithRef(
-        StoreSpace.tools,
-        '${StoreSpace.toolsAgentsDir}/${RuntimePaths.sanitizeSegment(ownerId)}/',
-      );
+  /// `pouch://<pouch>/agent:<id>/tools/`。没有袋子 id 时无从拼地址。
+  String? get agentToolsUri {
+    final root = cognitionRootUri;
+    if (root == null || root.isEmpty) return null;
+    return '$root/${StoreSpace.agentToolsDir}/';
+  }
 
   /// 每轮都给的分区地图。全文约定在系统技能里，这里只定去向。
   void _writeSpaceMap(StringBuffer buf) {
@@ -375,8 +374,8 @@ class ScopeCard {
         '`memory/`（结构化记忆补充）。用 context/soul CLI 写，不要 pouch write。',
       )
       ..writeln(
-        '- `tools` 工具：`mcp/`、`rules/`、`skills/`；'
-        '本智能体自己的在 `agents/<owner>/` 下同样三份。先 list/read 再动手。',
+        '- `tools` 大家共用：`mcp/`、`rules/`、`skills/`、`instructions/`。'
+        '自己的一份在 `agent:<id>/tools/` 下，子目录同名。',
       );
   }
 
@@ -449,7 +448,7 @@ class ScopeCard {
       buf.writeln('- 运行时: `$runtimeRootUri`');
     }
     buf.writeln('- 工具根: `$toolsRootUri`');
-    if (ownerKind == 'agent') {
+    if (ownerKind == 'agent' && agentToolsUri != null) {
       buf.writeln('- 本智能体工具: `$agentToolsUri`');
     }
     if (manifestUri != null) {

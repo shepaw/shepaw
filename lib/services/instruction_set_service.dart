@@ -2,6 +2,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/instruction_set.dart';
 import '../storage/instruction_documents.dart';
+import '../storage/local_store.dart';
 import '../storage/store_service.dart';
 import 'local_database_service.dart';
 import 'she_service.dart';
@@ -36,9 +37,22 @@ class InstructionSetService {
       await seedSystemInstructions();
       return _db.queryAllInstructionSets(ownerAgentId: ownerAgentId);
     }
-    await _migrateSqlite(docs);
-    await _seedPouch(docs);
-    return docs.list(ownerAgentId: ownerAgentId);
+    try {
+      await _migrateSqlite(docs);
+      await _seedPouch(docs);
+      final remote = await docs.list(ownerAgentId: ownerAgentId);
+      final names = remote.map((item) => item.name).toSet();
+      final local =
+          await _db.queryAllInstructionSets(ownerAgentId: ownerAgentId);
+      final merged = [
+        ...remote,
+        ...local.where((item) => !names.contains(item.name)),
+      ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      return merged;
+    } on StoreException {
+      await seedSystemInstructions();
+      return _db.queryAllInstructionSets(ownerAgentId: ownerAgentId);
+    }
   }
 
   /// 播种内置系统指令（幂等：按名称查询，不存在才创建）。
@@ -91,24 +105,32 @@ class InstructionSetService {
   Future<InstructionSet?> getById(String id) async {
     final docs = await _documents();
     if (docs == null) return _db.queryInstructionSetById(id);
-    final found = await docs.getById(id);
-    if (found != null) return found;
-    final legacy = await _db.queryInstructionSetById(id);
-    if (legacy == null) return null;
-    await docs.putIfNameAbsent(legacy);
-    return await docs.getById(legacy.id) ?? legacy;
+    try {
+      final found = await docs.getById(id);
+      if (found != null) return found;
+      final legacy = await _db.queryInstructionSetById(id);
+      if (legacy == null) return null;
+      await docs.reconcileFromLegacy(legacy);
+      return await docs.getByName(legacy.name) ?? legacy;
+    } on StoreException {
+      return _db.queryInstructionSetById(id);
+    }
   }
 
   /// 按唯一名称查询。
   Future<InstructionSet?> getByName(String name) async {
     final docs = await _documents();
     if (docs == null) return _db.queryInstructionSetByName(name);
-    final found = await docs.getByName(name);
-    if (found != null) return found;
-    final legacy = await _db.queryInstructionSetByName(name);
-    if (legacy == null) return null;
-    await docs.putIfNameAbsent(legacy);
-    return await docs.getByName(name) ?? legacy;
+    try {
+      final found = await docs.getByName(name);
+      if (found != null) return found;
+      final legacy = await _db.queryInstructionSetByName(name);
+      if (legacy == null) return null;
+      await docs.reconcileFromLegacy(legacy);
+      return await docs.getByName(name) ?? legacy;
+    } on StoreException {
+      return _db.queryInstructionSetByName(name);
+    }
   }
 
   /// 新建指令。name 已存在时抛 [InstructionSetNameTaken]（CLI 应引导更新）。
@@ -128,10 +150,10 @@ class InstructionSetService {
     }
     final docs = await _documents();
     if (docs != null) {
-      if (await docs.getByName(trimmedName) != null) {
-        throw InstructionSetNameTaken(trimmedName);
-      }
       try {
+        if (await docs.getByName(trimmedName) != null) {
+          throw InstructionSetNameTaken(trimmedName);
+        }
         return await docs.create(
           name: trimmedName,
           description: description,
@@ -144,6 +166,8 @@ class InstructionSetService {
           throw InstructionSetNameTaken(trimmedName);
         }
         rethrow;
+      } on StoreException {
+        // 袋子写不进去时先落 SQLite，下次列表再并进去。
       }
     }
 
@@ -191,22 +215,27 @@ class InstructionSetService {
       if (newName.isEmpty) {
         throw ArgumentError('instruction name cannot be empty');
       }
-      if (newName != existing.name &&
-          (await docs.getByName(newName))?.id != null &&
-          (await docs.getByName(newName))!.id != id) {
-        throw InstructionSetNameTaken(newName);
-      }
       final clearDescription =
           description != null && _clean(description) == null;
-      return docs.update(
-        id: id,
-        name: name,
-        description: description,
-        content: content,
-        ownerAgentId: ownerAgentId,
-        ownerAgentName: ownerAgentName,
-        clearDescription: clearDescription,
-      );
+      try {
+        if (newName != existing.name) {
+          final clash = await docs.getByName(newName);
+          if (clash != null && clash.id != id) {
+            throw InstructionSetNameTaken(newName);
+          }
+        }
+        return await docs.update(
+          id: id,
+          name: name,
+          description: description,
+          content: content,
+          ownerAgentId: ownerAgentId,
+          ownerAgentName: ownerAgentName,
+          clearDescription: clearDescription,
+        );
+      } on StoreException {
+        // 袋子写不进去时改 SQLite，下次列表按更新时间并回去。
+      }
     }
 
     final newName = (name ?? existing.name).trim();
@@ -268,7 +297,11 @@ class InstructionSetService {
     try {
       final rows = await _db.queryAllInstructionSets();
       for (final row in rows) {
-        await docs.putIfNameAbsent(row);
+        try {
+          await docs.reconcileFromLegacy(row);
+        } catch (_) {
+          // 这一条没写进袋子，列表仍会带上 SQLite 里的原文。
+        }
       }
     } catch (_) {
       // 迁移失败不挡住这次读取；下次列表会再试。

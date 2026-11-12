@@ -4,8 +4,10 @@ import 'dart:typed_data';
 import 'package:uuid/uuid.dart';
 
 import '../models/instruction_set.dart';
+import 'local_store.dart';
 import 'pouch_scope.dart';
 import 'pouch_scope_store.dart';
+import 'store_protocol.dart';
 
 /// 主机惜宝和 App 共用的指令布局：`instruction:<id>`。
 ///
@@ -85,17 +87,29 @@ class InstructionDocuments {
     );
   }
 
-  /// 同名不存在时按原 id 写入。迁移 SQLite 旧行用，不另造一条。
-  Future<void> putIfNameAbsent(InstructionSet item) async {
-    if (await getByName(item.name) != null) return;
-    await create(
-      name: item.name,
-      description: item.description,
+  /// 把 SQLite 里的旧行并进储物袋。同名已在、且袋子更新，则保留袋子那份。
+  Future<void> reconcileFromLegacy(InstructionSet item) async {
+    final existing = await getByName(item.name);
+    if (existing == null) {
+      await create(
+        name: item.name,
+        description: item.description,
+        content: item.content,
+        ownerAgentId: item.ownerAgentId,
+        ownerAgentName: item.ownerAgentName,
+        id: item.id,
+        createdAt: item.createdAt,
+      );
+      return;
+    }
+    if (item.updatedAt <= existing.updatedAt) return;
+    await update(
+      id: existing.id,
       content: item.content,
+      description: item.description,
       ownerAgentId: item.ownerAgentId,
       ownerAgentName: item.ownerAgentName,
-      id: item.id,
-      createdAt: item.createdAt,
+      clearDescription: item.description == null,
     );
   }
 
@@ -157,8 +171,17 @@ class InstructionDocuments {
     final scope = PouchScope.tryParse('instruction:${id.trim()}');
     if (scope == null) return;
     final current = await _currentRevision(id);
-    await _store.delete(scope, metaFile);
-    await _store.delete(scope, 'revisions/$current/$contentFile');
+    await _deleteIfExists(scope, metaFile);
+    await _deleteIfExists(scope, 'revisions/$current/$contentFile');
+  }
+
+  Future<void> _deleteIfExists(PouchScope scope, String path) async {
+    try {
+      await _store.delete(scope, path);
+    } on StoreException catch (error) {
+      if (error.code == StoreError.notFound) return;
+      rethrow;
+    }
   }
 
   Future<InstructionSet> _write({

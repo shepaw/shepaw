@@ -180,31 +180,39 @@ class StoreSpace {
   /// [app] 分区的设备段。不是 Noise 指纹，换宿主后地址不变。
   static const appDevice = 'shepaw';
 
-  /// App 与各智能体的 MCP、规则、技能。用户可见，归在「智能体」。
+  /// 大家共用的 MCP、规则、技能、指令。用户可见，归在「智能体」。
   ///
-  /// 相对 device 目录：
-  /// - [toolsMcpDir]`/<name>/` App 安装的 MCP
-  /// - [toolsRulesDir]`/<name>/` App 级规则
-  /// - [toolsSkillsDir]`/<name>/SKILL.md` App 级技能
-  /// - [toolsAgentsDir]`/<agentId>/{mcp,rules,skills}/` 该智能体自己的一份
+  /// 分区根上是共用的一份。某个智能体自己的一份不在这里，而在
+  /// `agent:<id>/[agentToolsDir]/` 下，子目录与这里同名。
+  ///
+  /// - [toolsMcpDir]`/<name>/` 共用的 MCP
+  /// - [toolsRulesDir]`/<name>/` 共用的规则
+  /// - [toolsSkillsDir]`/<name>/SKILL.md` 共用的技能
+  /// - [toolsInstructionsDir]/ 共用的指令文件。指令集记录本身在
+  ///   `instruction:<id>` scope，不在这个目录里。
   static const tools = 'tools';
 
   static const toolsMcpDir = 'mcp';
   static const toolsRulesDir = 'rules';
   static const toolsSkillsDir = 'skills';
+  static const toolsInstructionsDir = 'instructions';
+
+  /// 旧位置 `tools/agents/<id>/`。新写入走 [agentToolsDir]。
   static const toolsAgentsDir = 'agents';
 
-  /// 工具分区根上的四个目录，浏览时按这个顺序理解。
+  /// 智能体专属目录里的工具子目录：`agent:<id>/tools/`。
+  static const agentToolsDir = 'tools';
+
+  /// 共用分区根上的目录，浏览时按这个顺序理解。
   static const toolsTopDirs = <String>[
     toolsMcpDir,
     toolsRulesDir,
     toolsSkillsDir,
-    toolsAgentsDir,
+    toolsInstructionsDir,
   ];
 
-  /// `agents/<agentId>/<mcp|rules|skills>`。
-  static String toolsAgentRel(String agentId, String kind) =>
-      '$toolsAgentsDir/$agentId/$kind';
+  /// `agent:<id>/tools/<mcp|rules|skills|instructions>` 里的相对路径。
+  static String agentToolsRel(String kind) => '$agentToolsDir/$kind';
 
   /// 系统技能在 [tools] 分区内的相对路径（App 级技能）。
   static const systemSkillRelPath = 'skills/shepaw-system/SKILL.md';
@@ -656,8 +664,7 @@ class StoreUriRef {
 ///
 /// [allowEmptyPath] 为 true 时允许分区根 `pouch://<space>`（浏览/list）；
 /// 读文件仍应保持默认（必须带 path）。
-({String space, String path, StoreUriRef ref}) parseStoreUri(
-    String raw,
+({String space, String path, StoreUriRef ref}) parseStoreUri(String raw,
     {bool allowEmptyPath = false}) {
   final withoutQuery = raw.split('?').first;
   final stripped = stripPouchUriPrefix(withoutQuery);
@@ -719,8 +726,7 @@ bool looksLikePouchId(String value) {
   final uuid = RegExp(
     r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
   );
-  return uuid.hasMatch(value) ||
-      RegExp(r'^[0-9a-fA-F]{16,}$').hasMatch(value);
+  return uuid.hasMatch(value) || RegExp(r'^[0-9a-fA-F]{16,}$').hasMatch(value);
 }
 
 /// Decode one path segment; leave alone if not valid percent-encoding.

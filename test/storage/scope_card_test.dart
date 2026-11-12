@@ -21,7 +21,7 @@ void main() {
     expect(md, contains('`agent:<id>` 认知'));
     expect(md, contains('`runtime` 运行时'));
     expect(md, contains('`workspaces` 工作区'));
-    expect(md, contains('`tools` 工具'));
+    expect(md, contains('`tools` 大家共用'));
     expect(md, contains('`files` 沉淀'));
     expect(md, contains('`public` 用途未定，不要写入'));
     expect(md, isNot(contains('--space public')));
@@ -30,7 +30,9 @@ void main() {
     expect(md, contains('改磁盘即改袋'));
     expect(md, contains('旧分区 `artifacts` 不要再写'));
     expect(md, contains('pouch://tools/'));
-    expect(md, contains('pouch://tools/agents/agent_xxx/'));
+    expect(md, contains('pouch://pouch-test/agent:agent_xxx/tools/'));
+    expect(md, contains('instructions/'));
+    expect(md, isNot(contains('tools/agents/')));
     expect(md, isNot(contains('产物/runtime')));
   });
 

@@ -175,9 +175,10 @@ void main() {
         ],
       );
       expect(
-        StoreSpace.toolsAgentRel('agent_1', StoreSpace.toolsSkillsDir),
-        'agents/agent_1/skills',
+        StoreSpace.agentToolsRel(StoreSpace.toolsSkillsDir),
+        'tools/skills',
       );
+      expect(StoreSpace.toolsTopDirs, contains(StoreSpace.toolsInstructionsDir));
       expect(StoreSpace.systemSkillRelPath, 'skills/shepaw-system/SKILL.md');
       expect(
         StoreSpace.userVisibleSpaces([StoreSpace.files, 'vault']),

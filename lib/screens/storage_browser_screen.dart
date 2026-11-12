@@ -1930,6 +1930,7 @@ class _StorageBrowserScreenState extends State<StorageBrowserScreen> {
         StoreSpace.toolsMcpDir => l10n.storage_toolsFolderMcp,
         StoreSpace.toolsRulesDir => l10n.storage_toolsFolderRules,
         StoreSpace.toolsSkillsDir => l10n.storage_toolsFolderSkills,
+        StoreSpace.toolsInstructionsDir => l10n.instructionSet_title,
         StoreSpace.toolsAgentsDir => l10n.storage_toolsFolderAgents,
         _ => null,
       };
