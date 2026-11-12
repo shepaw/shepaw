@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/widgets.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'services/local_agent_tools_migration.dart';
 import 'services/local_database_service.dart';
 import 'services/she_service.dart';
 import 'services/permission_service.dart';
@@ -82,6 +83,8 @@ class AppBootstrap {
     // 前台保活；插件必须先 init。
     ForegroundTaskService().init();
     await _initializePeerConnection();
+    // 本机旧的 tools/agents 和 SQLite 指令集，连上袋子后搬一次。
+    unawaited(LocalAgentToolsMigration.ensure());
 
     // 通讯录首次打开要冷刷一遍会话 / 配对库 / agent 列表 / 主机名单。
     // 启动时先热起来，用户点开通讯录时直接用已有快照，不必等这一轮。
