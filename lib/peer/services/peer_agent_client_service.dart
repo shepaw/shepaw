@@ -9443,18 +9443,27 @@ class PeerAgentClientService {
     /// 主机用它拒绝「在 A 会话提交 B 会话的卡」；老主机忽略这个字段。
     String? hostChannelId,
   }) async {
+    final inMemoryDeferred = _deferredForms.containsKey(approvalId);
     var tracked = _approvalToRequest.containsKey(approvalId) ||
         _orphanedApprovals.containsKey(approvalId) ||
         _orphanedForms.containsKey(approvalId) ||
-        _deferredForms.containsKey(approvalId);
+        inMemoryDeferred;
     // 进程重启后卡片是从 SQLite 的确定性行渲染出来的，内存账簿是空的。
     // 主机重连补发这张卡之前用户就点了提交，不该被判成「不认识这张卡」，
-    // 但也不能认别个频道里残留的同 id 卡片。
-    tracked = tracked ||
-        await _isPersistedOpenForm(approvalId, channelId: hostChannelId);
+    // 但也不能认别个频道里残留的同 id 卡片。卡片行里的 form.deferred
+    // 同时是「主机已经不在旧回合等答案」的第二份凭据。
+    final persistedForm =
+        await _persistedOpenFormMeta(approvalId, channelId: hostChannelId);
+    tracked = tracked || persistedForm != null;
     if (!tracked) {
       throw const PeerApprovalExpiredException();
     }
+    // 主机收下 deferred 卡的答案时先广播 agent_interaction_closed
+    // (reason=answered_elsewhere)，再回 agent_card_resp_ack；前者会摘掉
+    // _deferredForms 的等待位，而这里要等 ack 才能继续。所以是否「回合外
+    // 作答」必须在发帧之前定下来，否则 wasDeferred 会被收场帧抹成 false，
+    // 聊天页不会另开一轮 —— 用户答完卡片后对话就此停住。
+    final wasDeferred = inMemoryDeferred || persistedForm?['deferred'] == true;
     // 调用方没给频道时（例如重发丢失的答案），从卡片落库归属里补。
     var channel = hostChannelId?.trim() ?? '';
     if (channel.isEmpty) channel = await hostChannelIdForCard(approvalId);
@@ -9517,8 +9526,9 @@ class PeerAgentClientService {
             .remove(_recentFormAnswersByRequest.keys.first);
       }
     }
-    // 这张卡是回合外作答：主机已经不在旧通道等它了。
-    final wasDeferred = _deferredForms.remove(approvalId) != null;
+    // 这张卡是回合外作答：主机已经不在旧通道等它了。判定在发帧前就定好，
+    // 这里只清账簿（收场帧可能已经先摘过一次）。
+    _deferredForms.remove(approvalId);
     // 孤儿表单提交成功后清掉占位，避免重复点击落到 NO MATCH。
     _orphanedForms.remove(approvalId);
     _openFormFrames.remove(approvalId);
@@ -10090,6 +10100,16 @@ class PeerAgentClientService {
       'agent_interaction_closed: approvalId=$approvalId reason=$reason',
       tag: 'PeerApproval',
     );
+    // 主机收下 deferred 卡的答案时会把 reason=answered_elsewhere 的收场帧
+    // 广播给所有设备，包括刚提交答案的这一台。此刻 submitForm 还在等 ack：
+    // 让这帧按「已在别处作答」收卡，会摘掉 _deferredForms 的等待位、并在
+    // 随后写入的 submitted_values 上盖一层 closed。本机这张卡由提交路径自己
+    // 收尾，这帧只该给别的设备用；主机真拒收时 ack 会自己调
+    // _applyInteractionClosed。
+    if (reason == 'answered_elsewhere' &&
+        _cardAckWaiters.containsKey(approvalId)) {
+      return;
+    }
     _applyInteractionClosed(approvalId, reason);
   }
 
@@ -10221,13 +10241,21 @@ class PeerAgentClientService {
       _approvalToRequest.containsKey(approvalId) ||
       _orphanedApprovals.containsKey(approvalId);
 
-  Future<bool> _isPersistedOpenForm(String approvalId, {String? channelId}) async {
-    if (!getIt.isRegistered<LocalDatabaseService>()) return false;
+  Future<bool> _isPersistedOpenForm(String approvalId, {String? channelId}) async =>
+      (await _persistedOpenFormMeta(approvalId, channelId: channelId)) != null;
+
+  /// 卡片行里那张还能点的主机表单；连同 `form.deferred` 一起带回，供回合外
+  /// 作答判定用。读不到、别的会话、已提交或已作废都返回 null。
+  Future<Map<dynamic, dynamic>?> _persistedOpenFormMeta(
+    String approvalId, {
+    String? channelId,
+  }) async {
+    if (!getIt.isRegistered<LocalDatabaseService>()) return null;
     try {
       final row = await _db.getMessageById(
         PeerApprovalPayload.formCardMessageId(approvalId),
       );
-      if (row == null) return false;
+      if (row == null) return null;
       final current = channelId?.trim() ?? '';
       if (current.isNotEmpty) {
         // 别的会话里残留的同 id 卡不算「本会话认识的卡」。
@@ -10235,29 +10263,30 @@ class PeerAgentClientService {
         if (rowChannel.isNotEmpty &&
             rowChannel != current &&
             hostSessionIdForChannel(rowChannel) != current) {
-          return false;
+          return null;
         }
       }
       final raw = row['metadata'];
-      if (raw is! String || raw.isEmpty) return false;
+      if (raw is! String || raw.isEmpty) return null;
       final decoded = jsonDecode(raw);
-      if (decoded is! Map) return false;
+      if (decoded is! Map) return null;
       if (current.isNotEmpty) {
         final cardChannel = decoded['card_channel_id']?.toString().trim() ?? '';
         if (cardChannel.isNotEmpty && cardChannel != current) {
-          return false;
+          return null;
         }
       }
       final form = decoded['form'];
-      if (form is! Map) return false;
+      if (form is! Map) return null;
       if (form['submitted_values'] != null || form['closed'] != null) {
-        return false;
+        return null;
       }
-      return form['peer_form'] is Map;
+      if (form['peer_form'] is! Map) return null;
+      return Map<dynamic, dynamic>.from(form);
     } catch (e) {
       _log.warning('read persisted form failed: $e',
           tag: 'PeerApproval', error: e);
-      return false;
+      return null;
     }
   }
 

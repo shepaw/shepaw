@@ -225,6 +225,40 @@ void main() {
     );
   });
 
+  test('重启后凭卡片行的 deferred 标记仍能另开回合', () async {
+    final channelId = await newChannel();
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final approvalId = 'appr-restart-deferred-$stamp';
+    // 内存账簿空了，但主机那边这张卡还在 deferred 表里：卡片行里的
+    // form.deferred 是唯一剩下的凭据，提交后必须照旧另开一轮。
+    await db.createMessage(
+      id: PeerApprovalPayload.formCardMessageId(approvalId),
+      channelId: channelId,
+      senderId: 'agent-1',
+      senderType: 'agent',
+      senderName: 'Agent',
+      content: '用哪个端口',
+      metadata: {
+        'form': {
+          'form_id': approvalId,
+          'title': '用哪个端口',
+          'fields': const [],
+          'deferred': true,
+          'peer_form': {'peer_id': 'peer-1', 'approval_id': approvalId},
+        },
+      },
+    );
+
+    svc.debugSendControlOverride = (_, __) async => true;
+    final wasDeferred = await svc.submitForm(
+      peerId: 'peer-1',
+      approvalId: approvalId,
+      values: const {'port': '3000'},
+    );
+    expect(wasDeferred, isTrue,
+        reason: '主机不会把答案送回旧回合，App 得自己发一条新消息');
+  });
+
   test('已经作废的卡片仍然拒绝提交', () async {
     final channelId = await newChannel();
     final stamp = DateTime.now().microsecondsSinceEpoch;
