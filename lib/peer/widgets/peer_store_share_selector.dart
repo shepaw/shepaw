@@ -6,7 +6,7 @@ import '../../storage/device_identity.dart';
 import '../../storage/store_protocol.dart';
 import '../../storage/store_service.dart';
 
-/// 配对/设置用的储物袋分享选择状态（按 space）。
+/// 配对确认用的储物袋分享选择状态（按 space）。
 class PeerStoreShareSpaceState {
   final String space;
   /// true = 整区；false = 仅勾选的 top-level 目录。

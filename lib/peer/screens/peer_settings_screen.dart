@@ -8,17 +8,12 @@ import '../../l10n/app_localizations.dart';
 import '../../theme/app_theme.dart';
 import '../../service_locator.dart' show getIt;
 import '../../services/contacts_directory.dart';
-import '../../services/logger_service.dart';
-import '../../screens/storage_browser_screen.dart';
-import '../../storage/store_protocol.dart' show TrustLevel;
 import '../../storage/store_service.dart';
 import '../models/paired_peer.dart';
 import '../peer_detail_sections.dart';
 import '../peer_device_actions.dart';
 import '../services/peer_connection_manager.dart';
-import '../services/peer_storage_service.dart';
 import '../widgets/peer_agent_manage_panel.dart';
-import '../widgets/peer_store_share_panel.dart';
 import 'peer_chat_screen.dart';
 import 'engine_management_screen.dart';
 import '../widgets/peer_device_icon.dart';
@@ -72,7 +67,6 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
   late ContactDevice? _device;
   late String _deviceName;
   late bool _isConnected;
-  late String _trustLevel;
   bool _isMaster = false;
   bool _reconnecting = false;
   StreamSubscription<void>? _peerListSub;
@@ -83,7 +77,6 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
     super.initState();
     _device = widget.device ?? _lookupDevice();
     _deviceName = widget.peer.deviceName;
-    _trustLevel = widget.peer.trustLevel;
     _isConnected = _onlineFrom(_device);
     _peerListSub = PeerConnectionManager.instance.peerListChanged.listen((_) {
       _refreshConnectionState();
@@ -182,121 +175,8 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
     );
   }
 
-  void _browsePeerStorage() {
-    Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => StorageBrowserScreen(
-          deviceId: widget.peer.fingerprint,
-          deviceName: _deviceName,
-          readOnly: true,
-          peerId: widget.peer.id,
-        ),
-      ),
-    );
-  }
-
   Future<void> _openEngineManagement() {
     return EngineManagementScreen.show(context, peerId: widget.peer.id);
-  }
-
-  Future<void> _changeTrustLevel() async {
-    final l10n = AppLocalizations.of(context);
-    final selected = await showDialog<String>(
-      context: context,
-      builder: (ctx) => SimpleDialog(
-        title: Text(l10n.peerSettings_trustLevel),
-        children: [
-          RadioListTile<String>(
-            title: Text(l10n.peerPairing_trustOwner),
-            value: TrustLevel.owner,
-            groupValue: _trustLevel,
-            onChanged: (v) => Navigator.pop(ctx, v),
-          ),
-          RadioListTile<String>(
-            title: Text(l10n.peerPairing_trustFriend),
-            value: TrustLevel.friend,
-            groupValue: _trustLevel,
-            onChanged: (v) => Navigator.pop(ctx, v),
-          ),
-        ],
-      ),
-    );
-    if (selected == null || selected == _trustLevel || !mounted) return;
-
-    try {
-      if (selected == TrustLevel.owner && _trustLevel == TrustLevel.friend) {
-        final apply = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: Text(l10n.peerSettings_trustLevel),
-            content: Text(l10n.peerSettings_trustOwnerHint),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: Text(l10n.peerSettings_keepShares),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: Text(l10n.peerSettings_applyOwnerDefaults),
-              ),
-            ],
-          ),
-        );
-        // 点空白处关掉是「取消」：升级成所有者会放宽一台设备的权限，
-        // 不能在用户没有明确选择时默默做掉。
-        if (!PeerDeviceActions.shouldApplyTrustChange(
-          selected,
-          _trustLevel,
-          apply,
-        )) {
-          return;
-        }
-        if (!mounted) return;
-        await PeerStorageService().setTrustLevel(widget.peer.id, selected);
-        // [apply] 在上面已经确认不是 null 了（点空白关掉会提前 return）。
-        if (apply == true) {
-          await StoreService.instance.setOutboundStoreShares(
-            widget.peer.id,
-            PeerStorageService.ownerDefaultStoreShares(),
-          );
-        }
-      } else if (selected == TrustLevel.friend) {
-        await PeerStorageService().setTrustLevel(widget.peer.id, selected);
-        // 保存成功后才提示；先弹再存的话，失败时用户会同时看到两个相反的提示。
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(l10n.peerSettings_trustFriendHint)),
-          );
-        }
-      } else {
-        await PeerStorageService().setTrustLevel(widget.peer.id, selected);
-      }
-
-      if (mounted) setState(() => _trustLevel = selected);
-      PeerConnectionManager.instance.notifyPeerListChanged();
-    } catch (e) {
-      LoggerService().error(
-        'change trust level failed',
-        tag: 'PeerSettings',
-        error: e,
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.peerSettings_trustUpdateFailed)),
-      );
-    }
-  }
-
-  void _openStoreSharePanel() {
-    final l10n = AppLocalizations.of(context);
-    Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: Text(l10n.peerStoreShare_panelTitle)),
-          body: PeerStoreSharePanel(peerId: widget.peer.id),
-        ),
-      ),
-    );
   }
 
   Future<void> _deletePeer() async {
@@ -334,7 +214,6 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
       section: section,
       unlistedNode: _isUnlistedNode,
       hasAgents: device?.agents.isNotEmpty ?? false,
-      isMaster: _isMaster,
     );
 
     return Scaffold(
@@ -360,37 +239,6 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
               agentIds: device?.agents.map((a) => a.id).toSet(),
               onAddAgent: widget.onAddAgent,
             ),
-          ],
-          // 储物袋只在主机和 master 上，其余设备这一节点进去是空的。
-          if (sections.showStorage) ...[
-            const SizedBox(height: 16),
-            _buildSection(context, l10n.storage_spaceSection, [
-              ListTile(
-                leading: const Icon(Icons.inventory_2_outlined),
-                title: Text(l10n.storage_peerSpaceEntry),
-                subtitle: Text(l10n.storage_sharedBrowseHint),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _browsePeerStorage,
-              ),
-              ListTile(
-                leading: const Icon(Icons.folder_shared_outlined),
-                title: Text(l10n.peerStoreShare_panelTitle),
-                subtitle: Text(l10n.peerStoreShare_panelHint),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _openStoreSharePanel,
-              ),
-              // 信任级别唯一的实际作用是出站共享的默认值，属于这一节，
-              // 不另开「安全」——那会让人以为它是权限开关。
-              ListTile(
-                leading: const Icon(Icons.verified_user_outlined),
-                title: Text(l10n.peerSettings_trustLevel),
-                subtitle: Text(_trustLevel == TrustLevel.friend
-                    ? l10n.peerPairing_trustFriend
-                    : l10n.peerPairing_trustOwner),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _changeTrustLevel,
-              ),
-            ]),
           ],
 
           // 只有主机和工作节点会跑引擎。
@@ -580,9 +428,7 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
         ),
       );
 
-  /// 常用操作。原来只有底部一个「发起对话」，其余都埋在列表里。
-  /// 快捷操作只放「发消息」：浏览空间和新建 Agent 在下面各自的区块里都有，
-  /// 摆两遍反而多一处要维护。设备聊天开关关着时这一行整个不出现。
+  /// 快捷操作只放「发消息」。设备聊天开关关着时这一行整个不出现。
   Widget? _buildQuickActions(AppLocalizations l10n) {
     if (!ProductFeatures.deviceChatUiEnabled) return null;
     return Padding(
