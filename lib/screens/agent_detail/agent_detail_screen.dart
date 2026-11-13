@@ -16,6 +16,7 @@ import 'agent_edit_screen.dart';
 import 'agent_runtime_controller.dart';
 import 'widgets/agent_detail_widgets.dart';
 import 'widgets/agent_model_picker.dart';
+import 'widgets/agent_profile_section.dart';
 import 'widgets/agent_workspace_section.dart';
 
 /// Agent 详情页：**只读**。
@@ -58,6 +59,15 @@ class _AgentDetailScreenState extends State<AgentDetailScreen> {
   }
 
   AgentDetailCapabilities get _caps => AgentDetailCapabilities.of(_agent);
+
+  /// 画像只在本机/主机上的 Agent 有；工作节点 id 带 `@`，主机不存这类画像。
+  String get _profilePeer {
+    if (!_agent.isPeerAgent) return '';
+    final peer = _agent.sourcePeerId ?? '';
+    final remote = _agent.remoteAgentId ?? '';
+    if (peer.isEmpty || remote.isEmpty || remote.contains('@')) return '';
+    return peer;
+  }
 
   Future<void> _refreshRow() async {
     await _runtime.refreshAgentRow();
@@ -161,6 +171,13 @@ class _AgentDetailScreenState extends State<AgentDetailScreen> {
                   _buildHeader(l10n),
                   const SizedBox(height: 16),
                   _buildRuntimeCard(l10n),
+                  if (_profilePeer.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    AgentProfileSection(
+                      peerId: _profilePeer,
+                      agentId: _agent.remoteAgentId ?? _agent.id,
+                    ),
+                  ],
                   if (_caps.showWorkspace) ...[
                     const SizedBox(height: 16),
                     AgentWorkspaceSection(

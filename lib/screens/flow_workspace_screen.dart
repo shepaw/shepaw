@@ -88,6 +88,9 @@ class _FlowWorkspaceScreenState extends State<FlowWorkspaceScreen> {
   bool _editorDirty = false;
   FlowEditorController? _editor;
 
+  /// 列表是否显示已归档的流程（默认隐藏，v5 §6.4）。
+  bool _showArchived = false;
+
   /// 执行历史里正在看某一次运行。系统返回先退回列表，再关掉这一页。
   bool _executionDetailOpen = false;
   VoidCallback? _executionBack;
@@ -212,9 +215,12 @@ class _FlowWorkspaceScreenState extends State<FlowWorkspaceScreen> {
   List<FlowSummary> _visible() {
     final flows = _flows;
     if (flows == null) return const [];
+    final archived = _showArchived
+        ? flows
+        : flows.where((f) => !f.archived).toList();
     final q = _search.text.trim().toLowerCase();
-    if (q.isEmpty) return flows;
-    return flows.where((f) => f.name.toLowerCase().contains(q)).toList();
+    if (q.isEmpty) return archived;
+    return archived.where((f) => f.name.toLowerCase().contains(q)).toList();
   }
 
   /// 切走之前先问：编辑区里有没保存的改动。
@@ -766,6 +772,23 @@ class _FlowWorkspaceScreenState extends State<FlowWorkspaceScreen> {
     await _load();
   }
 
+  /// 列表行 `⋯` 里的归档 / 恢复：只改列表可见性，不删定义（v5 §6.4）。
+  Future<void> _archive(FlowSummary flow) async {
+    final l10n = AppLocalizations.of(context);
+    final result = await _client.archive(
+      _host,
+      flow.name,
+      scope: widget.scope,
+      undo: flow.archived,
+    );
+    if (!mounted) return;
+    if (!result.ok) {
+      _snack(result.reachable ? (result.error ?? l10n.tasks_loadFailed) : l10n.flow_hostNoReply);
+      return;
+    }
+    await _load();
+  }
+
   /// 列表行 `⋯` 里的「查看历史」：看旧版本，选中某一版就存成本地草稿，
   /// 概览页顶部会出现恢复横幅（不阻塞、不直接改库里的定义）。
   Future<void> _showHistory(FlowSummary flow) async {
@@ -990,6 +1013,14 @@ class _FlowWorkspaceScreenState extends State<FlowWorkspaceScreen> {
                     onPressed: () => unawaited(_create()),
                   ),
                 IconButton(
+                  tooltip: l10n.flow_showArchived,
+                  icon: Icon(
+                    _showArchived ? Icons.archive : Icons.archive_outlined,
+                  ),
+                  onPressed: () =>
+                      setState(() => _showArchived = !_showArchived),
+                ),
+                IconButton(
                   tooltip: l10n.common_refresh,
                   icon: const Icon(Icons.refresh),
                   // 重新取名单：画廊文案 /「已修改」标记都来自 flow_list 的
@@ -1034,6 +1065,7 @@ class _FlowWorkspaceScreenState extends State<FlowWorkspaceScreen> {
                         onDuplicate: () => _duplicate(flow),
                         onDelete: () => unawaited(_deleteFlow(flow)),
                         onHistory: () => unawaited(_showHistory(flow)),
+                        onArchive: () => unawaited(_archive(flow)),
                         onApproval: flow.lastRunId == null
                             ? null
                             : () => _showExecutions(

@@ -24,6 +24,7 @@ class FlowSummaryTile extends StatelessWidget {
     required this.onDuplicate,
     required this.onDelete,
     required this.onHistory,
+    required this.onArchive,
     this.needsApproval = false,
     this.onApproval,
   });
@@ -45,6 +46,19 @@ class FlowSummaryTile extends StatelessWidget {
   final VoidCallback onDuplicate;
   final VoidCallback onDelete;
   final VoidCallback onHistory;
+  final VoidCallback onArchive;
+
+  /// 作者角标：内置 / 我建的 / 某个 Agent 建的。旧主机没有 author 时不显示。
+  String? _authorLabel(AppLocalizations l10n) {
+    return switch (flow.authorKind) {
+      'builtin' => l10n.flow_authorBuiltin,
+      'user' => l10n.flow_authorMe,
+      'agent' => l10n.flow_authorAgent(
+          (flow.authorName ?? '').trim().isEmpty ? 'Agent' : flow.authorName!,
+        ),
+      _ => null,
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -70,6 +84,7 @@ class FlowSummaryTile extends StatelessWidget {
       FlowSummaryStatus.none => (Colors.transparent, ''),
     };
     final description = flow.description?.trim() ?? '';
+    final author = _authorLabel(l10n);
     return ListTile(
       key: ValueKey('flow-row-${flow.name}'),
       selected: selected,
@@ -94,6 +109,19 @@ class FlowSummaryTile extends StatelessWidget {
             ),
             const SizedBox(width: 6),
           ],
+          if (flow.archived)
+            Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: Tooltip(
+                message: l10n.flow_archived,
+                child: Icon(
+                  Icons.archive_outlined,
+                  key: ValueKey('flow-archived-${flow.name}'),
+                  size: 16,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
         ],
       ),
       subtitle: Row(
@@ -136,6 +164,16 @@ class FlowSummaryTile extends StatelessWidget {
                     ?.copyWith(color: scheme.onSurfaceVariant),
               ),
             ),
+          if (author != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Text(
+                author,
+                key: ValueKey('flow-author-${flow.name}'),
+                style: theme.textTheme.labelSmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
         ],
       ),
       trailing: PopupMenuButton<_RowAction>(
@@ -147,6 +185,7 @@ class FlowSummaryTile extends StatelessWidget {
           _RowAction.duplicate => onDuplicate(),
           _RowAction.delete => onDelete(),
           _RowAction.history => onHistory(),
+          _RowAction.archive => onArchive(),
         },
         itemBuilder: (context) => [
           PopupMenuItem<_RowAction>(
@@ -170,6 +209,13 @@ class FlowSummaryTile extends StatelessWidget {
             child: Text(l10n.flow_listHistory),
           ),
           PopupMenuItem<_RowAction>(
+            key: ValueKey('flow-archive-${flow.name}'),
+            value: _RowAction.archive,
+            child: Text(
+              flow.archived ? l10n.flow_unarchive : l10n.flow_archive,
+            ),
+          ),
+          PopupMenuItem<_RowAction>(
             key: ValueKey('flow-delete-${flow.name}'),
             value: _RowAction.delete,
             child: Text(
@@ -184,4 +230,4 @@ class FlowSummaryTile extends StatelessWidget {
   }
 }
 
-enum _RowAction { start, executions, duplicate, history, delete }
+enum _RowAction { start, executions, duplicate, history, archive, delete }

@@ -691,6 +691,9 @@ class FlowSummary {
     this.lastRunMs,
     this.lastRunId,
     this.lastRunNeedsApproval = false,
+    this.authorKind,
+    this.authorName,
+    this.archived = false,
   });
 
   final String name;
@@ -712,6 +715,15 @@ class FlowSummary {
 
   /// 最近一次运行里有节点在等人回答。旧主机没这个字段，默认 false。
   final bool lastRunNeedsApproval;
+
+  /// 作者来源（v5 §6.1）：`builtin` / `user` / `agent`。旧主机没有时为 null。
+  final String? authorKind;
+
+  /// Agent 作者的名字（惜宝或其他 Agent）。内置 / 用户作者为空。
+  final String? authorName;
+
+  /// 归档的流程默认不出现在列表里。
+  final bool archived;
 
   bool get isUserEdited =>
       updatedBy != null && updatedBy!.isNotEmpty && updatedBy != 'hub';
@@ -740,6 +752,13 @@ class FlowSummary {
             lastRunMs: (item['last_run_ms'] as num?)?.toInt(),
             lastRunId: item['last_run_id'] as String?,
             lastRunNeedsApproval: item['last_run_needs_approval'] == true,
+            authorKind: (item['author'] is Map)
+                ? (item['author'] as Map)['kind'] as String?
+                : null,
+            authorName: (item['author'] is Map)
+                ? (item['author'] as Map)['by_name'] as String?
+                : null,
+            archived: item['archived'] == true,
           ),
     ];
   }

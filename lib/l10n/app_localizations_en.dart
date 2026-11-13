@@ -10863,4 +10863,141 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get jadeSlip_flowEventCancelled => 'Workflow run cancelled';
+
+  @override
+  String get tasks_title => 'Delegated Work';
+
+  @override
+  String get tasks_empty => 'Nothing delegated yet';
+
+  @override
+  String get tasks_loadFailed => 'The host did not answer. Try again.';
+
+  @override
+  String get tasks_noHost => 'Not connected to a host';
+
+  @override
+  String get tasks_statusRunning => 'Running';
+
+  @override
+  String get tasks_statusWaiting => 'Waiting for you';
+
+  @override
+  String get tasks_statusDone => 'Done';
+
+  @override
+  String get tasks_statusFailed => 'Failed';
+
+  @override
+  String get tasks_statusCancelled => 'Cancelled';
+
+  @override
+  String get tasks_executorAgent => 'Agent';
+
+  @override
+  String get tasks_executorGroup => 'Group';
+
+  @override
+  String get tasks_executorFlow => 'Flow';
+
+  @override
+  String get tasks_cancel => 'Cancel';
+
+  @override
+  String get tasks_cancelConfirm => 'Cancel this delegated task?';
+
+  @override
+  String get tasks_cancelFailed => 'Cancel failed. Try again.';
+
+  @override
+  String get tasks_detailTitle => 'Task detail';
+
+  @override
+  String get tasks_detailBrief => 'Brief';
+
+  @override
+  String get tasks_detailResult => 'Result';
+
+  @override
+  String get tasks_detailNoResult => 'No result yet';
+
+  @override
+  String get tasks_parent => 'Previous step';
+
+  @override
+  String get tasks_from => 'Started from';
+
+  @override
+  String get tasks_retry => 'Retry';
+
+  @override
+  String get flow_authorBuiltin => 'Built-in';
+
+  @override
+  String get flow_authorMe => 'Mine';
+
+  @override
+  String flow_authorAgent(String name) {
+    return 'By $name';
+  }
+
+  @override
+  String get flow_archived => 'Archived';
+
+  @override
+  String get flow_archive => 'Archive';
+
+  @override
+  String get flow_unarchive => 'Restore';
+
+  @override
+  String get flow_showArchived => 'Show archived';
+
+  @override
+  String get agentProfile_title => 'Profile';
+
+  @override
+  String get agentProfile_empty => 'No profile yet';
+
+  @override
+  String get agentProfile_add => 'Add';
+
+  @override
+  String get agentProfile_edit => 'Edit';
+
+  @override
+  String get agentProfile_delete => 'Delete';
+
+  @override
+  String get agentProfile_lock => 'Lock';
+
+  @override
+  String get agentProfile_unlock => 'Unlock';
+
+  @override
+  String get agentProfile_tag => 'Tag';
+
+  @override
+  String get agentProfile_text => 'Description';
+
+  @override
+  String get agentProfile_save => 'Save';
+
+  @override
+  String get agentProfile_deleteConfirm => 'Delete this profile entry?';
+
+  @override
+  String get agentProfile_failed => 'Save failed. Try again.';
+
+  @override
+  String get agentProfile_evidence => 'Evidence';
+
+  @override
+  String get agentProfile_sourceUser => 'User';
+
+  @override
+  String get agentProfile_sourceSelf => 'Self';
+
+  @override
+  String get agentProfile_sourceShe => 'She observed';
 }

@@ -18988,6 +18988,276 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'工作流运行已取消'**
   String get jadeSlip_flowEventCancelled;
+
+  /// No description provided for @tasks_title.
+  ///
+  /// In zh, this message translates to:
+  /// **'交出去的活'**
+  String get tasks_title;
+
+  /// No description provided for @tasks_empty.
+  ///
+  /// In zh, this message translates to:
+  /// **'还没有交出去的活'**
+  String get tasks_empty;
+
+  /// No description provided for @tasks_loadFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'主机没有回应，稍后再试'**
+  String get tasks_loadFailed;
+
+  /// No description provided for @tasks_noHost.
+  ///
+  /// In zh, this message translates to:
+  /// **'还没有连上主机'**
+  String get tasks_noHost;
+
+  /// No description provided for @tasks_statusRunning.
+  ///
+  /// In zh, this message translates to:
+  /// **'进行中'**
+  String get tasks_statusRunning;
+
+  /// No description provided for @tasks_statusWaiting.
+  ///
+  /// In zh, this message translates to:
+  /// **'等你确认'**
+  String get tasks_statusWaiting;
+
+  /// No description provided for @tasks_statusDone.
+  ///
+  /// In zh, this message translates to:
+  /// **'已完成'**
+  String get tasks_statusDone;
+
+  /// No description provided for @tasks_statusFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'失败'**
+  String get tasks_statusFailed;
+
+  /// No description provided for @tasks_statusCancelled.
+  ///
+  /// In zh, this message translates to:
+  /// **'已取消'**
+  String get tasks_statusCancelled;
+
+  /// No description provided for @tasks_executorAgent.
+  ///
+  /// In zh, this message translates to:
+  /// **'Agent'**
+  String get tasks_executorAgent;
+
+  /// No description provided for @tasks_executorGroup.
+  ///
+  /// In zh, this message translates to:
+  /// **'群'**
+  String get tasks_executorGroup;
+
+  /// No description provided for @tasks_executorFlow.
+  ///
+  /// In zh, this message translates to:
+  /// **'流程'**
+  String get tasks_executorFlow;
+
+  /// No description provided for @tasks_cancel.
+  ///
+  /// In zh, this message translates to:
+  /// **'取消'**
+  String get tasks_cancel;
+
+  /// No description provided for @tasks_cancelConfirm.
+  ///
+  /// In zh, this message translates to:
+  /// **'取消这条委派？'**
+  String get tasks_cancelConfirm;
+
+  /// No description provided for @tasks_cancelFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'取消失败，稍后再试'**
+  String get tasks_cancelFailed;
+
+  /// No description provided for @tasks_detailTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'委派详情'**
+  String get tasks_detailTitle;
+
+  /// No description provided for @tasks_detailBrief.
+  ///
+  /// In zh, this message translates to:
+  /// **'交代的事'**
+  String get tasks_detailBrief;
+
+  /// No description provided for @tasks_detailResult.
+  ///
+  /// In zh, this message translates to:
+  /// **'结果'**
+  String get tasks_detailResult;
+
+  /// No description provided for @tasks_detailNoResult.
+  ///
+  /// In zh, this message translates to:
+  /// **'还没有结果'**
+  String get tasks_detailNoResult;
+
+  /// No description provided for @tasks_parent.
+  ///
+  /// In zh, this message translates to:
+  /// **'来自上一环'**
+  String get tasks_parent;
+
+  /// No description provided for @tasks_from.
+  ///
+  /// In zh, this message translates to:
+  /// **'发起于'**
+  String get tasks_from;
+
+  /// No description provided for @tasks_retry.
+  ///
+  /// In zh, this message translates to:
+  /// **'重试'**
+  String get tasks_retry;
+
+  /// No description provided for @flow_authorBuiltin.
+  ///
+  /// In zh, this message translates to:
+  /// **'内置'**
+  String get flow_authorBuiltin;
+
+  /// No description provided for @flow_authorMe.
+  ///
+  /// In zh, this message translates to:
+  /// **'我建的'**
+  String get flow_authorMe;
+
+  /// No description provided for @flow_authorAgent.
+  ///
+  /// In zh, this message translates to:
+  /// **'{name} 建的'**
+  String flow_authorAgent(String name);
+
+  /// No description provided for @flow_archived.
+  ///
+  /// In zh, this message translates to:
+  /// **'已归档'**
+  String get flow_archived;
+
+  /// No description provided for @flow_archive.
+  ///
+  /// In zh, this message translates to:
+  /// **'归档'**
+  String get flow_archive;
+
+  /// No description provided for @flow_unarchive.
+  ///
+  /// In zh, this message translates to:
+  /// **'恢复'**
+  String get flow_unarchive;
+
+  /// No description provided for @flow_showArchived.
+  ///
+  /// In zh, this message translates to:
+  /// **'显示已归档'**
+  String get flow_showArchived;
+
+  /// No description provided for @agentProfile_title.
+  ///
+  /// In zh, this message translates to:
+  /// **'成员画像'**
+  String get agentProfile_title;
+
+  /// No description provided for @agentProfile_empty.
+  ///
+  /// In zh, this message translates to:
+  /// **'还没有画像'**
+  String get agentProfile_empty;
+
+  /// No description provided for @agentProfile_add.
+  ///
+  /// In zh, this message translates to:
+  /// **'添加'**
+  String get agentProfile_add;
+
+  /// No description provided for @agentProfile_edit.
+  ///
+  /// In zh, this message translates to:
+  /// **'编辑'**
+  String get agentProfile_edit;
+
+  /// No description provided for @agentProfile_delete.
+  ///
+  /// In zh, this message translates to:
+  /// **'删除'**
+  String get agentProfile_delete;
+
+  /// No description provided for @agentProfile_lock.
+  ///
+  /// In zh, this message translates to:
+  /// **'锁定'**
+  String get agentProfile_lock;
+
+  /// No description provided for @agentProfile_unlock.
+  ///
+  /// In zh, this message translates to:
+  /// **'解锁'**
+  String get agentProfile_unlock;
+
+  /// No description provided for @agentProfile_tag.
+  ///
+  /// In zh, this message translates to:
+  /// **'标签'**
+  String get agentProfile_tag;
+
+  /// No description provided for @agentProfile_text.
+  ///
+  /// In zh, this message translates to:
+  /// **'说明'**
+  String get agentProfile_text;
+
+  /// No description provided for @agentProfile_save.
+  ///
+  /// In zh, this message translates to:
+  /// **'保存'**
+  String get agentProfile_save;
+
+  /// No description provided for @agentProfile_deleteConfirm.
+  ///
+  /// In zh, this message translates to:
+  /// **'删除这条画像？'**
+  String get agentProfile_deleteConfirm;
+
+  /// No description provided for @agentProfile_failed.
+  ///
+  /// In zh, this message translates to:
+  /// **'保存失败，稍后再试'**
+  String get agentProfile_failed;
+
+  /// No description provided for @agentProfile_evidence.
+  ///
+  /// In zh, this message translates to:
+  /// **'证据'**
+  String get agentProfile_evidence;
+
+  /// No description provided for @agentProfile_sourceUser.
+  ///
+  /// In zh, this message translates to:
+  /// **'用户'**
+  String get agentProfile_sourceUser;
+
+  /// No description provided for @agentProfile_sourceSelf.
+  ///
+  /// In zh, this message translates to:
+  /// **'自报'**
+  String get agentProfile_sourceSelf;
+
+  /// No description provided for @agentProfile_sourceShe.
+  ///
+  /// In zh, this message translates to:
+  /// **'惜宝观察'**
+  String get agentProfile_sourceShe;
 }
 
 class _AppLocalizationsDelegate

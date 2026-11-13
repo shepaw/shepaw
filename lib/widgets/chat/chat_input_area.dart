@@ -464,6 +464,9 @@ class ChatInputAreaState extends State<ChatInputArea> {
     if (!mounted || token != _controlsToken || agent == null) return;
     if (relaysHostSheTurn(agent)) {
       await _loadHostSheModels(agent, token);
+      if (!mounted || token != _controlsToken) return;
+      // 主机惜宝的确认模式（只规划 / 稳妥 / 默认 / 放手）也走同一个模式入口。
+      await _refreshHostSheSessionModes(agent, token);
       return;
     }
     if (chatUsesRegistryMainModel(agent)) {
@@ -633,6 +636,28 @@ class ChatInputAreaState extends State<ChatInputArea> {
     setState(() {
       _sessionModes = live.modes;
       _currentSessionMode = live.current ?? catalog.current;
+    });
+  }
+
+  /// 主机惜宝的模式：用 `agent_modes_req`，`session_id` 就是当前频道。
+  Future<void> _refreshHostSheSessionModes(RemoteAgent agent, int token) async {
+    final peerId = agent.sourcePeerId;
+    final remoteAgentId = hostSheTurnAgentId(agent);
+    if (peerId == null ||
+        peerId.isEmpty ||
+        !PeerConnectionManager.instance.connectedPeerIds.contains(peerId)) {
+      return;
+    }
+    final outcome = await PeerAgentClientService.instance.fetchModesResult(
+      peerId: peerId,
+      remoteAgentId: remoteAgentId,
+      sessionId: _sessionIdForMode,
+    );
+    if (!mounted || token != _controlsToken) return;
+    if (!outcome.completed || outcome.list.modes.isEmpty) return;
+    setState(() {
+      _sessionModes = outcome.list.modes;
+      _currentSessionMode = outcome.list.current;
     });
   }
 

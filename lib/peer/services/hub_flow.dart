@@ -77,6 +77,20 @@ class HubFlow {
         'name': name,
       };
 
+  static Map<String, dynamic> archiveFrame(
+    String name, {
+    String scope = '',
+    bool undo = false,
+    String? requestId,
+  }) =>
+      {
+        'type': 'flow_archive_req',
+        if (requestId != null) 'request_id': requestId,
+        if (scope.isNotEmpty) 'scope': scope,
+        'name': name,
+        if (undo) 'undo': true,
+      };
+
   static Map<String, dynamic> validateFrame(String yaml, {String? requestId}) =>
       {
         'type': 'flow_validate_req',
@@ -449,6 +463,19 @@ class HubFlow {
 
   Future<FlowCall> delete(String peerId, String name, {String scope = ''}) =>
       _call(peerId, deleteFrame(name, scope: scope), 'flow_delete_resp');
+
+  /// 归档 / 恢复（v5 §6.4）。归档只影响列表可见性，不删定义和运行。
+  Future<FlowCall> archive(
+    String peerId,
+    String name, {
+    String scope = '',
+    bool undo = false,
+  }) =>
+      _call(
+        peerId,
+        archiveFrame(name, scope: scope, undo: undo),
+        'flow_archive_resp',
+      );
 
   /// 开跑。成功时 [FlowCall.data] 里有 `run_id` / `instance_id` / `instance_scope`。
   Future<FlowCall> start(

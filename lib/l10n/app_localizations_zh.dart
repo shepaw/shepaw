@@ -10444,4 +10444,141 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get jadeSlip_flowEventCancelled => '工作流运行已取消';
+
+  @override
+  String get tasks_title => '交出去的活';
+
+  @override
+  String get tasks_empty => '还没有交出去的活';
+
+  @override
+  String get tasks_loadFailed => '主机没有回应，稍后再试';
+
+  @override
+  String get tasks_noHost => '还没有连上主机';
+
+  @override
+  String get tasks_statusRunning => '进行中';
+
+  @override
+  String get tasks_statusWaiting => '等你确认';
+
+  @override
+  String get tasks_statusDone => '已完成';
+
+  @override
+  String get tasks_statusFailed => '失败';
+
+  @override
+  String get tasks_statusCancelled => '已取消';
+
+  @override
+  String get tasks_executorAgent => 'Agent';
+
+  @override
+  String get tasks_executorGroup => '群';
+
+  @override
+  String get tasks_executorFlow => '流程';
+
+  @override
+  String get tasks_cancel => '取消';
+
+  @override
+  String get tasks_cancelConfirm => '取消这条委派？';
+
+  @override
+  String get tasks_cancelFailed => '取消失败，稍后再试';
+
+  @override
+  String get tasks_detailTitle => '委派详情';
+
+  @override
+  String get tasks_detailBrief => '交代的事';
+
+  @override
+  String get tasks_detailResult => '结果';
+
+  @override
+  String get tasks_detailNoResult => '还没有结果';
+
+  @override
+  String get tasks_parent => '来自上一环';
+
+  @override
+  String get tasks_from => '发起于';
+
+  @override
+  String get tasks_retry => '重试';
+
+  @override
+  String get flow_authorBuiltin => '内置';
+
+  @override
+  String get flow_authorMe => '我建的';
+
+  @override
+  String flow_authorAgent(String name) {
+    return '$name 建的';
+  }
+
+  @override
+  String get flow_archived => '已归档';
+
+  @override
+  String get flow_archive => '归档';
+
+  @override
+  String get flow_unarchive => '恢复';
+
+  @override
+  String get flow_showArchived => '显示已归档';
+
+  @override
+  String get agentProfile_title => '成员画像';
+
+  @override
+  String get agentProfile_empty => '还没有画像';
+
+  @override
+  String get agentProfile_add => '添加';
+
+  @override
+  String get agentProfile_edit => '编辑';
+
+  @override
+  String get agentProfile_delete => '删除';
+
+  @override
+  String get agentProfile_lock => '锁定';
+
+  @override
+  String get agentProfile_unlock => '解锁';
+
+  @override
+  String get agentProfile_tag => '标签';
+
+  @override
+  String get agentProfile_text => '说明';
+
+  @override
+  String get agentProfile_save => '保存';
+
+  @override
+  String get agentProfile_deleteConfirm => '删除这条画像？';
+
+  @override
+  String get agentProfile_failed => '保存失败，稍后再试';
+
+  @override
+  String get agentProfile_evidence => '证据';
+
+  @override
+  String get agentProfile_sourceUser => '用户';
+
+  @override
+  String get agentProfile_sourceSelf => '自报';
+
+  @override
+  String get agentProfile_sourceShe => '惜宝观察';
 }

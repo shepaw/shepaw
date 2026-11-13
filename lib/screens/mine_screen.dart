@@ -6,6 +6,7 @@ import '../service_locator.dart';
 import '../services/update_service.dart';
 import '../storage/store_protocol.dart';
 import '../widgets/update_settings_badge.dart';
+import 'delegated_tasks_screen.dart';
 import 'settings/settings_sections.dart';
 import 'settings_screen.dart';
 import 'user_profile_settings_screen.dart';
@@ -43,6 +44,12 @@ class MineScreen extends StatelessWidget {
               context,
               const StorageSpaceManageScreen(initialSpace: StoreSpace.files),
             ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.assignment_outlined),
+            title: Text(l10n.tasks_title),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _open(context, const DelegatedTasksScreen()),
           ),
           const Divider(height: 24),
           _SectionHeader(l10n.mine_sectionCapabilities),
