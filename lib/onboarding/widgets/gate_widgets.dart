@@ -30,7 +30,11 @@ class GateScaffold extends StatelessWidget {
   /// 中间可滚动的部分。
   final List<Widget> body;
 
-  /// 底部次要操作（忘记密码、换主机……）。键盘弹起时会被顶上去。
+  /// 底部次要操作（忘记密码、换主机……）。
+  ///
+  /// 键盘弹起时它跟着 [Scaffold] 收缩后的 body 停在键盘正上方。这里不能再加
+  /// `viewInsets.bottom`：body 已经被键盘顶掉了同样的高度，再加一次会把
+  /// footer 推到屏幕中间，顺便把上面的表单挤出可视区。
   final Widget? footer;
 
   static const double maxWidth = 440;
@@ -87,12 +91,7 @@ class GateScaffold extends StatelessWidget {
                   ),
                   if (footer != null)
                     Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        24,
-                        8,
-                        24,
-                        16 + MediaQuery.viewInsetsOf(context).bottom,
-                      ),
+                      padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
                       child: footer,
                     ),
                 ],
