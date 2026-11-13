@@ -123,8 +123,9 @@ void main() {
     ]);
     expect(view.devices.first.isHost, isTrue);
     expect(view.devices.first.isThisDevice, isTrue);
+    // She 排在最前。在通讯录里隐藏的 Agent 仍挂在设备上，设备页才能继续管理。
     expect(view.devices.first.agents.map((a) => a.id).toList(),
-        [SheService.sheId, 'cli']);
+        [SheService.sheId, 'cli', 'hidden']);
     expect(view.otherAgents.map((a) => a.name), ['迷路的']);
     expect(view.devices[1].agents.single.name, 'Codex');
     expect(view.devices[1].online, isTrue);

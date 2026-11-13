@@ -256,6 +256,69 @@ void main() {
     expect(agents.single.parentName, 'NAS');
   });
 
+  testWidgets('联系人列表不展示已在通讯录隐藏的 Agent，设备行仍在', (tester) async {
+    final l10n = await l10nOf(tester);
+    final host = peer('host-peer', 'MacBook Pro', 'aaaa1111', role: NodeRole.host);
+    final hidden = agent('a-hidden', '悄悄的', node: const {
+      'hidden_on_this_app': true,
+    });
+    final v = ContactsView(
+      hasSession: true,
+      host: host,
+      devices: [
+        ContactDevice(
+          peer: host,
+          agents: [agent('a1', 'She'), hidden],
+          isHost: true,
+          isThisDevice: true,
+          online: true,
+        ),
+      ],
+      otherAgents: [
+        agent('a-stray-hidden', '迷路且隐藏', node: const {
+          'hidden_on_this_app': true,
+        }),
+      ],
+      hostOnline: true,
+      hostIsThisComputer: true,
+      rosterFailed: false,
+    );
+
+    final people = ContactsRows.build(
+      view: v,
+      groups: const [],
+      query: '',
+      showDevices: false,
+      l10n: l10n,
+    );
+    final names = people
+        .where((r) => r.kind == ContactsRowKind.agent)
+        .map((r) => r.agent!.name);
+    expect(names, ['She']);
+    expect(v.devices.single.agents.map((a) => a.name), ['She', '悄悄的']);
+
+    final searched = ContactsRows.build(
+      view: v,
+      groups: const [],
+      query: '悄悄',
+      showDevices: false,
+      l10n: l10n,
+    );
+    expect(searched.where((r) => r.kind == ContactsRowKind.agent), isEmpty);
+
+    final devices = ContactsRows.build(
+      view: v,
+      groups: const [],
+      query: '',
+      showDevices: true,
+      l10n: l10n,
+    );
+    expect(
+      devices.where((r) => r.kind == ContactsRowKind.device).single.device!.peer.deviceName,
+      'MacBook Pro',
+    );
+  });
+
   testWidgets('设备分段：主机 → 工作节点 → 客户端，带单位计数', (tester) async {
     final l10n = await l10nOf(tester);
     final rows = ContactsRows.build(

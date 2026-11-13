@@ -15,7 +15,9 @@ import '../services/peer_connection_manager.dart';
 import '../screens/add_agent_instance_screen.dart';
 
 /// Device-details section: list peer agents, toggle whether they appear in
-/// this app, and create or remove agents on the device.
+/// the contacts list, and create or remove agents on the device.
+///
+/// 「在通讯录中隐藏」不会把 Agent 从这张名单里拿掉，否则就没法再取消隐藏或删除。
 class PeerAgentManagePanel extends StatefulWidget {
   /// 管理请求发给谁。主机名单里的设备用的是主机侧的 id，请求仍然走主机。
   final String peerId;
@@ -51,7 +53,6 @@ class _PeerAgentManagePanelState extends State<PeerAgentManagePanel> {
   List<PeerAgentManageEntry> _entries = const [];
   List<RemoteAgent> _localAgents = const [];
   bool _loading = true;
-  bool _showHidden = false;
   String? _error;
   String? _busyId;
   StreamSubscription<void>? _peerListSub;
@@ -241,12 +242,6 @@ class _PeerAgentManagePanelState extends State<PeerAgentManagePanel> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final colorScheme = Theme.of(context).colorScheme;
-    final hiddenEntries = _entries
-        .where((entry) => (_localFor(entry)?.hiddenOnThisApp ?? false))
-        .toList();
-    final visibleEntries =
-        _entries.where((entry) => !hiddenEntries.contains(entry)).toList();
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -304,10 +299,8 @@ class _PeerAgentManagePanelState extends State<PeerAgentManagePanel> {
                   TextStyle(color: colorScheme.onSurfaceVariant, fontSize: 13),
             ),
           )
-        else ...[
-          ...visibleEntries.map((entry) => _buildTile(l10n, entry)),
-          if (hiddenEntries.isNotEmpty) _buildHiddenRow(l10n, hiddenEntries),
-        ],
+        else
+          ..._entries.map((entry) => _buildTile(l10n, entry)),
         if (_error != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -332,37 +325,6 @@ class _PeerAgentManagePanelState extends State<PeerAgentManagePanel> {
       default:
         return l10n.peerSettings_agentOpFailed(error);
     }
-  }
-
-  /// 被隐藏的 Agent 默认收成一行，展开后才逐个操作。
-  Widget _buildHiddenRow(
-    AppLocalizations l10n,
-    List<PeerAgentManageEntry> entries,
-  ) {
-    final colorScheme = Theme.of(context).colorScheme;
-    if (!_showHidden) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                l10n.peerSettings_hiddenAgentCount(entries.length),
-                style: TextStyle(
-                    fontSize: 12, color: colorScheme.onSurfaceVariant),
-              ),
-            ),
-            TextButton(
-              onPressed: () => setState(() => _showHidden = true),
-              child: Text(l10n.peerSettings_showHiddenAgents),
-            ),
-          ],
-        ),
-      );
-    }
-    return Column(
-      children: entries.map((entry) => _buildTile(l10n, entry)).toList(),
-    );
   }
 
   Widget _buildTile(

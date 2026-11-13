@@ -128,7 +128,9 @@ ContactsView buildContacts({
   final nodeAgents = <String, List<Agent>>{};
   final pending = <Agent>[];
   for (final agent in agents) {
-    if (!agent.isPeerAgent || agent.hiddenOnThisApp) continue;
+    // 「在通讯录中隐藏」只影响联系人列表。设备页还要能管理这些 Agent，
+    // 归属必须留在设备上，否则详情里的名单和 agentIds 都会把它丢掉。
+    if (!agent.isPeerAgent) continue;
     if (agent.sourcePeerId == hostId) {
       final nodeId = AgentNodeInfo.fromMetadata(agent.metadata).nodeId;
       if (nodeId == null) {

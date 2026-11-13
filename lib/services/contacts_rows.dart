@@ -96,9 +96,14 @@ class ContactsRows {
   static bool _deviceNameMatches(ContactDevice device, String query) =>
       query.isNotEmpty && device.peer.deviceName.toLowerCase().contains(query);
 
+  /// 联系人列表和搜索不展示「在通讯录中隐藏」的 Agent。设备行和设备详情仍保留它们。
+  static Iterable<Agent> _visibleInContacts(Iterable<Agent> agents) =>
+      agents.where((a) => !a.hiddenOnThisApp);
+
   static List<Agent> _agentsOf(ContactDevice device, String query) {
-    if (_deviceNameMatches(device, query)) return device.agents;
-    return device.agents.where((a) => _agentMatches(a, query)).toList();
+    final visible = _visibleInContacts(device.agents);
+    if (_deviceNameMatches(device, query)) return visible.toList();
+    return visible.where((a) => _agentMatches(a, query)).toList();
   }
 
   static List<Channel> _groupsMatching(List<Channel> groups, String query) {
@@ -131,7 +136,7 @@ class ContactsRows {
 
     // 来源对不上设备的 Agent 原来挂在主机下面叫「其他」，会让人以为它们在
     // 主机上，现在单独一组。
-    final unassigned = view.otherAgents;
+    final unassigned = _visibleInContacts(view.otherAgents).toList();
     if (unassigned.isNotEmpty) {
       rows.add(ContactsRow.header(l10n.contacts_unassigned));
       rows.addAll(unassigned.map(ContactsRow.agent));
@@ -197,12 +202,12 @@ class ContactsRows {
     for (final device in view.devices) {
       // 设备名命中的设备不贡献 Agent 行，它们的 Agent 在设备行下面看。
       if (_deviceNameMatches(device, query)) continue;
-      for (final agent in device.agents) {
+      for (final agent in _visibleInContacts(device.agents)) {
         if (!_agentMatches(agent, query)) continue;
         agents.add(ContactsRow.agent(agent, parentName: device.peer.deviceName));
       }
     }
-    for (final agent in view.otherAgents) {
+    for (final agent in _visibleInContacts(view.otherAgents)) {
       if (_agentMatches(agent, query)) agents.add(ContactsRow.agent(agent));
     }
 
