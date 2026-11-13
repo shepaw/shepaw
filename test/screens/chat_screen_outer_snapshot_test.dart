@@ -20,7 +20,6 @@ void main() {
     String? currentChannelId = 'ch1',
     int groupAgentCount = 0,
     String? groupChannelId,
-    String? activeWorkflowId,
     bool isViewingGroupBoundMemberSession = false,
     bool isViewingSheBoundSession = false,
     String? sourceGroupName,
@@ -28,10 +27,6 @@ void main() {
     bool hasReplyingTo = false,
     String? highlightedMessageId,
     int queueLength = 0,
-    bool dmWorkflowEnabled = false,
-    bool showWorkflowProgressPanel = false,
-    bool workflowNeedsPanelAttention = false,
-    bool hasWorkflowPeerApproval = false,
   }) {
     return OuterStructuralSnapshot(
       messageCount: messageCount,
@@ -51,7 +46,6 @@ void main() {
       currentChannelId: currentChannelId,
       groupAgentCount: groupAgentCount,
       groupChannelId: groupChannelId,
-      activeWorkflowId: activeWorkflowId,
       isViewingGroupBoundMemberSession: isViewingGroupBoundMemberSession,
       isViewingSheBoundSession: isViewingSheBoundSession,
       sourceGroupName: sourceGroupName,
@@ -59,10 +53,6 @@ void main() {
       hasReplyingTo: hasReplyingTo,
       highlightedMessageId: highlightedMessageId,
       queueLength: queueLength,
-      dmWorkflowEnabled: dmWorkflowEnabled,
-      showWorkflowProgressPanel: showWorkflowProgressPanel,
-      workflowNeedsPanelAttention: workflowNeedsPanelAttention,
-      hasWorkflowPeerApproval: hasWorkflowPeerApproval,
     );
   }
 
@@ -97,7 +87,6 @@ void main() {
         snap(currentChannelId: 'ch2'),
         snap(groupAgentCount: 2),
         snap(groupChannelId: 'g1'),
-        snap(activeWorkflowId: 'wf2'),
         snap(isViewingGroupBoundMemberSession: true),
         snap(isViewingSheBoundSession: true),
         snap(sourceGroupName: 'g'),
@@ -105,10 +94,6 @@ void main() {
         snap(hasReplyingTo: true),
         snap(highlightedMessageId: 'm1'),
         snap(queueLength: 1),
-        snap(dmWorkflowEnabled: true),
-        snap(showWorkflowProgressPanel: true),
-        snap(workflowNeedsPanelAttention: true),
-        snap(hasWorkflowPeerApproval: true),
       ];
       for (final v in variants) {
         expect(v == base, isFalse,

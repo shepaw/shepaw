@@ -2,7 +2,6 @@ import 'app_localizations.dart';
 import '../models/agent_conversation_request.dart';
 import '../models/agent_memory_entry.dart';
 import '../models/remote_agent.dart';
-import '../models/workflow_models.dart';
 import '../services/event/event_delivery.dart';
 
 /// Extension methods for RemoteAgent localization
@@ -62,42 +61,6 @@ extension TimestampL10n on int {
     } else {
       return '${time.year}-${time.month.toString().padLeft(2, '0')}-${time.day.toString().padLeft(2, '0')} '
           '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
-    }
-  }
-}
-
-extension WorkflowStatusL10n on WorkflowStatus {
-  String localizedLabel(AppLocalizations l10n) {
-    switch (this) {
-      case WorkflowStatus.pendingApproval:
-        return l10n.workflow_statusPendingApproval;
-      case WorkflowStatus.running:
-        return l10n.workflow_statusRunning;
-      case WorkflowStatus.completed:
-        return l10n.workflow_statusCompleted;
-      case WorkflowStatus.failed:
-        return l10n.workflow_statusFailed;
-      case WorkflowStatus.cancelled:
-        return l10n.workflow_statusCancelled;
-    }
-  }
-}
-
-extension StepExecutionStatusL10n on StepExecutionStatus {
-  String localizedLabel(AppLocalizations l10n) {
-    switch (this) {
-      case StepExecutionStatus.pending:
-        return l10n.workflow_stepPending;
-      case StepExecutionStatus.running:
-        return l10n.workflow_stepRunning;
-      case StepExecutionStatus.completed:
-        return l10n.workflow_stepCompleted;
-      case StepExecutionStatus.failed:
-        return l10n.workflow_stepFailed;
-      case StepExecutionStatus.skipped:
-        return l10n.workflow_stepSkipped;
-      case StepExecutionStatus.cancelled:
-        return l10n.workflow_statusCancelled;
     }
   }
 }

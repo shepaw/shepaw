@@ -1,5 +1,7 @@
-import '../models/workflow_models.dart';
 import '../l10n/app_localizations.dart';
+
+/// 群执行器审批的风险档。主机 / 群策略会用它决定要不要先问用户。
+enum PeerApprovalRisk { low, high }
 
 /// Pure helpers for merging / superseding peer tool-approval selections.
 class PeerApprovalSelection {
@@ -26,25 +28,7 @@ class PeerApprovalSelection {
         DateTime.now().millisecondsSinceEpoch;
   }
 
-  /// Whether a newer approval for the same workflow step should replace [prev].
-  static bool shouldSupersede({
-    required WorkflowPeerApprovalPending? prev,
-    required String newStepId,
-    required String? newConfirmationId,
-  }) {
-    if (prev == null) return false;
-    if (prev.stepId != newStepId) return false;
-    final prevId = prev.confirmationId;
-    if (prevId == null || prevId.isEmpty) return false;
-    if (newConfirmationId == null || newConfirmationId.isEmpty) return false;
-    return prevId != newConfirmationId;
-  }
-
   /// Completer payload that auto-denies a superseded in-flight approval.
-  ///
-  /// Still submitted to the peer hub so [openApprovals] can drop, but
-  /// consumers must skip writing this into final message metadata when
-  /// `_superseded` is true.
   static Map<String, dynamic> buildSupersededDenyResponse([
     AppLocalizations? l10n,
   ]) =>
@@ -56,24 +40,9 @@ class PeerApprovalSelection {
         '_superseded': true,
       };
 
-  /// Parse `_approvalRisk` from hub / workflow metadata.
+  /// Parse `_approvalRisk` from hub metadata.
   static PeerApprovalRisk parseRisk(Map<String, dynamic> data) {
     final raw = data['_approvalRisk'] as String?;
     return raw == 'low' ? PeerApprovalRisk.low : PeerApprovalRisk.high;
-  }
-
-  /// Whether the panel banner for [pending] should clear after [confirmationId]
-  /// completes (avoid clearing when a newer sequential approval replaced it).
-  static bool shouldClearPendingAfterCompletion({
-    required WorkflowPeerApprovalPending? pending,
-    required String? completedConfirmationId,
-    required String? completedStepId,
-  }) {
-    if (pending == null) return false;
-    if (completedConfirmationId != null && completedConfirmationId.isNotEmpty) {
-      // Exact match only — a newer sequential approval keeps the banner.
-      return pending.confirmationId == completedConfirmationId;
-    }
-    return completedStepId != null && pending.stepId == completedStepId;
   }
 }

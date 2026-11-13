@@ -2,30 +2,23 @@ import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
 import '../models/group_task.dart';
-import '../models/workflow_models.dart';
 import 'storage_directory_opener.dart';
 import '../services/group/group_task_display.dart';
 import '../services/group/group_task_labels.dart';
-import '../services/group/group_task_workflow_matcher.dart';
 import '../services/store_open_service.dart';
-import '../services/workflow/workflow_service.dart';
 import '../storage/group_workspace_service.dart';
-import '../widgets/workflow/workflow_list_tile.dart';
-import 'workflow_detail_screen.dart';
 
 /// One group task: structured fields first, compiled archive last.
 class GroupTaskDetailScreen extends StatefulWidget {
   final String groupId;
   final String orchestrationId;
   final String channelName;
-  final WorkflowService workflowService;
 
   const GroupTaskDetailScreen({
     super.key,
     required this.groupId,
     required this.orchestrationId,
     required this.channelName,
-    required this.workflowService,
   });
 
   @override
@@ -40,7 +33,6 @@ class _GroupTaskDetailScreenState extends State<GroupTaskDetailScreen> {
   GroupTaskResults? _results;
   String? _archive;
   List<String> _artifacts = const [];
-  List<WorkflowExecution> _workflows = [];
   bool _loading = true;
 
   @override
@@ -85,12 +77,6 @@ class _GroupTaskDetailScreenState extends State<GroupTaskDetailScreen> {
       groupId: widget.groupId,
       orchestrationId: widget.orchestrationId,
     );
-    final channelWorkflows =
-        await widget.workflowService.getWorkflowExecutions(task.sessionId);
-    final assignment = GroupTaskWorkflowMatcher.assign(
-      tasks: [task],
-      workflows: channelWorkflows,
-    );
     if (!mounted) return;
     setState(() {
       _task = task;
@@ -104,7 +90,6 @@ class _GroupTaskDetailScreenState extends State<GroupTaskDetailScreen> {
         archive: archive,
         manifest: manifest,
       );
-      _workflows = assignment.forTask(task.orchestrationId);
       _loading = false;
     });
   }
@@ -141,7 +126,6 @@ class _GroupTaskDetailScreenState extends State<GroupTaskDetailScreen> {
                       _planSection(context, l10n),
                       if (_results != null && _results!.members.isNotEmpty)
                         _resultsSection(l10n, _results!),
-                      _workflowsSection(l10n),
                       _archiveSection(context, l10n),
                     ],
                   ),
@@ -368,33 +352,6 @@ class _GroupTaskDetailScreenState extends State<GroupTaskDetailScreen> {
     );
   }
 
-  Widget _workflowsSection(AppLocalizations l10n) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            l10n.group_task_workflows,
-            style: Theme.of(context).textTheme.titleSmall,
-          ),
-          const SizedBox(height: 8),
-          if (_workflows.isEmpty)
-            Text(
-              l10n.group_task_noWorkflows,
-              style: TextStyle(color: Colors.grey.shade600),
-            )
-          else
-            for (final wf in _workflows)
-              WorkflowListTile(
-                execution: wf,
-                onTap: () => _openWorkflow(wf),
-              ),
-        ],
-      ),
-    );
-  }
-
   Widget _archiveSection(BuildContext context, AppLocalizations l10n) {
     final text = _archive?.trim() ?? '';
     if (text.isEmpty) return const SizedBox.shrink();
@@ -445,18 +402,6 @@ class _GroupTaskDetailScreenState extends State<GroupTaskDetailScreen> {
   Future<void> _openArtifact(String uri) async {
     registerStorageDirectoryOpener();
     await StoreOpenService.instance.openStoreUri(context, uri);
-  }
-
-  void _openWorkflow(WorkflowExecution execution) {
-    Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => WorkflowDetailScreen(
-          workflowId: execution.id,
-          workflowService: widget.workflowService,
-        ),
-      ),
-    );
   }
 }
 

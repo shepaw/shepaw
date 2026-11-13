@@ -688,8 +688,6 @@ class AgentMessagingService {
     void Function(Map<String, dynamic> metadata)? onMessageMetadata,
     void Function(Map<String, dynamic> historyRequestData)? onRequestHistory,
     CliApprovalHandler? onOsToolConfirmation,
-    /// 工作流计划创建回调（She 在 DM 中调用 `shepaw workflow create` 成功后触发）。
-    void Function(String workflowId, Map<String, dynamic> planData)? onWorkflowPlanCreated,
     ACPCancellationToken? acpCancellationToken,
     List<AttachmentData>? attachments,
     Message? existingUserMessage,

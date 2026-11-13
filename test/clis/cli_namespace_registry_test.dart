@@ -19,7 +19,7 @@ void main() {
       );
     });
 
-    test('allCommandIds 覆盖每个有命令的命名空间（含 os / store / workflow）', () {
+    test('allCommandIds 覆盖每个有命令的命名空间（含 os / store）', () {
       // 递归判断命名空间是否真的注册了命令。`help` 是裸命名空间：它不注册
       // 自己的命令，只在 execute 里返回用法说明，所以不在期望集合内。
       bool hasCommands(CliNamespace ns) =>
@@ -40,7 +40,7 @@ void main() {
             '命令选择器会把它当成「未注册」并静默丢弃',
       );
       // 显式点名，防止将来有人把派生改回硬编码时只保留旧的 11 项。
-      expect(covered, containsAll(['os', 'pouch', 'workflow']));
+      expect(covered, containsAll(['os', 'pouch']));
     });
 
     test('label 由 id 首字母大写推导，description 取自命名空间', () {
@@ -70,12 +70,12 @@ void main() {
   });
 
   group('CliToolRegistry 保留名派生自内置命名空间', () {
-    test('store / workflow 不再可被外部工具遮蔽', () {
+    test('store 不再可被外部工具遮蔽', () {
       // _reservedNamespaces 是私有的，用安装路径的公开断言代替：内置名集合
       // 必须包含这两个（旧硬编码列表漏了它们）。
       expect(
         ShepawCLI.instance.builtinNamespaceNames,
-        containsAll(['pouch', 'workflow']),
+        containsAll(['pouch']),
       );
     });
 

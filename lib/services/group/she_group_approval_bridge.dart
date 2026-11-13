@@ -52,23 +52,7 @@ class SheGroupApprovalBridge {
     required Map<String, dynamic> data,
   }) async {
     if (interactionType == 'workflow_auto_start') {
-      final workflowId = data['_workflowId'] as String?;
-      if (workflowId != null && workflowId.isNotEmpty) {
-        unawaited(_chat.executeWorkflowSteps(
-          workflowId: workflowId,
-          channelId: groupChannelId,
-          userId: LocalUserIdentity.id,
-          userName: LocalUserIdentity.displayName,
-          onInteractionRequest: (aid, anm, type, stepData) =>
-              persistHeadlessInteraction(
-            groupChannelId: groupChannelId,
-            agentId: aid,
-            agentName: anm,
-            interactionType: type,
-            data: stepData,
-          ),
-        ));
-      }
+      // 旧工作流体系已删除，这个交互类型不再产生；收到也直接忽略。
       return GroupInteractionPlanner.nonBlockingResult();
     }
 

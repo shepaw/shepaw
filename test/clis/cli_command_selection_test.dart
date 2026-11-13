@@ -58,7 +58,7 @@ void main() {
       )));
     });
 
-    test('取消勾选一条之后，os / store / workflow 仍在结果里', () {
+    test('取消勾选一条之后，os / store 仍在结果里', () {
       // 这条直接钉死 P0-2 bug 1：旧实现下 allIds 缺这三个命名空间，
       // 于是「取消任意一条」会让它们整批消失。
       final dropped = all.firstWhere((id) => id.startsWith('os.'));
@@ -69,7 +69,7 @@ void main() {
       expect(result, isNot(isEmpty));
       expect(
         result.map((id) => id.split('.').first).toSet(),
-        containsAll(['os', 'pouch', 'workflow']),
+        containsAll(['os', 'pouch']),
       );
       expect(result, isNot(contains(dropped)));
     });

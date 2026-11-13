@@ -2,7 +2,6 @@ import '../models/client_device_info.dart';
 import '../models/mention_entry.dart';
 import '../models/message.dart';
 import 'chat_streaming_text.dart';
-import 'chat_workflow_coordinator.dart';
 
 /// Pure helpers for group-chat interaction cards and optimistic UI.
 class GroupInteractionPlanner {
@@ -25,17 +24,6 @@ class GroupInteractionPlanner {
       const {'_non_blocking': true};
 
   /// Workflow id embedded in a plan_approval / auto-start payload, if any.
-  static String? workflowIdFromPlanApproval(
-    String interactionType,
-    Map<String, dynamic> data,
-  ) {
-    if (interactionType != 'plan_approval' &&
-        interactionType != 'workflow_auto_start') {
-      return null;
-    }
-    return data['_workflowId'] as String?;
-  }
-
   /// Prefer live streaming id; else a reconciled DB message id.
   ///
   /// When [preferSaved] is true (workflow reattach path), a saved DB id wins
@@ -68,13 +56,15 @@ class GroupInteractionPlanner {
     required Map<String, dynamic> data,
     required String? sid,
     required String agentId,
-  }) =>
-      ChatWorkflowCoordinator.interactionPendingKey(
-        interactionType: interactionType,
-        data: data,
-        sid: sid,
-        agentId: agentId,
-      );
+  }) {
+    final confirmationId = data['confirmation_id'] as String?;
+    if (interactionType == 'action_confirmation' &&
+        confirmationId != null &&
+        confirmationId.isNotEmpty) {
+      return confirmationId;
+    }
+    return sid ?? agentId;
+  }
 
   /// Metadata map to persist after attaching an interaction card.
   static Map<String, dynamic> metadataForPersist({

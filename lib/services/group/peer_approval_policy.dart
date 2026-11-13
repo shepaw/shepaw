@@ -1,4 +1,4 @@
-import '../../models/workflow_models.dart';
+import '../../peer/peer_approval_selection.dart';
 
 /// Heuristic policy for when peer tool approvals require explicit user consent.
 class PeerApprovalPolicy {
@@ -127,23 +127,4 @@ class PeerApprovalPolicy {
     return classifyRisk(data) == PeerApprovalRisk.low;
   }
 
-  /// Scoped peer session id so workflow steps do not share DM/group history.
-  ///
-  /// 格式：`<channelId>__wf_<workflowId>__step_<workflowStepId>`。
-  /// 储物袋路径会拆成两级目录：
-  /// `runtime/<owner>/<channelId>/wf_<wf>__step_<step>/…`
-  /// （见 RuntimePaths.channelRoot / workflowScopeMarker）。
-  static String? workflowSessionId({
-    required String channelId,
-    required String? workflowId,
-    required String? workflowStepId,
-  }) {
-    if (workflowId == null ||
-        workflowId.isEmpty ||
-        workflowStepId == null ||
-        workflowStepId.isEmpty) {
-      return null;
-    }
-    return '${channelId}__wf_${workflowId}__step_$workflowStepId';
-  }
 }

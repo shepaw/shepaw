@@ -378,73 +378,15 @@ class LocalDatabaseService {
     await db.execute(
         'CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_target ON scheduled_tasks(execution_target)');
 
-    // 工作流执行记录表 (v22)
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS workflow_executions (
-        id TEXT PRIMARY KEY,
-        channel_id TEXT NOT NULL,
-        title TEXT NOT NULL,
-        summary TEXT,
-        flow_plan_json TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'pending_approval',
-        created_at INTEGER NOT NULL,
-        started_at INTEGER,
-        completed_at INTEGER,
-        trigger_message TEXT,
-        error_message TEXT
-      )
-    ''');
-    await db.execute(
-        'CREATE INDEX IF NOT EXISTS idx_workflow_executions_channel ON workflow_executions(channel_id, created_at DESC)');
-    await db.execute(
-        'CREATE INDEX IF NOT EXISTS idx_workflow_executions_status ON workflow_executions(status)');
 
-    // 工作流步骤执行记录表 (v22)
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS workflow_step_executions (
-        id TEXT PRIMARY KEY,
-        workflow_execution_id TEXT NOT NULL,
-        stage_index INTEGER NOT NULL,
-        step_index INTEGER NOT NULL,
-        stage_name TEXT DEFAULT '',
-        agent_name TEXT NOT NULL,
-        instruction TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'pending',
-        started_at INTEGER,
-        completed_at INTEGER,
-        output_summary TEXT,
-        error_message TEXT,
-        FOREIGN KEY (workflow_execution_id) REFERENCES workflow_executions(id)
-      )
-    ''');
-    await db.execute(
-        'CREATE INDEX IF NOT EXISTS idx_workflow_steps_execution ON workflow_step_executions(workflow_execution_id, stage_index, step_index)');
-
-    // 工作流 peer 工具审批待办 (v23)
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS workflow_pending_approvals (
-        id TEXT PRIMARY KEY,
-        workflow_id TEXT NOT NULL,
-        step_id TEXT NOT NULL,
-        channel_id TEXT NOT NULL,
-        agent_id TEXT NOT NULL,
-        agent_name TEXT NOT NULL DEFAULT '',
-        peer_id TEXT NOT NULL,
-        remote_agent_id TEXT NOT NULL,
-        confirmation_id TEXT NOT NULL,
-        peer_session_id TEXT NOT NULL DEFAULT '',
-        message_id TEXT,
-        approval_data_json TEXT NOT NULL DEFAULT '{}',
-        status TEXT NOT NULL DEFAULT 'pending',
-        created_at INTEGER NOT NULL,
-        expires_at INTEGER,
-        FOREIGN KEY (workflow_id) REFERENCES workflow_executions(id)
-      )
-    ''');
-    await db.execute(
-        'CREATE INDEX IF NOT EXISTS idx_wf_pending_channel ON workflow_pending_approvals(channel_id, status, created_at DESC)');
-    await db.execute(
-        'CREATE INDEX IF NOT EXISTS idx_wf_pending_workflow ON workflow_pending_approvals(workflow_id, status)');
+    // 旧工作流体系已删除（v5 D2 / M2b）：本地三张表直接清掉，不再重建。
+    for (final table in const [
+      'workflow_pending_approvals',
+      'workflow_step_executions',
+      'workflow_executions',
+    ]) {
+      await db.execute('DROP TABLE IF EXISTS $table');
+    }
 
     // She 单聊任务派发记录表 (v25)；kind 列区分任务派发与对话转发 (v26)
     await db.execute('''
@@ -784,86 +726,15 @@ class LocalDatabaseService {
       }
     }
 
-    if (oldVersion < 22) {
-      // 版本 21 -> 22: 添加工作流执行记录表
-      try {
-        await db.execute('''
-          CREATE TABLE IF NOT EXISTS workflow_executions (
-            id TEXT PRIMARY KEY,
-            channel_id TEXT NOT NULL,
-            title TEXT NOT NULL,
-            summary TEXT,
-            flow_plan_json TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'pending_approval',
-            created_at INTEGER NOT NULL,
-            started_at INTEGER,
-            completed_at INTEGER,
-            trigger_message TEXT,
-            error_message TEXT
-          )
-        ''');
-        await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_workflow_executions_channel ON workflow_executions(channel_id, created_at DESC)');
-        await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_workflow_executions_status ON workflow_executions(status)');
 
-        await db.execute('''
-          CREATE TABLE IF NOT EXISTS workflow_step_executions (
-            id TEXT PRIMARY KEY,
-            workflow_execution_id TEXT NOT NULL,
-            stage_index INTEGER NOT NULL,
-            step_index INTEGER NOT NULL,
-            stage_name TEXT DEFAULT '',
-            agent_name TEXT NOT NULL,
-            instruction TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'pending',
-            started_at INTEGER,
-            completed_at INTEGER,
-            output_summary TEXT,
-            error_message TEXT,
-            FOREIGN KEY (workflow_execution_id) REFERENCES workflow_executions(id)
-          )
-        ''');
-        await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_workflow_steps_execution ON workflow_step_executions(workflow_execution_id, stage_index, step_index)');
-      } catch (e) {
-        LoggerService().error('Failed to create workflow tables (v22)',
-            tag: 'Migration', error: e);
-      }
-    }
 
-    if (oldVersion < 23) {
-      try {
-        await db.execute('''
-          CREATE TABLE IF NOT EXISTS workflow_pending_approvals (
-            id TEXT PRIMARY KEY,
-            workflow_id TEXT NOT NULL,
-            step_id TEXT NOT NULL,
-            channel_id TEXT NOT NULL,
-            agent_id TEXT NOT NULL,
-            agent_name TEXT NOT NULL DEFAULT '',
-            peer_id TEXT NOT NULL,
-            remote_agent_id TEXT NOT NULL,
-            confirmation_id TEXT NOT NULL,
-            peer_session_id TEXT NOT NULL DEFAULT '',
-            message_id TEXT,
-            approval_data_json TEXT NOT NULL DEFAULT '{}',
-            status TEXT NOT NULL DEFAULT 'pending',
-            created_at INTEGER NOT NULL,
-            expires_at INTEGER,
-            FOREIGN KEY (workflow_id) REFERENCES workflow_executions(id)
-          )
-        ''');
-        await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_wf_pending_channel ON workflow_pending_approvals(channel_id, status, created_at DESC)');
-        await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_wf_pending_workflow ON workflow_pending_approvals(workflow_id, status)');
-      } catch (e) {
-        LoggerService().error(
-            'Failed to create workflow_pending_approvals (v23)',
-            tag: 'Migration',
-            error: e);
-      }
+    // 老库升上来时也把废弃的旧工作流表清掉。
+    for (final table in const [
+      'workflow_pending_approvals',
+      'workflow_step_executions',
+      'workflow_executions',
+    ]) {
+      await db.execute('DROP TABLE IF EXISTS $table');
     }
 
     if (oldVersion < 24) {

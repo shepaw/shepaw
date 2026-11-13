@@ -70,10 +70,8 @@ import '../services/error_handler_service.dart';
 import '../services/she_service.dart';
 import 'channel_trace_screen.dart';
 import 'group_task_list_screen.dart';
-import 'group_workflow_screen.dart';
 import 'instruction_set_screen.dart';
 import '../services/instruction_set_service.dart';
-import '../widgets/workflow/workflow_progress_panel.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../peer/services/peer_connection.dart' show PeerConnectionEventType;
 import '../peer/services/peer_connection_manager.dart';
@@ -2313,27 +2311,6 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
-  Future<void> _showGroupWorkflow() async {
-    await _closeDrawerAndWait();
-    if (!mounted) return;
-    final channelId = _controller.currentChannelId;
-    if (channelId == null) return;
-    final l10n = AppLocalizations.of(context);
-    final c = _controller;
-    final channelName = c.groupChannel?.name ??
-        (SheService.isSheIdentity(c.agentId)
-            ? SheService.resolveDisplayName(c.agentName, l10n.she_name)
-            : (c.agentName ?? ''));
-    Navigator.of(context, rootNavigator: widget.embedded).push(
-      MaterialPageRoute(
-        builder: (_) => GroupWorkflowScreen(
-          channelId: channelId,
-          channelName: channelName,
-        ),
-      ),
-    );
-  }
-
   /// 构造会话菜单面板内容（抽屉与固定面板共用）。
   ///
   /// [sessions] 由调用方装载（抽屉先给缓存、再由 [_openSessionDrawer] 拉到的
@@ -2408,12 +2385,6 @@ class _ChatScreenState extends State<ChatScreen>
                 label: l10n.chat_storageSpace,
                 onTap: _navigateToStorageSpace,
               ),
-              if (c.dmWorkflowEnabled)
-                ChatDrawerAction(
-                  icon: Icons.account_tree_outlined,
-                  label: l10n.chat_workflow,
-                  onTap: _showGroupWorkflow,
-                ),
             ],
             pinned: pinned,
             onPinToggle: onPinToggle,
@@ -3834,11 +3805,6 @@ class _ChatScreenState extends State<ChatScreen>
                               onFormDeclined: (msg, fid) {
                                 c.handleFormDeclined(msg, fid);
                               },
-                              onPlanApprovalResponded: (msg, approved,
-                                      {feedback, skippedTaskIds}) =>
-                                  c.handlePlanApprovalResponded(msg, approved,
-                                      feedback: feedback,
-                                      skippedTaskIds: skippedTaskIds),
                               onReply: (msg, selectedText) =>
                                   c.startReply(msg, selectedText: selectedText),
                               onAgentAvatarTap: _navigateToAgentDetailById,
@@ -3908,56 +3874,6 @@ class _ChatScreenState extends State<ChatScreen>
                 ),
               ),
   
-              // Workflow progress panel (floating above input)
-              if ((c.isGroupMode || c.dmWorkflowEnabled) &&
-                  c.workflowNeedsPanelAttention)
-                Material(
-                  color: Colors.blue.shade50,
-                  child: InkWell(
-                    onTap: c.reopenWorkflowPanel,
-                    child: Padding(
-                      padding:
-                          const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      child: Row(
-                        children: [
-                          Icon(Icons.playlist_play,
-                              size: 18, color: Colors.blue.shade700),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              l10n.workflow_inProgressBanner,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: Colors.blue.shade800,
-                              ),
-                            ),
-                          ),
-                          Icon(Icons.expand_less,
-                              size: 18, color: Colors.blue.shade700),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              if ((c.isGroupMode || c.dmWorkflowEnabled) &&
-                  c.showWorkflowProgressPanel)
-                WorkflowProgressPanel(
-                  workflowId: c.activeWorkflowId!,
-                  pendingPeerApproval: c.workflowPeerApprovalPending,
-                  onScrollToApproval: _scrollToMessage,
-                  onPeerApprovalAction: (confirmationId, actionId, actionLabel) {
-                    c.handleWorkflowPeerApprovalAction(
-                      confirmationId,
-                      actionId,
-                      actionLabel,
-                    );
-                  },
-                  onDismiss: () => c.dismissWorkflowPanel(),
-                  onApprovalResponse: (approved, {feedback}) {
-                    c.handleWorkflowApproval(approved, feedback: feedback);
-                  },
-                ),
   
               // Voice record overlay
               if (_isRecording)

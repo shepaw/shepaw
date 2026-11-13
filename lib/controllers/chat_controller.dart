@@ -24,7 +24,6 @@ import '../services/notification_service.dart';
 import '../services/interactive_response_handler.dart';
 import '../services/logger_service.dart';
 import '../services/she_service.dart';
-import '../services/workflow/workflow_service.dart';
 import '../services/approval/cli_approval_card.dart';
 import '../services/approval/cli_audit_fold.dart';
 import '../services/approval/pending_approval_hub.dart';
@@ -33,7 +32,6 @@ import '../services/cli_approval_coordinator.dart';
 import '../services/cli_approval_service.dart';
 import '../widgets/form_field_shape.dart';
 import '../clis/shepaw/os/os_executor.dart' as os_exec;
-import '../models/workflow_models.dart';
 import '../peer/host_she_turn.dart';
 import '../peer/pouch_turn_relay.dart';
 import '../peer/services/hub_event_client.dart';
@@ -49,9 +47,6 @@ import '../peer/peer_approval_payload.dart';
 import '../peer/models/card_status.dart';
 import '../peer/interaction_card_close.dart' show metadataMarkingFormDeferred;
 import '../peer/models/paired_peer.dart' show PeerConnectionState;
-import '../services/workflow/workflow_restore_planner.dart';
-import '../services/workflow/workflow_pending_approval_picker.dart';
-import '../services/workflow/workflow_plan_approval_sync.dart';
 import '../services/group/group_member_session_service.dart';
 import '../services/group/group_orchestration_continuation.dart';
 import '../services/dispatch/she_relay_session_service.dart';
@@ -60,7 +55,6 @@ import '../services/session/last_activated_session_store.dart';
 import '../peer/services/hub_group_registry.dart';
 import '../service_locator.dart' show getIt;
 import '../utils/session_utils.dart';
-import 'chat_workflow_coordinator.dart';
 import 'chat_attachment_coordinator.dart';
 import 'chat_attachment_validator.dart';
 import 'chat_streaming_text.dart';
@@ -94,7 +88,6 @@ part 'chat_controller_sessions.dart';
 part 'chat_controller_group_members.dart';
 part 'chat_controller_interactions.dart';
 part 'chat_controller_messaging.dart';
-part 'chat_controller_workflow.dart';
 part 'chat_controller_load.dart';
 
 // ---------------------------------------------------------------------------
@@ -403,11 +396,6 @@ abstract class _ChatControllerBase extends ChangeNotifier
   // ---- Group mode state ----
   bool isGroupMode = false;
   Channel? groupChannel;
-
-  /// She 私聊的工作流能力（She 自规划自执行复杂需求）。
-  /// 频道加载时按 `isDM && agentIds.contains(SheService.sheId)` 计算，
-  /// 用于解除工作流面板/恢复逻辑的群聊门控。
-  bool dmWorkflowEnabled = false;
   List<RemoteAgent> groupAgents = [];
 
   /// agentId → 储物袋工作区 URI，供消息内相对路径链接打开。
@@ -463,11 +451,6 @@ abstract class _ChatControllerBase extends ChangeNotifier
   bool get isViewingSheBoundSession =>
       sourceSheChannelId != null && sourceSheChannelId!.isNotEmpty;
 
-  /// Workflow step streaming placeholders keyed by agent id.
-  Map<String, String> get _workflowStreamingIds => workflow.streamingIds;
-  Map<String, String> get _workflowStreamingContents =>
-      workflow.streamingContents;
-
   // ---- DM channel system prompt override ----
   /// Custom system prompt set by the user for the current DM channel.
   /// When non-null, overrides the agent's default system prompt.
@@ -483,45 +466,9 @@ abstract class _ChatControllerBase extends ChangeNotifier
   /// contentListenable（scheduleStreamingRebuild 在帧回调里检查）。
   bool _contentListenableDisposed = false;
 
-  /// Workflow panel + local execution bookkeeping.
-  final ChatWorkflowCoordinator workflow = ChatWorkflowCoordinator();
-
   /// Group / headless CLI approvals reuse the last-active chat's card handler.
   late final CliApprovalHandler _cliApprovalHandler;
 
-  /// The ID of the currently active workflow (set during flow execution).
-  String? get activeWorkflowId => workflow.activeWorkflowId;
-
-  /// Whether the floating workflow progress panel should be visible.
-  bool get showWorkflowProgressPanel => workflow.showProgressPanel;
-
-  /// Active workflow exists but the user collapsed the progress panel.
-  bool get workflowNeedsPanelAttention => workflow.needsPanelAttention;
-
-  // ---- Workflow / load hooks (implemented by mixins) ----
-  void reopenWorkflowPanel();
-  WorkflowPeerApprovalPending? get workflowPeerApprovalPending;
-  void setActiveWorkflowId(String? id);
-  void setWorkflowPeerApprovalPending(WorkflowPeerApprovalPending? pending);
-  void dismissWorkflowPanel();
-  Future<void> cancelRunningWorkflow();
-  Future<void> handleWorkflowApproval(bool approved, {String? feedback});
-  Future<void> _resumeWorkflowExecutionIfNeeded(String workflowId);
-  Future<void> _restoreWorkflowContext();
-  void _markPlanApprovalRespondedForWorkflow(
-    String workflowId,
-    bool approved, {
-    String? feedback,
-    bool completeCompleter = true,
-  });
-  Future<void> _flushPlanApprovalResponseToDb(
-    String workflowId,
-    bool approved, {
-    String? feedback,
-  });
-  void _preserveInMemoryPlanApprovalResponses();
-  void _reapplyStashedPlanApprovalResponses();
-  Future<void> _flushAllStashedPlanApprovalResponses();
   Future<void> loadMessages();
 
   /// Prefetch older history when the user scrolls up. Returns how many
@@ -1370,13 +1317,6 @@ abstract class _ChatControllerBase extends ChangeNotifier
       chatService.detachTaskUI(leaving);
       chatService.detachGroupTaskUI(leaving);
     }
-    // Detach workflow UI only — do NOT cancel. ChatService keeps the
-    // execution loop alive so switching back reattaches instead of restarting.
-    final wfId = activeWorkflowId;
-    if (wfId != null) {
-      chatService.detachWorkflowExecutionUI(wfId);
-    }
-    workflow.detachOnDispose();
     // 注意：不要在这里清空 messageQueue —— 队列按频道存放在 ChatService 侧，
     // 必须跨页面存活，重进后由 loadMessages 恢复发送。
     _healthCheckTimer?.cancel();
@@ -1653,17 +1593,11 @@ abstract class _ChatControllerBase extends ChangeNotifier
     String? instructionName,
   });
 
-  // ---- Workflow hooks (implemented by [_WorkflowOps]) ----
-  void _handleDmWorkflowPlanCreated(
-      String workflowId, Map<String, dynamic> planData);
-  void _handleWorkflowAutoStart(String workflowId);
-
   Future<void> reloadMessagesFromDB() async {
     if (currentChannelId == null) return;
     // 捕获入口频道：本调用可能来自延迟路径（onClear / 兜底 timer / 终态
     // 事件），原位切换频道后才完成时，旧频道结果不得写入。
     final channelIdAtStart = currentChannelId;
-    _preserveInMemoryPlanApprovalResponses();
     final windowLimit = messages.isEmpty
         ? ChatMessageWindow.initialLimit
         : messages.length.clamp(
@@ -1777,8 +1711,6 @@ abstract class _ChatControllerBase extends ChangeNotifier
       }
     }
     unawaited(_refreshHasMoreOlderMessages());
-    _reapplyStashedPlanApprovalResponses();
-    unawaited(_flushAllStashedPlanApprovalResponses());
     _notify();
     // 消息已展示在当前打开的页面（如 She 频道里的 [Agent Reply] 注入、
     // 服务侧回合的最终回复）→ 同步标记已读，避免对话列表出现"看得见
@@ -2151,7 +2083,6 @@ abstract class _ChatControllerBase extends ChangeNotifier
       dbMessages: dbMessages,
       liveStreamingIds: {
         ...groupStreamingMessageIds,
-        ..._workflowStreamingIds.values,
       },
     );
 
@@ -2166,19 +2097,13 @@ abstract class _ChatControllerBase extends ChangeNotifier
         pendingGroupInteractions[entry.value] =
             pendingGroupInteractions.remove(entry.key)!;
       }
-      // 流式占位被折叠进 DB 行后 id 已改名：同步改指停止按钮集合与
-      // workflow streaming 映射，否则该回合后续 chunk/停止操作都找不到
-      // 目标气泡（配合 tracker.applyContent 的兜底自愈）。
+      // 流式占位被折叠进 DB 行后 id 已改名：同步改指停止按钮集合，
+      // 否则该回合后续 chunk/停止操作都找不到目标气泡。
       if (groupStreamingMessageIds.contains(entry.key)) {
         groupStreamingMessageIds.remove(entry.key);
         groupStreamingMessageIds.add(entry.value);
       }
       groupTurn.repointId(entry.key, entry.value);
-      for (final e in _workflowStreamingIds.entries) {
-        if (e.value == entry.key) {
-          _workflowStreamingIds[e.key] = entry.value;
-        }
-      }
       // Persist interaction cards folded from temp hosts onto DB rows
       // (orphan peer approvals that raced past agent_done).
       Message? migrated;
@@ -2365,7 +2290,7 @@ abstract class _ChatControllerBase extends ChangeNotifier
 class ChatController extends _ChatControllerBase
     with
         _LoadOps,
-        _WorkflowOps,
+
         _MessagingOps,
         _SessionOps,
         _GroupMemberOps,

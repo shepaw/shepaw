@@ -322,7 +322,7 @@ void main() {
         enabledCliCommands: const {'pouch.read'},
       );
       expect(visible, {'pouch'});
-      for (final leaked in ['os', 'workflow', 'peer', 'vision', 'models']) {
+      for (final leaked in ['os', 'peer', 'vision', 'models']) {
         expect(visible, isNot(contains(leaked)), reason: '$leaked 泄漏了');
       }
     });
@@ -365,7 +365,7 @@ void main() {
 
     test('不带任何白名单：help 列出全部（默认不受限）', () async {
       final visible = await helpNamespaces();
-      expect(visible, containsAll(['os', 'pouch', 'workflow']));
+      expect(visible, containsAll(['os', 'pouch']));
     });
 
     test('UI 操作不受 per-agent 白名单约束', () async {
@@ -376,7 +376,7 @@ void main() {
           enabledCliCommands: const {'pouch.read'},
           isUiOperation: true,
         ),
-        containsAll(['os', 'pouch', 'workflow']),
+        containsAll(['os', 'pouch']),
       );
     });
 

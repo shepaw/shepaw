@@ -117,7 +117,6 @@ class AppBootstrap {
     if (getIt.isRegistered<ComposerDraftService>()) {
       await getIt<ComposerDraftService>().restoreFromDisk();
     }
-    await PendingApprovalHub.instance.hydrate();
     ApprovalReachabilityNotifier.instance.init(navigatorKey: navigatorKey);
 
     // 本机只留 os / help。惜宝、模型和技能在登录的那台主机上。
@@ -155,19 +154,14 @@ class AppBootstrap {
       );
     };
     plans.onResolved = (handle) {
-      final workflowId = handle.planData['_workflowId'] as String?;
-      if (workflowId != null) {
-        PendingApprovalHub.instance.resolveByWorkflowId(workflowId);
-      } else {
-        PendingApprovalHub.instance.resolve(
-          PendingApprovalItem.fallbackId(
-            kind: PendingApprovalKind.plan,
-            channelId: handle.channelId,
-            messageId: handle.messageId,
-            agentId: handle.agentId,
-          ),
-        );
-      }
+      PendingApprovalHub.instance.resolve(
+        PendingApprovalItem.fallbackId(
+          kind: PendingApprovalKind.plan,
+          channelId: handle.channelId,
+          messageId: handle.messageId,
+          agentId: handle.agentId,
+        ),
+      );
     };
   }
 

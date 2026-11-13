@@ -510,21 +510,6 @@ mixin _MessagingOps on _ChatControllerBase {
     final existing = messageIdMap[messageId];
     if (existing == null) return;
 
-    // 工作流流式气泡：停单步 = 终止整个工作流，沿用既有排空语义
-    // （_onWorkflowExecutionFinished 会清空剩余流式状态并排空队列）。
-    if (_workflowStreamingIds.containsValue(messageId)) {
-      final idx = messages.indexOf(existing);
-      if (idx != -1) {
-        final updated = ChatStreamingText.markMessageStopped(messages[idx]);
-        messages[idx] = updated;
-        messageIdMap[updated.id] = updated;
-      }
-      groupStreamingMessageIds.remove(messageId);
-      respondingAgentNames.remove(existing.from.name);
-      unawaited(cancelRunningWorkflow());
-      _notify();
-      return;
-    }
 
     // —— 普通群 agent 回合：只停这一个 agent ——
     final agentId = existing.from.id;
@@ -625,12 +610,6 @@ mixin _MessagingOps on _ChatControllerBase {
     // Cancel the cancellation token to stop all active agent tasks
     acpCancellationToken?.cancel();
 
-    // If a workflow is executing for this channel, cancel its execution loop
-    // too — otherwise the workflow keeps running (and keeps auto-denying
-    // pending approvals on timeout) after the user pressed stop.
-    if (activeWorkflowId != null) {
-      unawaited(cancelRunningWorkflow());
-    }
 
     // Force-complete all group tasks in ChatService so typing indicators
     // are cleared and reattach won't resume cancelled tasks.
@@ -908,10 +887,6 @@ mixin _MessagingOps on _ChatControllerBase {
           if (!activateTurnUi()) return;
           streaming.applyMetadataTo(messages, messageIdMap, metadata);
           scheduleStreamingRebuild();
-        },
-        onWorkflowPlanCreated: (workflowId, planData) {
-          if (!activateTurnUi()) return;
-          _handleDmWorkflowPlanCreated(workflowId, planData);
         },
         onRequestHistory: (historyData) {
           pendingHistoryRequest = Map<String, dynamic>.from(historyData);
@@ -1833,10 +1808,6 @@ mixin _MessagingOps on _ChatControllerBase {
           _notify();
         },
         onAllDone: () {},
-        onActiveWorkflowChanged: (workflowId) {
-          if (!groupTurnGate.isCurrent(epoch)) return;
-          setActiveWorkflowId(workflowId);
-        },
         onInteractionRequest:
             (agentId, agentName, interactionType, data) async {
           if (!groupTurnGate.isCurrent(epoch)) return null;
@@ -1896,16 +1867,6 @@ mixin _MessagingOps on _ChatControllerBase {
     final hubInteraction = hubInteractionRaw is Map
         ? Map<String, dynamic>.from(hubInteractionRaw.cast<String, dynamic>())
         : null;
-    final workflowId = GroupInteractionPlanner.workflowIdFromPlanApproval(
-      interactionType,
-      data,
-    );
-    if (interactionType == 'workflow_auto_start') {
-      if (workflowId != null) _handleWorkflowAutoStart(workflowId);
-      return GroupInteractionPlanner.nonBlockingResult();
-    }
-    if (workflowId != null) setActiveWorkflowId(workflowId);
-
     var sid = turn.idFor(agentId);
     if (sid == null) {
       await reconcileGroupMessages();

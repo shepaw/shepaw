@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shepaw/models/workflow_models.dart';
+import 'package:shepaw/peer/peer_approval_selection.dart';
 import 'package:shepaw/services/group/peer_approval_policy.dart';
 
 void main() {
@@ -83,43 +83,4 @@ void main() {
     });
   });
 
-  group('PeerApprovalPolicy.workflowSessionId', () {
-    test('returns null when workflow or step missing', () {
-      expect(
-        PeerApprovalPolicy.workflowSessionId(
-          channelId: 'ch',
-          workflowId: null,
-          workflowStepId: 's1',
-        ),
-        isNull,
-      );
-      expect(
-        PeerApprovalPolicy.workflowSessionId(
-          channelId: 'ch',
-          workflowId: '',
-          workflowStepId: 's1',
-        ),
-        isNull,
-      );
-      expect(
-        PeerApprovalPolicy.workflowSessionId(
-          channelId: 'ch',
-          workflowId: 'wf',
-          workflowStepId: '',
-        ),
-        isNull,
-      );
-    });
-
-    test('scopes session by channel, workflow, and step', () {
-      expect(
-        PeerApprovalPolicy.workflowSessionId(
-          channelId: 'ch-1',
-          workflowId: 'wf-9',
-          workflowStepId: 'step-2',
-        ),
-        'ch-1__wf_wf-9__step_step-2',
-      );
-    });
-  });
 }

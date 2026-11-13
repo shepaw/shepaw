@@ -166,7 +166,7 @@ void main() {
     );
     expect(hub.all, isEmpty);
 
-    hub.resolveByWorkflowId('wf1');
+    hub.resolve('plan:wf1');
     hub.upsert(
       PendingApprovalItem(
         id: 'plan:wf1',

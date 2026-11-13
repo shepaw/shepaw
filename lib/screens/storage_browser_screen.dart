@@ -18,7 +18,6 @@ import '../services/instruction_set_service.dart';
 import '../services/jade_slip_service.dart';
 import '../services/local_database_service.dart';
 import '../services/store_open_service.dart';
-import '../services/workflow/workflow_service.dart';
 import '../storage/device_identity.dart';
 import '../storage/local_store.dart';
 import '../storage/pouch_scope.dart';
@@ -745,24 +744,8 @@ class _StorageBrowserScreenState extends State<StorageBrowserScreen> {
   }
 
   Future<String> _runtimeStepLabel(String workflowDir) async {
-    final parsed = RuntimePaths.parseWorkflowScopeDir(workflowDir);
-    if (parsed == null) return '';
-    try {
-      final exec = await WorkflowService.instance
-          .getWorkflowExecutionWithSteps(parsed.workflowId);
-      if (exec == null) return '';
-      for (final step in exec.steps) {
-        if (step.id != parsed.stepId) continue;
-        final stage = step.stageName.trim();
-        if (stage.isNotEmpty) return stage;
-        final line = step.instruction.trim().split('\n').first.trim();
-        if (line.isEmpty) return exec.title;
-        return line.length <= 24 ? line : '${line.substring(0, 24)}…';
-      }
-      return exec.title;
-    } catch (_) {
-      return '';
-    }
+    // 旧工作流的步骤表已删除，运行时目录只保留目录名本身。
+    return '';
   }
 
   String _runtimeFileSubtitle(AppLocalizations l10n, _BrowsedFile file) {

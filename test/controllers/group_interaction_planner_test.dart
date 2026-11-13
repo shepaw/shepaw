@@ -14,28 +14,6 @@ void main() {
       );
     });
 
-    test('workflowIdFromPlanApproval only for plan_approval and auto-start', () {
-      expect(
-        GroupInteractionPlanner.workflowIdFromPlanApproval('plan_approval', {
-          '_workflowId': 'wf1',
-        }),
-        'wf1',
-      );
-      expect(
-        GroupInteractionPlanner.workflowIdFromPlanApproval(
-          'workflow_auto_start',
-          {'_workflowId': 'wf2'},
-        ),
-        'wf2',
-      );
-      expect(
-        GroupInteractionPlanner.workflowIdFromPlanApproval(
-          'action_confirmation',
-          {'_workflowId': 'wf1'},
-        ),
-        isNull,
-      );
-    });
 
     test('resolvePreferredSid respects preferSaved', () {
       bool has(String id) => id == 'saved';

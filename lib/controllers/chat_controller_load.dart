@@ -108,9 +108,6 @@ mixin _LoadOps on _ChatControllerBase {
         groupChannel = null;
         groupAgents = [];
         groupAdminAgentId = null;
-        // She 私聊启用 DM 工作流（自规划自执行）；其他 DM（普通 agent、
-        // 绑定中继会话）不启用。
-        dmWorkflowEnabled = channel.agentIds.contains(SheService.sheId);
         // Load DM channel's custom system prompt
         dmSystemPrompt = channel.systemPrompt;
         if (channel.isGroupBoundMemberSession) {
@@ -239,7 +236,6 @@ mixin _LoadOps on _ChatControllerBase {
       await PendingApprovalHub.instance.reconcileForChannel(
         currentChannelId!,
         messages,
-        workflowService: WorkflowService(db: localDatabaseService),
       );
 
       markMessagesAsReadIfAtBottom();
@@ -256,7 +252,6 @@ mixin _LoadOps on _ChatControllerBase {
       if (isGroupMode) {
         reattachToGroupActiveTasks();
         _reattachPendingPlanApproval();
-        await _restoreWorkflowContext();
         // 进程被杀后内存编排循环消亡：检查群工作空间最新编排状态，
         // 非终态时提示用户「发消息即可从断点继续」（幂等，同一轮次只提示一次）。
         // 切群再回来时循环仍在 ChatService 里，这里会直接跳过。
@@ -273,13 +268,7 @@ mixin _LoadOps on _ChatControllerBase {
             interruptedInfo,
           ));
         }
-      } else if (dmWorkflowEnabled) {
-        // DM 工作流恢复：愈合孤儿步骤/续跑/重挂执行 UI（决策表频道无关）。
-        // _reattachPendingPlanApproval 保持群聊专属——DM 审批卡片靠
-        // 消息 metadata 持久化，无 Completer 需要重挂。
-        await _restoreWorkflowContext();
       }
-      await _flushAllStashedPlanApprovalResponses();
       // 消息装好之后立刻对账一次卡片有效性，之后每 15 秒复查；
       // 切走 / dispose 会取消（见 stopCardValidityWatch）。
       startCardValidityWatch();
@@ -317,10 +306,6 @@ mixin _LoadOps on _ChatControllerBase {
     await chatService.flushInFlightGroupPartials(channelId: oldChannelId);
     chatService.detachTaskUI(oldChannelId);
     chatService.detachGroupTaskUI(oldChannelId);
-    final wfId = activeWorkflowId;
-    if (wfId != null) {
-      chatService.detachWorkflowExecutionUI(wfId);
-    }
 
     // 2. 作废旧编排代际：旧回合的 finally / 流式回调全部变 no-op
     //    （与 stopStreaming 同款，见 GroupTurnGate 注释）。
@@ -349,15 +334,7 @@ mixin _LoadOps on _ChatControllerBase {
     isProcessing = false;
     acpCancellationToken = null;
 
-    // 5. 工作流本地态：ChatService 侧执行循环继续活着（只 detach 过 UI），
-    //    这里清掉面板挂接，否则旧频道的工作流面板会残留到新频道
-    //    （_restoreWorkflowContext 只设置、不清理）。
-    workflow.clearStreaming();
-    workflow.adoptCancelToken(null);
-    workflow.clearPeerApproval();
-    setActiveWorkflowId(null);
-
-    // 6. 取消 channel 级订阅（loadMessages 内会全部重建，此处只为断开
+    // 5. 取消 channel 级订阅（loadMessages 内会全部重建，此处只为断开
     //    旧频道的写入路径）。
     _channelUpdateSub?.cancel();
     _channelUpdateSub = null;
@@ -454,7 +431,6 @@ mixin _LoadOps on _ChatControllerBase {
 
   /// 把一页查询结果装进列表，并接上还在流式输出的占位。
   void _installLoadedMessages(List<Message> loadedMessages) {
-    _preserveInMemoryPlanApprovalResponses();
     if (isGroupMode) {
       messages = loadedMessages;
     } else {
@@ -479,7 +455,6 @@ mixin _LoadOps on _ChatControllerBase {
         )) {
       streaming.clear();
     }
-    _reapplyStashedPlanApprovalResponses();
     _expireStaleCliApprovalCards();
     _adoptHubLiveMirror();
   }
@@ -529,7 +504,6 @@ mixin _LoadOps on _ChatControllerBase {
         await PendingApprovalHub.instance.reconcileForChannel(
           channelId,
           messages,
-          workflowService: WorkflowService(db: localDatabaseService),
         );
       }
       if (_hostHistoryStillCurrent(epoch, channelId)) {
@@ -553,7 +527,6 @@ mixin _LoadOps on _ChatControllerBase {
       epoch == _messageLoadEpoch && currentChannelId == channelId;
 
   void _mergeHostIntoView(List<Message> hostMessages) {
-    _preserveInMemoryPlanApprovalResponses();
     messages = mergeHostAndLocalMessages(
       List<Message>.from(messages),
       hostMessages,
@@ -568,7 +541,6 @@ mixin _LoadOps on _ChatControllerBase {
         )) {
       streaming.clear();
     }
-    _reapplyStashedPlanApprovalResponses();
     _expireStaleCliApprovalCards();
     _adoptHubLiveMirror();
   }

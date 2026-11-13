@@ -134,7 +134,7 @@ void main() {
         },
       );
       final namespaces = (result['namespaces'] as Map).keys.toSet();
-      expect(namespaces, containsAll(['os', 'pouch', 'workflow', 'peer']));
+      expect(namespaces, containsAll(['os', 'pouch', 'peer']));
     });
   });
 

@@ -7,7 +7,6 @@ import 'context/context_namespace.dart';
 import '../../services/she_service.dart';
 import 'chat/chat_agent_scope.dart';
 import 'chat/chat_namespace.dart';
-import 'workflow/workflow_namespace.dart';
 import 'skills_namespace.dart';
 import 'tools/tools_namespace.dart';
 import 'os/os_cli_namespace.dart';
@@ -78,7 +77,7 @@ class ShepawCLI {
     'tools': ToolsNamespace.instance,
     'skills': SkillsNamespace.instance,
     'os': OsCliNamespace.instance,
-    'workflow': WorkflowNamespace.instance,
+    // 旧 workflow 命名空间已删除：流程统一走主机的 flow.*（v5 D2）。
     // 存储空间产物读写（docs/storage_space_plan.md §6.3）
     'pouch': StoreNamespace.instance,
     // 可复用的任务指令集（save/list/get/update/delete/run）
@@ -353,12 +352,6 @@ class ShepawCLI {
           if (ns is ContextNamespace) ns.agentId = agentId;
           if (ns is ChatNamespace) {
             ns.agentId = agentId;
-          }
-          if (ns is WorkflowNamespace) {
-            final chId = flags['channel_id'];
-            if (chId != null) {
-              ns.setContext(chId, agentId);
-            }
           }
           return ns.execute(subcommand, flags);
         },

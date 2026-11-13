@@ -2,16 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
 import '../models/group_task.dart';
-import '../models/workflow_models.dart';
 import '../services/group/group_task_display.dart';
 import '../services/group/group_task_labels.dart';
-import '../services/group/group_task_workflow_matcher.dart';
 import '../services/local_database_service.dart';
-import '../services/workflow/workflow_service.dart';
 import '../storage/group_workspace_service.dart';
-import '../widgets/workflow/workflow_list_tile.dart';
 import 'group_task_detail_screen.dart';
-import 'workflow_detail_screen.dart';
 
 /// Group task list. Workflows are a way to finish a task, not a top-level entry.
 class GroupTaskListScreen extends StatefulWidget {
@@ -33,18 +28,12 @@ class GroupTaskListScreen extends StatefulWidget {
 }
 
 class _GroupTaskListScreenState extends State<GroupTaskListScreen> {
-  late final WorkflowService _workflowService;
   List<GroupTask> _tasks = [];
-  GroupTaskWorkflowAssignment _assignment = const GroupTaskWorkflowAssignment(
-    byOrchestrationId: {},
-    orphans: [],
-  );
   bool _loading = true;
 
   @override
   void initState() {
     super.initState();
-    _workflowService = WorkflowService(db: LocalDatabaseService());
     _load();
   }
 
@@ -74,15 +63,9 @@ class _GroupTaskListScreenState extends State<GroupTaskListScreen> {
       if (a.isTerminal != b.isTerminal) return a.isTerminal ? 1 : -1;
       return b.updatedAt.compareTo(a.updatedAt);
     });
-    final workflows =
-        await _workflowService.getWorkflowExecutions(widget.channelId);
     if (!mounted) return;
     setState(() {
       _tasks = tasks;
-      _assignment = GroupTaskWorkflowMatcher.assign(
-        tasks: tasks,
-        workflows: workflows,
-      );
       _loading = false;
     });
   }
@@ -103,7 +86,7 @@ class _GroupTaskListScreenState extends State<GroupTaskListScreen> {
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
               onRefresh: _load,
-              child: _tasks.isEmpty && _assignment.orphans.isEmpty
+              child: _tasks.isEmpty
                   ? ListView(
                       physics: const AlwaysScrollableScrollPhysics(),
                       children: [
@@ -119,24 +102,8 @@ class _GroupTaskListScreenState extends State<GroupTaskListScreen> {
                         for (final task in _tasks)
                           _TaskTile(
                             task: task,
-                            workflowCount:
-                                _assignment.forTask(task.orchestrationId).length,
                             onTap: () => _openDetail(task),
                           ),
-                        if (_assignment.orphans.isNotEmpty) ...[
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                            child: Text(
-                              l10n.group_task_orphanWorkflows,
-                              style: Theme.of(context).textTheme.titleSmall,
-                            ),
-                          ),
-                          for (final wf in _assignment.orphans)
-                            WorkflowListTile(
-                              execution: wf,
-                              onTap: () => _openWorkflow(wf),
-                            ),
-                        ],
                       ],
                     ),
             ),
@@ -178,34 +145,19 @@ class _GroupTaskListScreenState extends State<GroupTaskListScreen> {
           groupId: widget.groupId,
           orchestrationId: task.orchestrationId,
           channelName: widget.channelName,
-          workflowService: _workflowService,
         ),
       ),
     );
     if (mounted) _load();
   }
-
-  void _openWorkflow(WorkflowExecution execution) {
-    Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => WorkflowDetailScreen(
-          workflowId: execution.id,
-          workflowService: _workflowService,
-        ),
-      ),
-    );
-  }
 }
 
 class _TaskTile extends StatelessWidget {
   final GroupTask task;
-  final int workflowCount;
   final VoidCallback onTap;
 
   const _TaskTile({
     required this.task,
-    required this.workflowCount,
     required this.onTap,
   });
 
@@ -250,23 +202,6 @@ class _TaskTile extends StatelessWidget {
                   _TaskStatusChip(status: task.status),
                 ],
               ),
-              if (workflowCount > 0) ...[
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Icon(Icons.account_tree_outlined,
-                        size: 14, color: Colors.grey.shade600),
-                    const SizedBox(width: 4),
-                    Text(
-                      l10n.group_task_workflowCount(workflowCount),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.grey.shade600,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
             ],
           ),
         ),

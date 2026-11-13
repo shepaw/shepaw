@@ -637,6 +637,50 @@ mixin _InteractionOps on _ChatControllerBase {
     );
   }
 
+  /// Submit a peer tool approval and unblock the waiting gate.
+  /// Returns true when an active completer was satisfied.
+  Future<bool> _handlePeerActionSelected(
+    Message originalMessage,
+    String confirmationId,
+    String actionId,
+    String actionLabel, {
+    String? channelId,
+  }) async {
+    try {
+      await interactiveResponseHandler.handleActionConfirmation(
+        originalMessage: originalMessage,
+        confirmationId: confirmationId,
+        actionId: actionId,
+        actionLabel: actionLabel,
+        confirmationContext: 'peer',
+        channelId: channelId,
+      );
+      final unblocked = _completePendingPeerApproval(
+        originalMessage,
+        actionId: actionId,
+        actionLabel: actionLabel,
+        confirmationId: confirmationId,
+      );
+      _markActionConfirmationSelected(
+        originalMessage.id,
+        actionId: actionId,
+        actionLabel: actionLabel,
+      );
+      return unblocked;
+    } catch (e) {
+      if (PeerApprovalExpiredException.matches(e)) {
+        // 已过期：保留按钮状态，别让重启后把死卡复活。
+        _markActionConfirmationSelected(
+          originalMessage.id,
+          actionId: actionId,
+          actionLabel: actionLabel,
+        );
+      }
+      _emit(ShowErrorSnackBarEvent('$e'));
+      return false;
+    }
+  }
+
   /// Merge a selected action into the message's `action_confirmation` metadata
   /// so the inline buttons switch to the post-approval (selected) visual state.
   void _markActionConfirmationSelected(
@@ -710,225 +754,6 @@ mixin _InteractionOps on _ChatControllerBase {
     final meta =
         Map<String, dynamic>.from(messageIdMap[messageId]?.metadata ?? {});
     localDatabaseService.updateMessageMetadata(messageId, meta).ignore();
-  }
-
-  /// Handle peer tool approval from the workflow progress panel (or detail).
-  Future<void> handleWorkflowPeerApprovalAction(
-    String confirmationId,
-    String actionId,
-    String actionLabel,
-  ) async {
-    PendingApprovalHub.instance.resolveByConfirmationId(confirmationId);
-    final pending = workflowPeerApprovalPending;
-    final workflowIdForResume = pending?.workflowId;
-    Message? msg;
-    final messageId = pending?.messageId;
-    if (messageId != null) {
-      msg = messageIdMap[messageId] ??
-          await chatService.getMessageById(messageId);
-    }
-
-    if (msg != null) {
-      final unblocked = await _handlePeerActionSelected(
-        msg,
-        confirmationId,
-        actionId,
-        actionLabel,
-        channelId: pending?.execChannelId,
-      );
-      if (!unblocked && workflowIdForResume != null) {
-        await _resumeWorkflowExecutionIfNeeded(workflowIdForResume);
-      }
-      return;
-    }
-
-    final record =
-        await WorkflowService.instance.getPendingApprovalById(confirmationId);
-    if (record == null) return;
-
-    try {
-      await PeerAgentClientService.instance.submitApproval(
-        peerId: record.peerId,
-        approvalId: record.confirmationId,
-        selectedActionId: actionId,
-        selectedActionLabel: actionLabel,
-        hostChannelId: _hostChannelId.isEmpty ? null : _hostChannelId,
-      );
-      await WorkflowService.instance.markPendingApprovalSubmitted(
-        confirmationId,
-        selectedActionId: actionId,
-      );
-      setWorkflowPeerApprovalPending(null);
-      if (record.messageId != null &&
-          messageIdMap.containsKey(record.messageId)) {
-        _markActionConfirmationSelected(
-          record.messageId!,
-          actionId: actionId,
-          actionLabel: actionLabel,
-        );
-      }
-      await _resumeWorkflowExecutionIfNeeded(record.workflowId);
-    } catch (e) {
-      if (PeerApprovalExpiredException.matches(e)) {
-        await WorkflowService.instance.markPendingApprovalSubmitted(
-          confirmationId,
-          selectedActionId: actionId,
-        );
-        setWorkflowPeerApprovalPending(null);
-        if (record.messageId != null &&
-            messageIdMap.containsKey(record.messageId)) {
-          _markActionConfirmationSelected(
-            record.messageId!,
-            actionId: actionId,
-            actionLabel: actionLabel,
-          );
-        }
-      }
-      _emit(ShowErrorSnackBarEvent('$e'));
-    }
-  }
-
-  Future<bool> _handlePeerActionSelected(
-    Message originalMessage,
-    String confirmationId,
-    String actionId,
-    String actionLabel, {
-    String? channelId,
-  }) async {
-    try {
-      await interactiveResponseHandler.handleActionConfirmation(
-        originalMessage: originalMessage,
-        confirmationId: confirmationId,
-        actionId: actionId,
-        actionLabel: actionLabel,
-        confirmationContext: 'peer',
-        channelId: channelId,
-      );
-      final unblocked = _completePendingPeerApproval(
-        originalMessage,
-        actionId: actionId,
-        actionLabel: actionLabel,
-        confirmationId: confirmationId,
-      );
-      await WorkflowService.instance.markPendingApprovalSubmitted(
-        confirmationId,
-        selectedActionId: actionId,
-      );
-      setWorkflowPeerApprovalPending(null);
-      _markActionConfirmationSelected(
-        originalMessage.id,
-        actionId: actionId,
-        actionLabel: actionLabel,
-      );
-      return unblocked;
-    } catch (e) {
-      if (PeerApprovalExpiredException.matches(e)) {
-        // Expired: keep the tapped button state so restart does not revive
-        // a dead pending card (InteractiveResponseHandler also skips rollback).
-        _markActionConfirmationSelected(
-          originalMessage.id,
-          actionId: actionId,
-          actionLabel: actionLabel,
-        );
-        await WorkflowService.instance.markPendingApprovalSubmitted(
-          confirmationId,
-          selectedActionId: actionId,
-        );
-        setWorkflowPeerApprovalPending(null);
-      }
-      _emit(ShowErrorSnackBarEvent('$e'));
-      return false;
-    }
-  }
-
-  Future<void> handlePlanApprovalResponded(
-    Message originalMessage,
-    bool approved, {
-    String? feedback,
-    List<String>? skippedTaskIds,
-  }) async {
-    final existing = messageIdMap[originalMessage.id] ?? originalMessage;
-    final planMeta =
-        existing.metadata?['plan_approval'] as Map<String, dynamic>?;
-    final workflowId = planMeta?['_workflowId'] as String?;
-
-    if (workflowId != null) {
-      // Shared path with the floating panel: stash + update all hosts for
-      // this workflow (covers She DM streaming_* → UUID handoff).
-      _markPlanApprovalRespondedForWorkflow(
-        workflowId,
-        approved,
-        feedback: feedback,
-        completeCompleter: false,
-      );
-    } else {
-      // Update UI immediately on the source bubble when workflow id is absent.
-      _updateGroupStreamingMetadata(
-        originalMessage.id,
-        'plan_approval_responded',
-        WorkflowPlanApprovalSync.buildRespondedPatch(
-          approved: approved,
-          feedback: feedback,
-        ),
-      );
-      final existingPlanData = messageIdMap[originalMessage.id]
-          ?.metadata?['plan_approval'] as Map<String, dynamic>?;
-      if (existingPlanData != null) {
-        _updateGroupStreamingMetadata(
-          originalMessage.id,
-          'plan_approval',
-          WorkflowPlanApprovalSync.mergeApprovedFlag(
-            existingPlanData,
-            approved,
-          ),
-        );
-      }
-      final meta = Map<String, dynamic>.from(
-        messageIdMap[originalMessage.id]?.metadata ?? {},
-      );
-      localDatabaseService
-          .updateMessageMetadata(originalMessage.id, meta)
-          .ignore();
-    }
-
-    // Submit result through ChatService Completer (survives channel switch)
-    if (currentChannelId != null) {
-      chatService.completePlanApproval(
-        currentChannelId!,
-        WorkflowPlanApprovalSync.buildCompleterPayload(
-          approved: approved,
-          feedback: feedback,
-          skippedTaskIds: skippedTaskIds,
-        ),
-      );
-
-      if (workflowId != null) {
-        PendingApprovalHub.instance.resolveByWorkflowId(workflowId);
-      } else {
-        PendingApprovalHub.instance.resolve(
-          PendingApprovalItem.fallbackId(
-            kind: PendingApprovalKind.plan,
-            channelId: currentChannelId!,
-            messageId: originalMessage.id,
-            agentId: agentId,
-          ),
-        );
-      }
-
-      // If approved and has workflow ID, start execution immediately.
-      if (approved && workflowId != null) {
-        setActiveWorkflowId(workflowId);
-        await handleWorkflowApproval(true);
-      } else if (workflowId != null) {
-        // Reject from the in-chat card: persist onto the durable row so a
-        // concurrent DM loadMessages cannot revive the pending badge.
-        await _flushPlanApprovalResponseToDb(
-          workflowId,
-          approved,
-          feedback: feedback,
-        );
-      }
-    }
   }
 
   Future<void> handleActionSelected(
@@ -1007,16 +832,12 @@ mixin _InteractionOps on _ChatControllerBase {
     // still live on GroupAgentExecutor. Submit via submitApproval instead of
     // starting a new group round through _handleGroupInteractionLocally.
     if (isGroupMode && confirmationContext == 'peer') {
-      final workflowIdForResume = workflowPeerApprovalPending?.workflowId;
-      final unblocked = await _handlePeerActionSelected(
+      await _handlePeerActionSelected(
         originalMessage,
         confirmationId,
         actionId,
         actionLabel,
       );
-      if (!unblocked && workflowIdForResume != null) {
-        await _resumeWorkflowExecutionIfNeeded(workflowIdForResume);
-      }
       return;
     }
 

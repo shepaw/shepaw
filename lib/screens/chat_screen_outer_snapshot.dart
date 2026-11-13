@@ -28,7 +28,6 @@ class OuterStructuralSnapshot {
   final String? currentChannelId;
   final int groupAgentCount;
   final String? groupChannelId;
-  final String? activeWorkflowId;
   final bool isViewingGroupBoundMemberSession;
   final bool isViewingSheBoundSession;
   final String? sourceGroupName;
@@ -36,10 +35,6 @@ class OuterStructuralSnapshot {
   final bool hasReplyingTo;
   final String? highlightedMessageId;
   final int queueLength;
-  final bool dmWorkflowEnabled;
-  final bool showWorkflowProgressPanel;
-  final bool workflowNeedsPanelAttention;
-  final bool hasWorkflowPeerApproval;
 
   const OuterStructuralSnapshot({
     required this.messageCount,
@@ -59,7 +54,6 @@ class OuterStructuralSnapshot {
     required this.currentChannelId,
     required this.groupAgentCount,
     required this.groupChannelId,
-    required this.activeWorkflowId,
     required this.isViewingGroupBoundMemberSession,
     required this.isViewingSheBoundSession,
     required this.sourceGroupName,
@@ -67,10 +61,6 @@ class OuterStructuralSnapshot {
     required this.hasReplyingTo,
     required this.highlightedMessageId,
     required this.queueLength,
-    required this.dmWorkflowEnabled,
-    required this.showWorkflowProgressPanel,
-    required this.workflowNeedsPanelAttention,
-    required this.hasWorkflowPeerApproval
   });
 
   factory OuterStructuralSnapshot.of(ChatController c) {
@@ -92,7 +82,6 @@ class OuterStructuralSnapshot {
       currentChannelId: c.currentChannelId,
       groupAgentCount: c.groupAgents.length,
       groupChannelId: c.groupChannel?.id,
-      activeWorkflowId: c.activeWorkflowId,
       isViewingGroupBoundMemberSession: c.isViewingGroupBoundMemberSession,
       isViewingSheBoundSession: c.isViewingSheBoundSession,
       sourceGroupName: c.sourceGroupName,
@@ -100,10 +89,6 @@ class OuterStructuralSnapshot {
       hasReplyingTo: c.replyingToMessage != null,
       highlightedMessageId: c.highlightedMessageId,
       queueLength: c.messageQueue.length,
-      dmWorkflowEnabled: c.dmWorkflowEnabled,
-      showWorkflowProgressPanel: c.showWorkflowProgressPanel,
-      workflowNeedsPanelAttention: c.workflowNeedsPanelAttention,
-      hasWorkflowPeerApproval: c.workflowPeerApprovalPending != null,
     );
   }
 
@@ -128,7 +113,6 @@ class OuterStructuralSnapshot {
         other.currentChannelId == currentChannelId &&
         other.groupAgentCount == groupAgentCount &&
         other.groupChannelId == groupChannelId &&
-        other.activeWorkflowId == activeWorkflowId &&
         other.isViewingGroupBoundMemberSession ==
             isViewingGroupBoundMemberSession &&
         other.isViewingSheBoundSession == isViewingSheBoundSession &&
@@ -136,11 +120,7 @@ class OuterStructuralSnapshot {
         other.sourceDeviceLabel == sourceDeviceLabel &&
         other.hasReplyingTo == hasReplyingTo &&
         other.highlightedMessageId == highlightedMessageId &&
-        other.queueLength == queueLength &&
-        other.dmWorkflowEnabled == dmWorkflowEnabled &&
-        other.showWorkflowProgressPanel == showWorkflowProgressPanel &&
-        other.workflowNeedsPanelAttention == workflowNeedsPanelAttention &&
-        other.hasWorkflowPeerApproval == hasWorkflowPeerApproval;
+        other.queueLength == queueLength;
   }
 
   @override
@@ -162,7 +142,6 @@ class OuterStructuralSnapshot {
         currentChannelId,
         groupAgentCount,
         groupChannelId,
-        activeWorkflowId,
         isViewingGroupBoundMemberSession,
         isViewingSheBoundSession,
         sourceGroupName,
@@ -170,9 +149,5 @@ class OuterStructuralSnapshot {
         hasReplyingTo,
         highlightedMessageId,
         queueLength,
-        dmWorkflowEnabled,
-        showWorkflowProgressPanel,
-        workflowNeedsPanelAttention,
-        hasWorkflowPeerApproval,
       ]);
 }
