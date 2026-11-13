@@ -133,10 +133,13 @@ class _UnlockScreenState extends State<UnlockScreen> {
     return PopScope(
       canPop: false,
       child: GateScaffold(
-        avatar: CircleAvatar(
-          radius: 30,
-          backgroundColor: scheme.primaryContainer,
-          child: Icon(Icons.lock_outline, color: scheme.onPrimaryContainer),
+        avatar: ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: Image.asset(
+            'assets/images/shepaw_icon.png',
+            width: 72,
+            height: 72,
+          ),
         ),
         title: _welcome(l10n),
         body: [

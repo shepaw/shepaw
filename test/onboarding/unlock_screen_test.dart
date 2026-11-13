@@ -60,6 +60,20 @@ void main() {
     expect(find.textContaining('欢迎回来'), findsOneWidget);
   });
 
+  testWidgets('页头是惜宝 logo，不是锁图标', (tester) async {
+    await pumpUnlock(
+      tester,
+      args: const UnlockArgs(hostPeerId: 'peer-1'),
+      fake: Harness(current: shared.session()),
+    );
+    expect(find.byIcon(Icons.lock_outline), findsNothing);
+    final logo = tester.widget<Image>(find.byType(Image));
+    expect(
+      (logo.image as AssetImage).assetName,
+      'assets/images/shepaw_icon.png',
+    );
+  });
+
   testWidgets('主机离线时给出说明和重试，不弹原始错误', (tester) async {
     await pumpUnlock(
       tester,
