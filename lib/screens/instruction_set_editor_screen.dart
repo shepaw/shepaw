@@ -16,8 +16,8 @@ import 'jade_slip_agent_picker.dart';
 
 /// 指令集新建 / 编辑。
 ///
-/// [embedded] 为 true 时就地编辑并自动保存（桌面主从、窄面板详情），
-/// 标题、保存状态和执行/删除的位置与玉简一致。
+/// [embedded] 为 true 时就地编辑（桌面主从、窄面板详情）。
+/// 已有指令停笔后自动保存；新建草稿要显式点保存，名称和正文都填了才落盘。
 /// 为 false 时是独立页：显式保存后 pop 回指令名称（储物袋文件预览）。
 class InstructionSetEditorScreen extends StatefulWidget {
   /// 非空表示编辑该指令；为空表示新建。
@@ -82,8 +82,9 @@ class InstructionSetEditorScreenState
   bool get hasUnsavedNewDraft =>
       widget.item == null && _current == null && _pageDirty;
 
-  /// 独立页显式保存。内嵌页（指令集主从）停笔后自动保存。
-  bool get _explicitSave => !widget.embedded;
+  /// 独立页显式保存。内嵌页的新建草稿也显式保存：名称和正文齐了才能落盘，
+  /// 不能靠停笔自动保存把半成品写成一条指令。已有指令仍停笔后自动保存。
+  bool get _explicitSave => !widget.embedded || widget.item == null;
 
   /// 已落盘，且当前输入与库里的记录一致。
   bool get _clean {
@@ -141,7 +142,8 @@ class InstructionSetEditorScreenState
   }
 
   void _onEdited() {
-    if (widget.embedded) _schedule();
+    // 新建草稿等用户点保存；已落盘的指令继续停笔自动保存。
+    if (widget.embedded && _current != null) _schedule();
     setState(() {});
   }
 
@@ -238,7 +240,7 @@ class InstructionSetEditorScreenState
     } finally {
       if (_queued) {
         _queued = false;
-        if (mounted && widget.embedded) _schedule();
+        if (mounted && widget.embedded && _current != null) _schedule();
       }
     }
   }
@@ -280,7 +282,7 @@ class InstructionSetEditorScreenState
       _pickedName = picked.name;
       _pickedAvatar = picked.avatar;
     });
-    if (widget.embedded) _schedule();
+    if (widget.embedded && _current != null) _schedule();
   }
 
   String _formatDateTime(int millis) {
@@ -470,7 +472,7 @@ class InstructionSetEditorScreenState
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          _titleField(l10n, theme),
+                          _titleField(l10n, theme, validate: _explicitSave),
                           if (_isEditing) ...[
                             const SizedBox(height: 4),
                             Text(
@@ -528,7 +530,8 @@ class InstructionSetEditorScreenState
     );
   }
 
-  Widget _titleField(AppLocalizations l10n, ThemeData theme) {
+  Widget _titleField(AppLocalizations l10n, ThemeData theme,
+      {required bool validate}) {
     return TextFormField(
       key: const ValueKey('instruction-name'),
       controller: _nameController,
@@ -544,6 +547,11 @@ class InstructionSetEditorScreenState
         isDense: true,
         contentPadding: EdgeInsets.zero,
       ),
+      validator: validate
+          ? (v) => (v == null || v.trim().isEmpty)
+              ? l10n.instructionSet_nameRequired
+              : null
+          : null,
       onChanged: (_) => _onEdited(),
     );
   }

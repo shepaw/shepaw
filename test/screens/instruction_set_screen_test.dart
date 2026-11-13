@@ -115,6 +115,8 @@ void main() {
           find.byKey(const ValueKey('instruction-desc')), '每周一自动输出');
       await tester.enterText(
           find.byKey(const ValueKey('instruction-content')), '总结上周进度与本周计划');
+      // 新建草稿不自动保存，要点保存按钮。
+      await tester.tap(find.byKey(const ValueKey('instruction-save')));
       await Future<void>.delayed(const Duration(milliseconds: 1200));
       await tester.pump(const Duration(milliseconds: 300));
     });
@@ -181,6 +183,61 @@ void main() {
       after.where((e) => e.name != InstructionSetService.systemInstructionName),
       isEmpty,
     );
+  });
+
+  /// 手机窄屏的新建页必须有保存按钮：填写过程中不能靠自动保存落盘，
+  /// 半成品也不该被写成一条指令。
+  testWidgets('narrow create page saves only when the save button is tapped',
+      (tester) async {
+    tester.view.physicalSize = const Size(390 * 2, 844 * 2);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: Locale('zh'),
+          home: InstructionSetScreen(
+            channelId: 'ch-narrow',
+            agentId: SheService.sheId,
+            startCreating: true,
+          ),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.byKey(const ValueKey('instruction-save')), findsOneWidget);
+
+    await tester.runAsync(() async {
+      await tester.enterText(
+          find.byKey(const ValueKey('instruction-name')), '窄屏指令');
+      await tester.enterText(
+          find.byKey(const ValueKey('instruction-content')), '只在点保存后落盘');
+      // 停笔足够久也不该自动保存。
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    final beforeSave =
+        (await tester.runAsync(() => InstructionSetService.instance.list())) ??
+            const [];
+    expect(beforeSave.where((e) => e.name == '窄屏指令'), isEmpty);
+
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('instruction-save')));
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    final afterSave =
+        (await tester.runAsync(() => InstructionSetService.instance.list())) ??
+            const [];
+    expect(afterSave.where((e) => e.name == '窄屏指令'), hasLength(1));
+    expect(find.text('已保存'), findsOneWidget);
   });
 
   /// 普通指令直接把正文填进当前会话，不另建玉简。
