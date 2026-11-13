@@ -957,7 +957,8 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   void _onFocusChanged() {
-    if (_textFieldFocusNode.hasFocus && (_showEmojiPicker || _showAttachmentPanel)) {
+    if (_textFieldFocusNode.hasFocus &&
+        (_showEmojiPicker || _showAttachmentPanel)) {
       setState(() {
         _showEmojiPicker = false;
         _showAttachmentPanel = false;
@@ -1046,8 +1047,7 @@ class _ChatScreenState extends State<ChatScreen>
 
     void settle() {
       if (!mounted || generation != _programmaticScrollGeneration) return;
-      if (_isAtBottom() ||
-          DateTime.now().difference(startedAt) >= maxWait) {
+      if (_isAtBottom() || DateTime.now().difference(startedAt) >= maxWait) {
         _isProgrammaticScrolling = false;
         return;
       }
@@ -1129,7 +1129,8 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   Set<String> _streamingIdsOf(ChatController controller) => {
-        if (controller.streamingMessageId != null) controller.streamingMessageId!,
+        if (controller.streamingMessageId != null)
+          controller.streamingMessageId!,
         ...controller.groupStreamingMessageIds,
       };
 
@@ -1176,12 +1177,12 @@ class _ChatScreenState extends State<ChatScreen>
     // When the user finishes scrolling and the list is at the very bottom
     // (pixels within tolerance of minScrollExtent and index 0's bottom edge
     // visible), clear the scrolled-up state.
-    final atBottomEdge = (metrics.atEdge &&
-            metrics.pixels == metrics.minScrollExtent) ||
-        (metrics.pixels <=
-                metrics.minScrollExtent +
-                    StreamingScrollAnchor.bottomPixelTolerance &&
-            _isAtBottom());
+    final atBottomEdge =
+        (metrics.atEdge && metrics.pixels == metrics.minScrollExtent) ||
+            (metrics.pixels <=
+                    metrics.minScrollExtent +
+                        StreamingScrollAnchor.bottomPixelTolerance &&
+                _isAtBottom());
     if (atBottomEdge) {
       if (_isUserScrolledUp) {
         _clearScrolledUpState();
@@ -1679,12 +1680,13 @@ class _ChatScreenState extends State<ChatScreen>
       return;
     }
     try {
-      final image =
-          await _controller.attachmentService.pickImage(source: ImageSource.camera);
+      final image = await _controller.attachmentService
+          .pickImage(source: ImageSource.camera);
       if (image == null) return;
       await _addPendingAttachment(image);
     } catch (e) {
-      LoggerService().error('_pickAndStageCamera error', tag: 'ChatScreen', error: e);
+      LoggerService()
+          .error('_pickAndStageCamera error', tag: 'ChatScreen', error: e);
       if (mounted) {
         showTopToast(
           context,
@@ -1723,9 +1725,7 @@ class _ChatScreenState extends State<ChatScreen>
           // 当前聊天的 agent / 群会话，而不是跳转到指令所属 agent。
           channelId: c.currentChannelId,
           agentId: c.isGroupMode ? null : widget.agentId,
-          groupFamilyId: c.isGroupMode
-              ? (c.groupChannel?.groupFamilyId)
-              : null,
+          groupFamilyId: c.isGroupMode ? (c.groupChannel?.groupFamilyId) : null,
           startCreating: startCreating,
         ),
       ),
@@ -1818,7 +1818,8 @@ class _ChatScreenState extends State<ChatScreen>
       if (image == null) return;
       await _addPendingAttachment(image);
     } catch (e) {
-      LoggerService().error('_pickAndStageImage error', tag: 'ChatScreen', error: e);
+      LoggerService()
+          .error('_pickAndStageImage error', tag: 'ChatScreen', error: e);
       if (mounted) {
         showTopToast(
           context,
@@ -1897,8 +1898,8 @@ class _ChatScreenState extends State<ChatScreen>
     // 展示指令标题，完整内容作为隐式消息投递给 agent（草稿在 sendMessage
     // 内部会被清除，这里必须先取出来）。
     final draftKey = _composerDraftKey();
-    final instructionName = getIt<ComposerDraftService>()
-        .draftInstruction(draftKey ?? '');
+    final instructionName =
+        getIt<ComposerDraftService>().draftInstruction(draftKey ?? '');
     _controller.sendMessage(
       content: content,
       instructionName: instructionName,
@@ -1926,7 +1927,8 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   /// 直接打开编辑页，不用先经过详情页
-  Future<void> _navigateToAgentDetailForEdit({AgentEditSection? section}) async {
+  Future<void> _navigateToAgentDetailForEdit(
+      {AgentEditSection? section}) async {
     if (widget.agentId == null) return;
     final remoteAgent = await _controller.localDatabaseService
         .getRemoteAgentById(widget.agentId!);
@@ -2134,8 +2136,7 @@ class _ChatScreenState extends State<ChatScreen>
     }
     try {
       final sessions = c.isGroupMode
-          ? await c.chatService
-              .getGroupSessions(parentGroupId: parentGroupId!)
+          ? await c.chatService.getGroupSessions(parentGroupId: parentGroupId!)
           : await c.chatService.getAgentSessions(agentId: widget.agentId!);
       if (!mounted) return;
       final sorted = await _sortSessionsByLatestMessage(
@@ -2569,9 +2570,8 @@ class _ChatScreenState extends State<ChatScreen>
         ),
         width: width,
         handle: handle,
-        initialProgress: gestureMode
-            ? (_drawerGestureOpenDx / width).clamp(0.0, 1.0)
-            : 0,
+        initialProgress:
+            gestureMode ? (_drawerGestureOpenDx / width).clamp(0.0, 1.0) : 0,
         sharedController: _drawerController,
       );
       // 路由销毁（退场动画结束）后再清引用：pop 只完成 popped future，
@@ -2894,8 +2894,8 @@ class _ChatScreenState extends State<ChatScreen>
               position: Tween<Offset>(
                 begin: const Offset(0.0, 0.05),
                 end: Offset.zero,
-              ).animate(CurvedAnimation(
-                  parent: animation, curve: Curves.easeOut)),
+              ).animate(
+                  CurvedAnimation(parent: animation, curve: Curves.easeOut)),
               child: child,
             ),
           );
@@ -2922,7 +2922,8 @@ class _ChatScreenState extends State<ChatScreen>
       if (highlightMessageId != null) {
         await _scrollToMessage(highlightMessageId);
       }
-      _rememberEmbeddedChannel(channelId, highlightMessageId: highlightMessageId);
+      _rememberEmbeddedChannel(channelId,
+          highlightMessageId: highlightMessageId);
       return true;
     }
     if (!await _canSwitchPinnedInPlace(channelId)) return false;
@@ -3184,7 +3185,6 @@ class _ChatScreenState extends State<ChatScreen>
       _controller.updateGroupChannelInfo(result);
     }
   }
-
 
   Future<void> _showGroupMembersPanel() async {
     final l10n = AppLocalizations.of(context);
@@ -3481,7 +3481,8 @@ class _ChatScreenState extends State<ChatScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                displayName ?? AppLocalizations.of(context).chat_agentFallbackName,
+                displayName ??
+                    AppLocalizations.of(context).chat_agentFallbackName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style:
@@ -3593,135 +3594,132 @@ class _ChatScreenState extends State<ChatScreen>
           );
     return Scaffold(
       appBar: AppBar(
-          elevation: 0,
-          scrolledUnderElevation: 0.5,
-          automaticallyImplyLeading: !widget.embedded,
-          centerTitle: false,
-          leadingWidth: hasLeading && !isDesktop ? 48 : null,
-          // 有返回键时贴齐箭头；桌面嵌入无 leading 时留 16px，避免头像贴分割线。
-          titleSpacing: hasLeading ? 0 : 16,
-          leading: hasCustomLeading
-              ? IconButton(
-                  icon: const Icon(Icons.arrow_back),
-                  onPressed: widget.onClose,
+        elevation: 0,
+        scrolledUnderElevation: 0.5,
+        automaticallyImplyLeading: !widget.embedded,
+        centerTitle: false,
+        leadingWidth: hasLeading && !isDesktop ? 48 : null,
+        // 有返回键时贴齐箭头；桌面嵌入无 leading 时留 16px，避免头像贴分割线。
+        titleSpacing: hasLeading ? 0 : 16,
+        leading: hasCustomLeading
+            ? IconButton(
+                icon: const Icon(Icons.arrow_back),
+                onPressed: widget.onClose,
+              )
+            : null,
+        title: SizedBox(
+          width: double.infinity,
+          child: c.isGroupMode
+              ? ChatGroupAppBarTitle(
+                  groupChannel: c.groupChannel,
+                  groupAgents: c.groupAgents,
+                  isProcessing: c.isProcessing,
+                  respondingAgentNames: c.respondingAgentNames,
+                  mentionOnlyMode: c.mentionOnlyMode,
+                  onAvatarTap: _navigateToGroupDetail,
+                  onStopGenerating:
+                      c.isProcessing ? () => c.stopGroupStreaming() : null,
                 )
-              : null,
-          title: SizedBox(
-            width: double.infinity,
-            child: c.isGroupMode
-                ? ChatGroupAppBarTitle(
-                    groupChannel: c.groupChannel,
-                    groupAgents: c.groupAgents,
-                    isProcessing: c.isProcessing,
-                    respondingAgentNames: c.respondingAgentNames,
-                    mentionOnlyMode: c.mentionOnlyMode,
-                    onAvatarTap: _navigateToGroupDetail,
-                    onStopGenerating:
-                        c.isProcessing ? () => c.stopGroupStreaming() : null,
-                  )
-                : ChatDMAppBarTitle(
-                    agentName: c.agentName,
-                    agentAvatar: c.agentAvatar,
-                    isProcessing: c.isProcessing,
-                    isCheckingHealth: c.isCheckingHealth,
-                    isAgentOnline: c.isAgentOnline,
-                    agentId: c.agentId,
-                    sourceDeviceLabel: c.sourceDeviceLabel,
-                    syncingRemote: _syncingPeerHistory,
-                    onAvatarTap: _navigateToAgentDetail,
-                    onStopGenerating: c.isProcessing && !c.mirrorsRemoteTurn
-                        ? () => c.stopStreaming()
-                        : null,
-                  ),
-          ),
-          actionsPadding: const EdgeInsets.only(right: 8),
-          // 固定模式下会话面板常驻右侧，「更多」按钮不再需要
-          // （未读信息在面板列表本身可见）。窗口缩到非桌面布局时面板
-          // 不渲染，按钮要回来，否则没有入口打开抽屉。
-          actions: [
-            if (!_showPinnedPanel) _buildChatMoreButton(l10n),
-          ],
+              : ChatDMAppBarTitle(
+                  agentName: c.agentName,
+                  agentAvatar: c.agentAvatar,
+                  isProcessing: c.isProcessing,
+                  isCheckingHealth: c.isCheckingHealth,
+                  isAgentOnline: c.isAgentOnline,
+                  agentId: c.agentId,
+                  sourceDeviceLabel: c.sourceDeviceLabel,
+                  syncingRemote: _syncingPeerHistory,
+                  onAvatarTap: _navigateToAgentDetail,
+                  onStopGenerating: c.isProcessing && !c.mirrorsRemoteTurn
+                      ? () => c.stopStreaming()
+                      : null,
+                ),
         ),
+        actionsPadding: const EdgeInsets.only(right: 8),
+        // 固定模式下会话面板常驻右侧，「更多」按钮不再需要
+        // （未读信息在面板列表本身可见）。窗口缩到非桌面布局时面板
+        // 不渲染，按钮要回来，否则没有入口打开抽屉。
+        actions: [
+          if (!_showPinnedPanel) _buildChatMoreButton(l10n),
+        ],
+      ),
       // 触屏设备全区域左滑（向右边缘滑）打开右侧抽屉，跟手模式：识别成功
-        // 后抽屉与聊天页同步跟随手指（见 _onOpenGesture*）；垂直主导的滑动
-        // 让位给消息列表滚动，不影响上下滑动（与主页左侧抽屉同款手势逻辑）。
-        // 桌面端保留按钮入口，避免鼠标拖选文本误触；emoji 面板打开时禁用，
-        // 防止横向滑分类误开抽屉。
-        body: DrawerSwipeDetector(
-          enabled: !LayoutUtils.isDesktopLayout(context) &&
-              !_showEmojiPicker &&
-              !_showAttachmentPanel,
-          // Android 手势返回 = 右边缘向左滑，与右抽屉打开手势同方向：把
-          // 右边缘系统手势区（systemGestureInsets.right，通常 ~34px）让给
-          // 系统返回，避免抢事件 —— 用户滑返回时抽屉被误打开。主页左侧
-          // 抽屉对应的左边缘由 blockLeadingEdgeDrawerGesture 处理。
-          blockTrailingEdgeDrawerGesture: true,
-          // 触发阈值 = 30px 的真实横向滑动距离（见
-          // _chatDrawerOpenSwipeThreshold）：上下滚动时手指带出的轻微横向
-          // 漂移在到达 30px 之前，列表已在 dy ≥ 18px（verticalScrollSlop）
-          // 接管竞技场，滚动正常、抽屉不触发；只有刻意左滑超过 30px 才
-          // 开始打开（跟手：抽屉只出来手指拖过的距离）。
-          // 气泡共存：气泡文本在空闲时不包 SelectionArea（message_bubble.dart
-          // 的 _wrapWithTextSelection），选区的横向拖拽识别器（|dx|>18 抢先
-          // 接受）不参与竞技场 —— 气泡上的左滑与普通区域一样 30px 打开，
-          // 不再被选区抢走；长按选中时 SelectionArea 才挂载（此时选区内拖拽
-          // 优先，抽屉让位）。verticalDominance 2.0 保留纵向让位（dy > 2×dx
-          // 即拒，约 63° 以上的真实滚动瞬间让给列表）；45°~63° 斜向滑动保持
-          // wait，自然输给列表。horizontalDominance 1.0（45° 锥）：真实手指/
-          // 模拟器拖动几乎不可能完全水平，旧值 1.5（33.7° 锥）会把 dy/dx
-          // 略大的打开手势全部误杀。横向滚动/输入框被识别器在 down 时让位
-          //（见 drawer_swipe_detector.dart 的 _hasOwnedHorizontalGestureAt）。
-          touchSlop: 8,
-          minOpenDistance: _chatDrawerOpenSwipeThreshold,
-          horizontalDominance: 1.0,
-          verticalDominance: 2.0,
-          direction: DrawerSwipeDirection.rightToLeft,
-          onOpenGestureStart: _onOpenGestureStart,
-          onOpenGestureUpdate: _onOpenGestureUpdate,
-          onOpenGestureEnd: _onOpenGestureEnd,
-          child: Column(
-            children: [
-              if (flowOrigin != null)
-                FlowSessionBanner(origin: flowOrigin),
-              // She config banner — shown when She has no LLM model configured
-              if (_sheNeedsConfig) _buildSheConfigBanner(),
-  
-              // Message list
-              Expanded(
-                child: Stack(
-                  children: [
-                    // 主机那一页还在路上时先别下「还没有消息」的结论——只有
-                    // 消息区等内容，输入框不受影响（见 awaitingHostHistory）。
-                    c.messages.isEmpty &&
-                            !c.isLoading &&
-                            !c.awaitingHostHistory
-                        ? (_sheNeedsConfig
-                            ? _buildSheWelcomeState()
-                            : _buildEmptyState())
-                        : Listener(
-                            onPointerDown: (_) {
-                              _isPointerDown = true;
-                              if (_isProgrammaticScrolling) {
-                                _isProgrammaticScrolling = false;
-                                _programmaticScrollClearTimer?.cancel();
+      // 后抽屉与聊天页同步跟随手指（见 _onOpenGesture*）；垂直主导的滑动
+      // 让位给消息列表滚动，不影响上下滑动（与主页左侧抽屉同款手势逻辑）。
+      // 桌面端保留按钮入口，避免鼠标拖选文本误触；emoji 面板打开时禁用，
+      // 防止横向滑分类误开抽屉。
+      body: DrawerSwipeDetector(
+        enabled: !LayoutUtils.isDesktopLayout(context) &&
+            !_showEmojiPicker &&
+            !_showAttachmentPanel,
+        // Android 手势返回 = 右边缘向左滑，与右抽屉打开手势同方向：把
+        // 右边缘系统手势区（systemGestureInsets.right，通常 ~34px）让给
+        // 系统返回，避免抢事件 —— 用户滑返回时抽屉被误打开。主页左侧
+        // 抽屉对应的左边缘由 blockLeadingEdgeDrawerGesture 处理。
+        blockTrailingEdgeDrawerGesture: true,
+        // 触发阈值 = 30px 的真实横向滑动距离（见
+        // _chatDrawerOpenSwipeThreshold）：上下滚动时手指带出的轻微横向
+        // 漂移在到达 30px 之前，列表已在 dy ≥ 18px（verticalScrollSlop）
+        // 接管竞技场，滚动正常、抽屉不触发；只有刻意左滑超过 30px 才
+        // 开始打开（跟手：抽屉只出来手指拖过的距离）。
+        // 气泡共存：气泡文本在空闲时不包 SelectionArea（message_bubble.dart
+        // 的 _wrapWithTextSelection），选区的横向拖拽识别器（|dx|>18 抢先
+        // 接受）不参与竞技场 —— 气泡上的左滑与普通区域一样 30px 打开，
+        // 不再被选区抢走；长按选中时 SelectionArea 才挂载（此时选区内拖拽
+        // 优先，抽屉让位）。verticalDominance 2.0 保留纵向让位（dy > 2×dx
+        // 即拒，约 63° 以上的真实滚动瞬间让给列表）；45°~63° 斜向滑动保持
+        // wait，自然输给列表。horizontalDominance 1.0（45° 锥）：真实手指/
+        // 模拟器拖动几乎不可能完全水平，旧值 1.5（33.7° 锥）会把 dy/dx
+        // 略大的打开手势全部误杀。横向滚动/输入框被识别器在 down 时让位
+        //（见 drawer_swipe_detector.dart 的 _hasOwnedHorizontalGestureAt）。
+        touchSlop: 8,
+        minOpenDistance: _chatDrawerOpenSwipeThreshold,
+        horizontalDominance: 1.0,
+        verticalDominance: 2.0,
+        direction: DrawerSwipeDirection.rightToLeft,
+        onOpenGestureStart: _onOpenGestureStart,
+        onOpenGestureUpdate: _onOpenGestureUpdate,
+        onOpenGestureEnd: _onOpenGestureEnd,
+        child: Column(
+          children: [
+            if (flowOrigin != null) FlowSessionBanner(origin: flowOrigin),
+            // She config banner — shown when She has no LLM model configured
+            if (_sheNeedsConfig) _buildSheConfigBanner(),
+
+            // Message list
+            Expanded(
+              child: Stack(
+                children: [
+                  // 主机那一页还在路上时先别下「还没有消息」的结论——只有
+                  // 消息区等内容，输入框不受影响（见 awaitingHostHistory）。
+                  c.messages.isEmpty && !c.isLoading && !c.awaitingHostHistory
+                      ? (_sheNeedsConfig
+                          ? _buildSheWelcomeState()
+                          : _buildEmptyState())
+                      : Listener(
+                          onPointerDown: (_) {
+                            _isPointerDown = true;
+                            if (_isProgrammaticScrolling) {
+                              _isProgrammaticScrolling = false;
+                              _programmaticScrollClearTimer?.cancel();
+                            }
+                          },
+                          onPointerUp: (_) => _isPointerDown = false,
+                          onPointerCancel: (_) => _isPointerDown = false,
+                          onPointerSignal: (event) {
+                            if (event is PointerScrollEvent) {
+                              // Wheel / trackpad scrolling upward visually: dy < 0.
+                              if (event.scrollDelta.dy < -0.5) {
+                                _lastUserScrollDirection =
+                                    ScrollDirection.forward;
+                                _engageUserScrolledUp();
+                              } else if (event.scrollDelta.dy > 0.5) {
+                                _lastUserScrollDirection =
+                                    ScrollDirection.reverse;
                               }
-                            },
-                            onPointerUp: (_) => _isPointerDown = false,
-                            onPointerCancel: (_) => _isPointerDown = false,
-                            onPointerSignal: (event) {
-                              if (event is PointerScrollEvent) {
-                                // Wheel / trackpad scrolling upward visually: dy < 0.
-                                if (event.scrollDelta.dy < -0.5) {
-                                  _lastUserScrollDirection =
-                                      ScrollDirection.forward;
-                                  _engageUserScrolledUp();
-                                } else if (event.scrollDelta.dy > 0.5) {
-                                  _lastUserScrollDirection =
-                                      ScrollDirection.reverse;
-                                }
-                              }
-                            },
-                            child: NotificationListener<ScrollNotification>(
+                            }
+                          },
+                          child: NotificationListener<ScrollNotification>(
                             onNotification: (notification) {
                               _streamingScrollAnchor.lastMetrics =
                                   notification.metrics;
@@ -3738,7 +3736,8 @@ class _ChatScreenState extends State<ChatScreen>
                               } else if (notification
                                   is ScrollUpdateNotification) {
                                 _onScrollUpdate(notification);
-                              } else if (notification is ScrollEndNotification) {
+                              } else if (notification
+                                  is ScrollEndNotification) {
                                 _onScrollEnd(notification.metrics);
                                 _isScrollActive = false;
                                 if (_pendingHistoryReload) {
@@ -3750,318 +3749,329 @@ class _ChatScreenState extends State<ChatScreen>
                               }
                               return false;
                             },
-                            child: NotificationListener<SizeChangedLayoutNotification>(
-                            onNotification: (_) {
-                              _scheduleStreamingFollow();
-                              return false;
-                            },
-                            child: AnimatedBuilder(
-                            animation: _controller.contentListenable,
-                            builder: (context, _) => ChatMessageList(
-                              messages: c.messages,
-                              dockedInteraction: dockedPendingInteraction(
-                                c.messages,
-                                approvalIsLive: c.isApprovalCardLive,
-                                channelId: c.currentChannelId,
-                              ),
-                              messageIdMap: c.messageIdMap,
-                              streamingMessageId: c.streamingMessageId,
-                              groupStreamingMessageIds:
-                                  c.groupStreamingMessageIds,
-                              isGroupMode: c.isGroupMode,
-                              channelId: c.currentChannelId,
-                              itemScrollController: _itemScrollController,
-                              itemPositionsListener: _itemPositionsListener,
-                              onStopStreaming: (messageId) => c.isGroupMode
-                                  ? c.stopGroupAgentMessage(messageId)
-                                  : c.stopCurrentMessageOnly(),
-                              onActionSelected: (msg, cid, aid, alabel,
-                                  {confirmationContext}) {
-                                c.handleActionSelected(msg, cid, aid, alabel,
-                                    confirmationContext: confirmationContext);
+                            child: NotificationListener<
+                                SizeChangedLayoutNotification>(
+                              onNotification: (_) {
+                                _scheduleStreamingFollow();
+                                return false;
                               },
-                              onSingleSelectSubmitted: (msg, sid, oid, olabel) {
-                                c.handleSingleSelectSubmitted(
-                                    msg, sid, oid, olabel);
-                              },
-                              onMultiSelectSubmitted: (msg, sid, oids, summary) {
-                                c.handleMultiSelectSubmitted(
-                                    msg, sid, oids, summary);
-                              },
-                              onFileUploadSubmitted: (msg, uid, files, summary) {
-                                c.handleFileUploadSubmitted(
-                                    msg, uid, files, summary);
-                              },
-                              onFormSubmitted: (msg, fid, values, summary) {
-                                c.handleFormSubmitted(
-                                  msg,
-                                  fid,
-                                  values,
-                                  summary,
-                                  instructionName: AppLocalizations.of(context)
-                                      .widget_formSubmitted,
-                                );
-                              },
-                              onFormDeclined: (msg, fid) {
-                                c.handleFormDeclined(msg, fid);
-                              },
-                              onReply: (msg, selectedText) =>
-                                  c.startReply(msg, selectedText: selectedText),
-                              onAgentAvatarTap: _navigateToAgentDetailById,
-                              onScrollToMessage: _scrollToMessage,
-                              highlightedMessageId: c.highlightedMessageId,
-                              onViewTrace: (message) {
-                                final traceId =
-                                    message.metadata?['trace_id'] as String?;
-                                if (traceId != null) {
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) =>
-                                          TraceDetailScreen(traceId: traceId),
-                                    ),
-                                  );
-                                }
-                              },
-                              agentAvatarMap: c.isGroupMode
-                                  ? {
-                                      for (final a in c.groupAgents)
-                                        if (a.avatar.isNotEmpty) a.id: a.avatar,
+                              child: AnimatedBuilder(
+                                animation: _controller.contentListenable,
+                                builder: (context, _) => ChatMessageList(
+                                  messages: c.messages,
+                                  dockedInteraction: dockedPendingInteraction(
+                                    c.messages,
+                                    approvalIsLive: c.isApprovalCardLive,
+                                    channelId: c.currentChannelId,
+                                  ),
+                                  messageIdMap: c.messageIdMap,
+                                  streamingMessageId: c.streamingMessageId,
+                                  groupStreamingMessageIds:
+                                      c.groupStreamingMessageIds,
+                                  isGroupMode: c.isGroupMode,
+                                  channelId: c.currentChannelId,
+                                  itemScrollController: _itemScrollController,
+                                  itemPositionsListener: _itemPositionsListener,
+                                  onStopStreaming: (messageId) => c.isGroupMode
+                                      ? c.stopGroupAgentMessage(messageId)
+                                      : c.stopCurrentMessageOnly(),
+                                  onActionSelected: (msg, cid, aid, alabel,
+                                      {confirmationContext}) {
+                                    c.handleActionSelected(
+                                        msg, cid, aid, alabel,
+                                        confirmationContext:
+                                            confirmationContext);
+                                  },
+                                  onSingleSelectSubmitted:
+                                      (msg, sid, oid, olabel) {
+                                    c.handleSingleSelectSubmitted(
+                                        msg, sid, oid, olabel);
+                                  },
+                                  onMultiSelectSubmitted:
+                                      (msg, sid, oids, summary) {
+                                    c.handleMultiSelectSubmitted(
+                                        msg, sid, oids, summary);
+                                  },
+                                  onFileUploadSubmitted:
+                                      (msg, uid, files, summary) {
+                                    c.handleFileUploadSubmitted(
+                                        msg, uid, files, summary);
+                                  },
+                                  onFormSubmitted: (msg, fid, values, summary) {
+                                    c.handleFormSubmitted(
+                                      msg,
+                                      fid,
+                                      values,
+                                      summary,
+                                      instructionName:
+                                          AppLocalizations.of(context)
+                                              .widget_formSubmitted,
+                                    );
+                                  },
+                                  onFormDeclined: (msg, fid) {
+                                    c.handleFormDeclined(msg, fid);
+                                  },
+                                  onPlanApprovalResponded: (msg, approved,
+                                          {feedback, skippedTaskIds}) =>
+                                      c.handlePlanApprovalResponded(
+                                          msg, approved,
+                                          feedback: feedback,
+                                          skippedTaskIds: skippedTaskIds),
+                                  onReply: (msg, selectedText) => c.startReply(
+                                      msg,
+                                      selectedText: selectedText),
+                                  onAgentAvatarTap: _navigateToAgentDetailById,
+                                  onScrollToMessage: _scrollToMessage,
+                                  highlightedMessageId: c.highlightedMessageId,
+                                  onViewTrace: (message) {
+                                    final traceId = message
+                                        .metadata?['trace_id'] as String?;
+                                    if (traceId != null) {
+                                      Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (_) => TraceDetailScreen(
+                                              traceId: traceId),
+                                        ),
+                                      );
                                     }
-                                  : (c.agentId != null &&
-                                          c.agentAvatar != null &&
-                                          c.agentAvatar!.isNotEmpty
-                                      ? {c.agentId!: c.agentAvatar!}
-                                      : const {}),
-                              isAgentOffline: !c.isAgentOnline,
-                              defaultWorkspaceUris: c.defaultWorkspaceUris,
-                              workspaceUrisByAgentId: c.workspaceUrisByAgentId,
-                              streamingListenable: c.streamingListenable,
-                              streamingScrollAnchor: _streamingScrollAnchor,
-                            ),
-                            ),
+                                  },
+                                  agentAvatarMap: c.isGroupMode
+                                      ? {
+                                          for (final a in c.groupAgents)
+                                            if (a.avatar.isNotEmpty)
+                                              a.id: a.avatar,
+                                        }
+                                      : (c.agentId != null &&
+                                              c.agentAvatar != null &&
+                                              c.agentAvatar!.isNotEmpty
+                                          ? {c.agentId!: c.agentAvatar!}
+                                          : const {}),
+                                  isAgentOffline: !c.isAgentOnline,
+                                  defaultWorkspaceUris: c.defaultWorkspaceUris,
+                                  workspaceUrisByAgentId:
+                                      c.workspaceUrisByAgentId,
+                                  streamingListenable: c.streamingListenable,
+                                  streamingScrollAnchor: _streamingScrollAnchor,
+                                ),
+                              ),
                             ),
                           ),
-                          ),
-                    if (_isUserScrolledUp)
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 12,
-                        child: Align(
-                          alignment: Alignment.bottomCenter,
-                          child: _buildScrollToBottomButton(),
                         ),
+                  if (_isUserScrolledUp)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 12,
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: _buildScrollToBottomButton(),
                       ),
-                    ValueListenableBuilder<bool>(
-                      valueListenable: _controller.olderMessagesLoading,
-                      builder: (context, loading, child) =>
-                          loading ? child! : const SizedBox.shrink(),
-                      child: const Positioned(
-                        top: 8,
-                        left: 0,
-                        right: 0,
-                        child: Center(
-                          child: SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
+                    ),
+                  ValueListenableBuilder<bool>(
+                    valueListenable: _controller.olderMessagesLoading,
+                    builder: (context, loading, child) =>
+                        loading ? child! : const SizedBox.shrink(),
+                    child: const Positioned(
+                      top: 8,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2),
                         ),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-  
-  
-              // Voice record overlay
-              if (_isRecording)
-                VoiceRecordOverlay(
-                  audioRecordingService: _audioRecordingService,
-                  isCancelZone: _isCancelZone,
-                ),
-  
-              // 主机在等用户处理的提问 / 审批卡：停靠在输入框上方，处理完才收起。
-              // 卡片状态在消息 metadata 里，外层结构快照不跟它，跟列表一样
-              // 订阅 contentListenable。
-              AnimatedBuilder(
-                animation: _controller.contentListenable,
-                builder: (context, _) {
-                  final docked = dockedPendingInteraction(
-                    c.messages,
-                    approvalIsLive: c.isApprovalCardLive,
-                    channelId: c.currentChannelId,
-                  );
-                  if (docked == null) return const SizedBox.shrink();
-                  return PendingInteractionDock(
-                    key: ValueKey(docked.message.id),
-                    interaction: docked,
-                    isAgentOffline: !c.isAgentOnline,
-                    onActionSelected: (msg, cid, aid, alabel) {
-                      final card = msg.metadata?['action_confirmation'];
-                      c.handleActionSelected(
-                        msg,
-                        cid,
-                        aid,
-                        alabel,
-                        confirmationContext: card is Map
-                            ? card['confirmation_context'] as String?
-                            : null,
-                      );
-                    },
-                    onFormSubmitted: (msg, fid, values, summary) =>
-                        c.handleFormSubmitted(
+            ),
+
+            // Voice record overlay
+            if (_isRecording)
+              VoiceRecordOverlay(
+                audioRecordingService: _audioRecordingService,
+                isCancelZone: _isCancelZone,
+              ),
+
+            // 主机在等用户处理的提问 / 审批卡：停靠在输入框上方，处理完才收起。
+            // 卡片状态在消息 metadata 里，外层结构快照不跟它，跟列表一样
+            // 订阅 contentListenable。
+            AnimatedBuilder(
+              animation: _controller.contentListenable,
+              builder: (context, _) {
+                final docked = dockedPendingInteraction(
+                  c.messages,
+                  approvalIsLive: c.isApprovalCardLive,
+                  channelId: c.currentChannelId,
+                );
+                if (docked == null) return const SizedBox.shrink();
+                return PendingInteractionDock(
+                  key: ValueKey(docked.message.id),
+                  interaction: docked,
+                  isAgentOffline: !c.isAgentOnline,
+                  onActionSelected: (msg, cid, aid, alabel) {
+                    final card = msg.metadata?['action_confirmation'];
+                    c.handleActionSelected(
                       msg,
-                      fid,
-                      values,
-                      summary,
-                      instructionName:
-                          AppLocalizations.of(context).widget_formSubmitted,
-                    ),
-                    onFormDeclined: (msg, fid) =>
-                        c.handleFormDeclined(msg, fid),
-                    onSingleSelectSubmitted: (msg, sid, oid, olabel) =>
-                        c.handleSingleSelectSubmitted(msg, sid, oid, olabel),
-                    onMultiSelectSubmitted: (msg, sid, oids, summary) =>
-                        c.handleMultiSelectSubmitted(msg, sid, oids, summary),
-                    onFileUploadSubmitted: (msg, uid, files, summary) =>
-                        c.handleFileUploadSubmitted(msg, uid, files, summary),
-                  );
+                      cid,
+                      aid,
+                      alabel,
+                      confirmationContext: card is Map
+                          ? card['confirmation_context'] as String?
+                          : null,
+                    );
+                  },
+                  onFormSubmitted: (msg, fid, values, summary) =>
+                      c.handleFormSubmitted(
+                    msg,
+                    fid,
+                    values,
+                    summary,
+                    instructionName:
+                        AppLocalizations.of(context).widget_formSubmitted,
+                  ),
+                  onFormDeclined: (msg, fid) => c.handleFormDeclined(msg, fid),
+                  onSingleSelectSubmitted: (msg, sid, oid, olabel) =>
+                      c.handleSingleSelectSubmitted(msg, sid, oid, olabel),
+                  onMultiSelectSubmitted: (msg, sid, oids, summary) =>
+                      c.handleMultiSelectSubmitted(msg, sid, oids, summary),
+                  onFileUploadSubmitted: (msg, uid, files, summary) =>
+                      c.handleFileUploadSubmitted(msg, uid, files, summary),
+                );
+              },
+            ),
+
+            // Reply preview bar
+            if (c.replyingToMessage != null &&
+                !c.isViewingGroupBoundMemberSession &&
+                !c.isViewingSheBoundSession)
+              ChatReplyPreview(
+                replyingTo: c.replyingToMessage!,
+                quoteText: c.replyQuoteText,
+                onCancel: () => c.cancelReply(),
+              ),
+
+            // 唯一的主机会话队列面板：只读提示与可编辑队列已合并。
+            // 它自己订阅 SessionRuntimeMirror，状态一变同帧重画。
+            if (!c.isViewingGroupBoundMemberSession &&
+                !c.isViewingSheBoundSession)
+              ChatQueuePanel(
+                items: c.messageQueue,
+                state: c.sessionState,
+                onEdit: (id, newContent) => c.editQueuedMessage(id, newContent),
+                onDelete: (id) => c.removeQueuedMessage(id),
+                onMove: (id, delta) => c.moveQueuedMessage(id, delta),
+                onClearAll: () => c.clearQueuedMessages(),
+              ),
+
+            // Bound sessions (group member / She relay): input disabled +
+            // jump to the linked source conversation.
+            if (c.isViewingGroupBoundMemberSession)
+              _buildGroupBoundSessionBar(c)
+            else if (c.isViewingSheBoundSession)
+              _buildSheBoundSessionBar(c)
+            else
+              ChatInputArea(
+                key: _chatInputKey,
+                messageController: _messageController,
+                textFieldFocusNode: _textFieldFocusNode,
+                isLoading: c.isLoading,
+                isGroupMode: c.isGroupMode,
+                pendingAttachments: _pendingAttachments,
+                groupAgents: c.groupAgents,
+                audioRecordingService: _audioRecordingService,
+                isRecording: _isRecording,
+                isCancelZone: _isCancelZone,
+                onCancelZoneChanged: (cancel) {
+                  if (!mounted || _isCancelZone == cancel) return;
+                  setState(() => _isCancelZone = cancel);
+                },
+                onSend: _sendMessage,
+                onToggleAttachmentPanel: _toggleAttachmentPanel,
+                showAttachmentPanel: _showAttachmentPanel,
+                onPickFile: _pickAndStageFile,
+                onPickFromStorageBag: _pickFromStorageBag,
+                onCreateInstruction: () =>
+                    _openInstructionSet(startCreating: true),
+                onInstructionPicked: _onInstructionPicked,
+                onSendVoice: _sendVoiceMessage,
+                onRemoveAttachment: _removePendingAttachment,
+                onMentionPickerChanged: () {
+                  if (mounted) setState(() {});
+                },
+                onDesktopPaste: _handleDesktopPaste,
+                hasAudioModel: _agentSupportsAudio,
+                // 会话模式（Peer agent 原生 mode / 规划模式）入口：会话级，
+                // 换会话时输入框自行重拉（见 chat_input_area）。
+                agentId: c.agentId,
+                channelId: c.currentChannelId,
+                onMainModelChanged: _checkSheNeedsConfig,
+                slashCommands: c.agentId == null
+                    ? const []
+                    : c.chatService.getSlashCommandsSnapshot(c.agentId!),
+                slashCommandsStream: c.agentId == null
+                    ? null
+                    : PeerAgentClientService.instance
+                        .slashCommandsStream(c.agentId!),
+                // Live resolver: read the current snapshot on every keystroke.
+                // Falls back to the process-wide snapshot cache (populated by
+                // any past ACP connection — including the short-lived
+                // health-check connection) when no persistent connection is
+                // active yet. This is what lets the "/" palette work before
+                // the user has sent their first message.
+                slashCommandsResolver: () {
+                  if (c.agentId == null) return const [];
+                  final snap =
+                      c.chatService.getSlashCommandsSnapshot(c.agentId!);
+                  if (snap.isNotEmpty) return snap;
+                  // 进程内快照为空时退回 PeerAgentClientService 的预取缓存。
+                  return PeerAgentClientService.instance
+                      .getSlashCommands(c.agentId!);
                 },
               ),
 
-              // Reply preview bar
-              if (c.replyingToMessage != null &&
-                  !c.isViewingGroupBoundMemberSession &&
-                  !c.isViewingSheBoundSession)
-                ChatReplyPreview(
-                  replyingTo: c.replyingToMessage!,
-                  quoteText: c.replyQuoteText,
-                  onCancel: () => c.cancelReply(),
-                ),
-  
-              // 唯一的主机会话队列面板：只读提示与可编辑队列已合并。
-              // 它自己订阅 SessionRuntimeMirror，状态一变同帧重画。
-              if (!c.isViewingGroupBoundMemberSession &&
-                  !c.isViewingSheBoundSession)
-                ChatQueuePanel(
-                  items: c.messageQueue,
-                  state: c.sessionState,
-                  onEdit: (id, newContent) =>
-                      c.editQueuedMessage(id, newContent),
-                  onDelete: (id) => c.removeQueuedMessage(id),
-                  onMove: (id, delta) => c.moveQueuedMessage(id, delta),
-                  onClearAll: () => c.clearQueuedMessages(),
-                ),
-  
-              // Bound sessions (group member / She relay): input disabled +
-              // jump to the linked source conversation.
-              if (c.isViewingGroupBoundMemberSession)
-                _buildGroupBoundSessionBar(c)
-              else if (c.isViewingSheBoundSession)
-                _buildSheBoundSessionBar(c)
-              else
-                ChatInputArea(
-                  key: _chatInputKey,
-                  messageController: _messageController,
-                  textFieldFocusNode: _textFieldFocusNode,
-                  isLoading: c.isLoading,
-                  isGroupMode: c.isGroupMode,
-                  pendingAttachments: _pendingAttachments,
-                  groupAgents: c.groupAgents,
-                  audioRecordingService: _audioRecordingService,
-                  isRecording: _isRecording,
-                  isCancelZone: _isCancelZone,
-                  onCancelZoneChanged: (cancel) {
-                    if (!mounted || _isCancelZone == cancel) return;
-                    setState(() => _isCancelZone = cancel);
-                  },
-                  onSend: _sendMessage,
-                  onToggleAttachmentPanel: _toggleAttachmentPanel,
-                  showAttachmentPanel: _showAttachmentPanel,
-                  onPickFile: _pickAndStageFile,
-                  onPickFromStorageBag: _pickFromStorageBag,
-                  onCreateInstruction: () =>
-                      _openInstructionSet(startCreating: true),
-                  onInstructionPicked: _onInstructionPicked,
-                  onSendVoice: _sendVoiceMessage,
-                  onRemoveAttachment: _removePendingAttachment,
-                  onMentionPickerChanged: () {
-                    if (mounted) setState(() {});
-                  },
-                  onDesktopPaste: _handleDesktopPaste,
-                  hasAudioModel: _agentSupportsAudio,
-                  // 会话模式（Peer agent 原生 mode / 规划模式）入口：会话级，
-                  // 换会话时输入框自行重拉（见 chat_input_area）。
-                  agentId: c.agentId,
-                  channelId: c.currentChannelId,
-                  onMainModelChanged: _checkSheNeedsConfig,
-                  slashCommands: c.agentId == null
-                      ? const []
-                      : c.chatService.getSlashCommandsSnapshot(c.agentId!),
-                  slashCommandsStream: c.agentId == null
-                      ? null
-                      : PeerAgentClientService.instance
-                          .slashCommandsStream(c.agentId!),
-                  // Live resolver: read the current snapshot on every keystroke.
-                  // Falls back to the process-wide snapshot cache (populated by
-                  // any past ACP connection — including the short-lived
-                  // health-check connection) when no persistent connection is
-                  // active yet. This is what lets the "/" palette work before
-                  // the user has sent their first message.
-                  slashCommandsResolver: () {
-                    if (c.agentId == null) return const [];
-                    final snap =
-                        c.chatService.getSlashCommandsSnapshot(c.agentId!);
-                    if (snap.isNotEmpty) return snap;
-                    // 进程内快照为空时退回 PeerAgentClientService 的预取缓存。
-                    return PeerAgentClientService.instance
-                        .getSlashCommands(c.agentId!);
-                  },
-                ),
-  
-              // Mobile emoji picker panel (desktop uses a floating popover
-              // anchored to the emoji button inside ChatInputArea).
-              if (_showEmojiPicker &&
-                  !LayoutUtils.isDesktopLayout(context) &&
-                  !c.isViewingGroupBoundMemberSession &&
-                  !c.isViewingSheBoundSession)
-                SizedBox(
-                  height: 250,
-                  child: EmojiPicker(
-                    onEmojiSelected: _onEmojiSelected,
-                    onBackspacePressed: _onBackspacePressed,
-                    config: Config(
-                      height: 250,
-                      emojiViewConfig: EmojiViewConfig(
-                        emojiSizeMax: 28 * (Platform.isIOS ? 1.30 : 1.0),
-                        backgroundColor:
-                            Theme.of(context).colorScheme.surface,
-                      ),
-                      categoryViewConfig: CategoryViewConfig(
-                        indicatorColor: Theme.of(context).primaryColor,
-                        iconColorSelected: Theme.of(context).primaryColor,
-                        backgroundColor:
-                            Theme.of(context).colorScheme.surface,
-                      ),
-                      searchViewConfig: const SearchViewConfig(),
-                      bottomActionBarConfig:
-                          const BottomActionBarConfig(enabled: false),
+            // Mobile emoji picker panel (desktop uses a floating popover
+            // anchored to the emoji button inside ChatInputArea).
+            if (_showEmojiPicker &&
+                !LayoutUtils.isDesktopLayout(context) &&
+                !c.isViewingGroupBoundMemberSession &&
+                !c.isViewingSheBoundSession)
+              SizedBox(
+                height: 250,
+                child: EmojiPicker(
+                  onEmojiSelected: _onEmojiSelected,
+                  onBackspacePressed: _onBackspacePressed,
+                  config: Config(
+                    height: 250,
+                    emojiViewConfig: EmojiViewConfig(
+                      emojiSizeMax: 28 * (Platform.isIOS ? 1.30 : 1.0),
+                      backgroundColor: Theme.of(context).colorScheme.surface,
                     ),
+                    categoryViewConfig: CategoryViewConfig(
+                      indicatorColor: Theme.of(context).primaryColor,
+                      iconColorSelected: Theme.of(context).primaryColor,
+                      backgroundColor: Theme.of(context).colorScheme.surface,
+                    ),
+                    searchViewConfig: const SearchViewConfig(),
+                    bottomActionBarConfig:
+                        const BottomActionBarConfig(enabled: false),
                   ),
                 ),
+              ),
 
-              // Mobile WeChat-style "＋" attachment panel — same bottom slot
-              // as the emoji picker (only one open at a time).
-              if (_showAttachmentPanel &&
-                  !LayoutUtils.isDesktopLayout(context) &&
-                  !c.isViewingGroupBoundMemberSession &&
-                  !c.isViewingSheBoundSession)
-                _buildAttachmentPanel(),
-            ],
-          ),
+            // Mobile WeChat-style "＋" attachment panel — same bottom slot
+            // as the emoji picker (only one open at a time).
+            if (_showAttachmentPanel &&
+                !LayoutUtils.isDesktopLayout(context) &&
+                !c.isViewingGroupBoundMemberSession &&
+                !c.isViewingSheBoundSession)
+              _buildAttachmentPanel(),
+          ],
         ),
+      ),
     );
   }
 
@@ -4364,7 +4374,8 @@ class _ChatScreenState extends State<ChatScreen>
         userName: _controller.getUserName(),
       );
     } catch (e) {
-      LoggerService().warning('peer turn recovery failed: $e', tag: 'ChatScreen');
+      LoggerService()
+          .warning('peer turn recovery failed: $e', tag: 'ChatScreen');
       return;
     }
     if (!mounted) return;
@@ -4436,8 +4447,7 @@ class _ChatScreenState extends State<ChatScreen>
     // 也会解析到最近一条）。用它优先同步，而不是只看构造参数。
     final channelId = _controller.currentChannelId ?? widget.channelId;
     // 本地已经有记录时不再转「同步远端」：聊天已经打开，其余会话在后台补。
-    final waitingOnRemote =
-        channelId != null && _controller.messages.isEmpty;
+    final waitingOnRemote = channelId != null && _controller.messages.isEmpty;
     if (waitingOnRemote && mounted) {
       setState(() => _syncingPeerHistory = true);
     }
@@ -4466,7 +4476,6 @@ class _ChatScreenState extends State<ChatScreen>
         setState(() => _syncingPeerHistory = false);
       }
     }
-
   }
 
   /// 同步落库后的列表刷新。用户正在滑动时先挂起，等
@@ -4734,5 +4743,4 @@ class _ChatScreenState extends State<ChatScreen>
       ),
     );
   }
-
 }

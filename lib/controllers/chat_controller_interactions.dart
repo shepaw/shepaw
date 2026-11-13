@@ -756,6 +756,58 @@ mixin _InteractionOps on _ChatControllerBase {
     localDatabaseService.updateMessageMetadata(messageId, meta).ignore();
   }
 
+  /// 组内计划审批：更新卡片状态、交回编排循环，并摘掉全局提醒。
+  ///
+  /// 旧工作流的 DB 同步已删除；群编排自己的 Completer 仍在 ChatService 里。
+  Future<void> handlePlanApprovalResponded(
+    Message originalMessage,
+    bool approved, {
+    String? feedback,
+    List<String>? skippedTaskIds,
+  }) async {
+    final existing = messageIdMap[originalMessage.id] ?? originalMessage;
+    final planMeta =
+        existing.metadata?['plan_approval'] as Map<String, dynamic>?;
+    _updateGroupStreamingMetadata(
+      originalMessage.id,
+      'plan_approval_responded',
+      {
+        'approved': approved,
+        if (feedback != null && feedback.isNotEmpty) 'feedback': feedback,
+      },
+    );
+    if (planMeta != null) {
+      _updateGroupStreamingMetadata(
+        originalMessage.id,
+        'plan_approval',
+        {...planMeta, '_approved': approved},
+      );
+    }
+    final meta = Map<String, dynamic>.from(
+      messageIdMap[originalMessage.id]?.metadata ?? {},
+    );
+    localDatabaseService
+        .updateMessageMetadata(originalMessage.id, meta)
+        .ignore();
+
+    final channelId = currentChannelId;
+    if (channelId == null) return;
+    chatService.completePlanApproval(channelId, {
+      'approved': approved,
+      if (feedback != null && feedback.isNotEmpty) 'feedback': feedback,
+      if (skippedTaskIds != null && skippedTaskIds.isNotEmpty)
+        'skipped_task_ids': skippedTaskIds,
+    });
+    PendingApprovalHub.instance.resolve(
+      PendingApprovalItem.fallbackId(
+        kind: PendingApprovalKind.plan,
+        channelId: channelId,
+        messageId: originalMessage.id,
+        agentId: agentId,
+      ),
+    );
+  }
+
   Future<void> handleActionSelected(
     Message originalMessage,
     String confirmationId,
@@ -779,8 +831,7 @@ mixin _InteractionOps on _ChatControllerBase {
       if (cardChannel.isNotEmpty &&
           hostChannel.isNotEmpty &&
           cardChannel != hostChannel) {
-        _emit(ShowErrorSnackBarEvent(
-            '这张审批卡片属于另一个会话，请回到发起它的会话再操作'));
+        _emit(ShowErrorSnackBarEvent('这张审批卡片属于另一个会话，请回到发起它的会话再操作'));
         return;
       }
     }
@@ -1063,8 +1114,7 @@ mixin _InteractionOps on _ChatControllerBase {
       if (cardChannel.isNotEmpty &&
           hostChannel.isNotEmpty &&
           cardChannel != hostChannel) {
-        _emit(ShowErrorSnackBarEvent(
-            '这张问题卡片属于另一个会话，请回到发起它的会话再回答'));
+        _emit(ShowErrorSnackBarEvent('这张问题卡片属于另一个会话，请回到发起它的会话再回答'));
         return;
       }
       try {
@@ -1245,8 +1295,7 @@ mixin _InteractionOps on _ChatControllerBase {
     if (cardChannel.isNotEmpty &&
         hostChannel.isNotEmpty &&
         cardChannel != hostChannel) {
-      _emit(ShowErrorSnackBarEvent(
-          '这张卡片属于另一个会话，请回到发起它的会话再回答'));
+      _emit(ShowErrorSnackBarEvent('这张卡片属于另一个会话，请回到发起它的会话再回答'));
       return null;
     }
     await PeerConnectionManager.instance.sendControl(peerId, {
