@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shepaw/models/instruction_set.dart';
 import 'package:shepaw/services/instruction_set_service.dart';
 import 'package:shepaw/services/local_database_service.dart';
 import 'package:shepaw/storage/pouch_scope.dart';
@@ -65,6 +66,71 @@ void main() {
             .files['instruction:${created.id}/revisions/1/INSTRUCTION.md']!,
       ),
       '正文',
+    );
+  });
+
+  test('a legacy SQLite row is copied into the pouch exactly once', () async {
+    final transport = StorageTestHarness.installMemoryPouchScope();
+    const id = '22222222-2222-4222-8222-222222222222';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await LocalDatabaseService().upsertInstructionSet(
+      InstructionSet(
+        id: id,
+        name: '旧指令',
+        content: '旧正文',
+        ownerAgentId: 'she-builtin-agent-001',
+        ownerAgentName: '惜宝',
+        createdAt: now,
+        updatedAt: now,
+      ).toRow(),
+    );
+
+    final first = await InstructionSetService.instance.list();
+    expect(first.where((item) => item.name == '旧指令'), hasLength(1));
+    final scope = PouchScope.instruction(id);
+    expect(transport.files['${scope.id}/meta.json'], isNotNull);
+    expect(
+      utf8.decode(transport.files['${scope.id}/revisions/1/INSTRUCTION.md']!),
+      '旧正文',
+    );
+
+    // 第二次列表走的是同一个袋子，不能再从 SQLite 抄一份出来。
+    final second = await InstructionSetService.instance.list();
+    expect(second.where((item) => item.name == '旧指令'), hasLength(1));
+    final scopes = transport.files.keys
+        .map((key) => key.split('/').first)
+        .where((scopeId) => scopeId.startsWith('instruction:'))
+        .toSet();
+    // 「旧指令」+ 内置「沉淀指令」，没有第三条。
+    expect(scopes, hasLength(2));
+  });
+
+  test('delete removes the meta and every revision', () async {
+    final transport = StorageTestHarness.installMemoryPouchScope();
+    const id = '33333333-3333-4333-8333-333333333333';
+    final scope = PouchScope.instruction(id);
+    transport.files['${scope.id}/meta.json'] = Uint8List.fromList(utf8.encode(
+      jsonEncode({
+        'id': id,
+        'name': '要删的指令',
+        'description': '',
+        'owner_agent_id': 'she-builtin-agent-001',
+        'owner_agent_name': '惜宝',
+        'current': 2,
+        'created_at': 10,
+        'updated_at': 20,
+      }),
+    ));
+    for (final revision in [1, 2]) {
+      transport.files['${scope.id}/revisions/$revision/INSTRUCTION.md'] =
+          Uint8List.fromList(utf8.encode('第 $revision 版'));
+    }
+
+    await InstructionSetService.instance.delete(id);
+
+    expect(
+      transport.files.keys.where((key) => key.startsWith('${scope.id}/')),
+      isEmpty,
     );
   });
 }

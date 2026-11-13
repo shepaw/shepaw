@@ -38,8 +38,8 @@ class InstructionSetService {
       return _db.queryAllInstructionSets(ownerAgentId: ownerAgentId);
     }
     try {
-      await _migrateSqlite(docs);
-      await _seedPouch(docs);
+      final known = await _migrateSqlite(docs);
+      await _seedPouch(docs, known);
       final remote = await docs.list(ownerAgentId: ownerAgentId);
       final names = remote.map((item) => item.name).toSet();
       final local =
@@ -292,31 +292,48 @@ class InstructionSetService {
     return InstructionDocuments(store);
   }
 
-  /// 把还只在 SQLite 里的旧指令抄进储物袋。同名已在袋子里则保留袋子那份。
-  Future<void> _migrateSqlite(InstructionDocuments docs) async {
+  /// 把还只在 SQLite 里的旧指令抄进储物袋，返回袋子现状（按显示名索引）。
+  ///
+  /// 只在开头扫一遍袋子：逐条迁移时共用这张表，不再让每条记录各扫一遍。
+  Future<Map<String, InstructionSet>> _migrateSqlite(
+      InstructionDocuments docs) async {
+    final List<InstructionSet> rows;
     try {
-      final rows = await _db.queryAllInstructionSets();
+      rows = await _db.queryAllInstructionSets();
+    } catch (_) {
+      return const <String, InstructionSet>{};
+    }
+    final known = <String, InstructionSet>{};
+    try {
+      for (final item in await docs.list()) {
+        known[item.name] = item;
+      }
       for (final row in rows) {
         try {
-          await docs.reconcileFromLegacy(row);
+          await docs.reconcileFromLegacy(row, known: known);
         } catch (_) {
           // 这一条没写进袋子，列表仍会带上 SQLite 里的原文。
         }
       }
     } catch (_) {
-      // 迁移失败不挡住这次读取；下次列表会再试。
+      // 读不到袋子现状就先不迁移；这次列表会退回 SQLite。
     }
+    return known;
   }
 
-  Future<void> _seedPouch(InstructionDocuments docs) async {
+  Future<void> _seedPouch(
+    InstructionDocuments docs,
+    Map<String, InstructionSet> known,
+  ) async {
     try {
-      if (await docs.getByName(systemInstructionName) != null) return;
-      await docs.create(
+      if (known.containsKey(systemInstructionName)) return;
+      final created = await docs.create(
         name: systemInstructionName,
         content: systemInstructionContent,
         ownerAgentId: SheService.sheId,
         ownerAgentName: SheService.sheName,
       );
+      known[created.name] = created;
     } catch (_) {
       // 播种失败不阻塞指令集列表。
     }

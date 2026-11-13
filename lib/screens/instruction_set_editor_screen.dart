@@ -339,7 +339,16 @@ class InstructionSetEditorScreenState
     );
     if (confirmed != true || !mounted) return;
     _debounce?.cancel();
-    await _service.delete(current.id);
+    try {
+      await _service.delete(current.id);
+    } catch (e) {
+      // 袋子写不进去时条目还在，别装作删掉了。
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.common_operationFailed('$e'))),
+      );
+      return;
+    }
     if (!mounted) return;
     widget.onDeleted?.call(current);
     if (!widget.embedded) {

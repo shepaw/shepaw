@@ -72,13 +72,35 @@ class InstructionDocuments {
     if (existing != null) {
       throw StateError('instruction name taken: $trimmedName');
     }
+    return _createRecord(
+      name: trimmedName,
+      description: _clean(description),
+      content: trimmedContent,
+      ownerAgentId: ownerAgentId,
+      ownerAgentName: ownerAgentName,
+      id: id,
+      createdAt: createdAt,
+    );
+  }
+
+  /// 已确认名字没被占用时落盘。批量迁移要逐条写，调用方手里已有名称表，
+  /// 不能再让每条记录各扫一遍袋子。
+  Future<InstructionSet> _createRecord({
+    required String name,
+    required String? description,
+    required String content,
+    required String ownerAgentId,
+    required String ownerAgentName,
+    String? id,
+    int? createdAt,
+  }) {
     final now = DateTime.now().millisecondsSinceEpoch;
     final recordId = _usableId(id) ?? _uuid.v4();
     return _write(
       id: recordId,
-      name: trimmedName,
-      description: _clean(description),
-      content: trimmedContent,
+      name: name,
+      description: description,
+      content: content,
       ownerAgentId: ownerAgentId,
       ownerAgentName: ownerAgentName,
       current: 1,
@@ -88,22 +110,34 @@ class InstructionDocuments {
   }
 
   /// 把 SQLite 里的旧行并进储物袋。同名已在、且袋子更新，则保留袋子那份。
-  Future<void> reconcileFromLegacy(InstructionSet item) async {
-    final existing = await getByName(item.name);
+  ///
+  /// [known] 是调用方已经读到的袋子现状（按显示名索引）。批量迁移时传进来，
+  /// 免得每一行都重新扫一遍袋子；新写入的记录会补进这张表。
+  Future<void> reconcileFromLegacy(
+    InstructionSet item, {
+    Map<String, InstructionSet>? known,
+  }) async {
+    final byName = known ?? {for (final each in await list()) each.name: each};
+    final name = item.name.trim();
+    final existing = byName[name];
     if (existing == null) {
-      await create(
-        name: item.name,
-        description: item.description,
-        content: item.content,
+      final content = item.content.trim();
+      // 旧表里名称或正文为空的坏行不值得搬；create 本来也会拒绝它们。
+      if (name.isEmpty || content.isEmpty) return;
+      final created = await _createRecord(
+        name: name,
+        description: _clean(item.description),
+        content: content,
         ownerAgentId: item.ownerAgentId,
         ownerAgentName: item.ownerAgentName,
         id: item.id,
         createdAt: item.createdAt,
       );
+      byName[created.name] = created;
       return;
     }
     if (item.updatedAt <= existing.updatedAt) return;
-    await update(
+    final updated = await update(
       id: existing.id,
       content: item.content,
       description: item.description,
@@ -111,6 +145,7 @@ class InstructionDocuments {
       ownerAgentName: item.ownerAgentName,
       clearDescription: item.description == null,
     );
+    byName[updated.name] = updated;
   }
 
   Future<InstructionSet> update({
@@ -172,7 +207,10 @@ class InstructionDocuments {
     if (scope == null) return;
     final current = await _currentRevision(id);
     await _deleteIfExists(scope, metaFile);
-    await _deleteIfExists(scope, 'revisions/$current/$contentFile');
+    // meta.json 一删这条记录就看不见了；历史 revision 也一起清掉，别留空壳。
+    for (var revision = 1; revision <= current; revision++) {
+      await _deleteIfExists(scope, 'revisions/$revision/$contentFile');
+    }
   }
 
   Future<void> _deleteIfExists(PouchScope scope, String path) async {
