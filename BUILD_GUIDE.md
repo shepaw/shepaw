@@ -71,7 +71,29 @@ Flutter **不支持**从 macOS / Linux 交叉编译 Windows 桌面包。请在 *
 | `--debug` | 调试包 |
 | `--clean` | 构建前 `flutter clean` |
 | `--skip-pub-get` | 跳过 `flutter pub get` |
+| `--skip-cli-build` | macOS：不重新编译 Rust CLI，复用已有二进制 |
 | `--out <dir>` | 产物目录（默认 `dist`） |
+
+## macOS 架构（Intel / Apple Silicon）
+
+macOS release 产物是 **universal（x86_64 + arm64）单个包**：Flutter Release 走 Xcode `ARCHS_STANDARD` 产出双架构，更新清单也只发一份 tar.gz，所有 Mac 用同一个包。Rosetta 2 只能让 Apple Silicon 跑 x86_64，反过来不行，arm64-only 包在 Intel Mac 上完全无法运行。
+
+`./build_all.sh macos`（release）会：
+
+1. 从自动定位到的 `shepaw-cli` 源码重新编译两个 target：`cargo build --release --target aarch64-apple-darwin` 和 `--target x86_64-apple-darwin`；
+2. `lipo -create` 合成 universal CLI，交给 `tool/bundle_cli.sh` 塞进 `ShePaw.app/Contents/Resources/shepaw` 并重签名；
+3. 打包后用 `lipo -info` 校验 App 主二进制和内置 CLI 都含两种架构，缺任一片直接让该 target 失败，结果写进 `build-report-*.txt` 的 `macos arch:` 行。
+
+`--debug` 的 Debug 配置有 `ONLY_ACTIVE_ARCH=YES`，只编本机架构，仅用于本地调试，不要分发。
+
+复用已有二进制 / 换构建目录：
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin   # 首次
+./build_all.sh macos --skip-cli-build   # 要求 <cli>/target/ 下两个 target 二进制都在
+SHEPAW_CLI_BIN=/path/to/universal/shepaw ./build_all.sh macos
+SHEPAW_CLI_DIR=/path/to/shepaw-cli SHEPAW_CLI_TARGET_DIR=/tmp/cli-target ./build_all.sh macos
+```
 
 ## Android 签名
 
@@ -101,7 +123,7 @@ cp data/key.properties.example data/key.properties   # 已有可跳过
 
 - 全局：Flutter SDK（`flutter doctor` 通过）
 - Android：Android SDK
-- iOS / macOS：macOS + Xcode
+- iOS / macOS：macOS + Xcode；release 的 macOS 包还需要 Rust 工具链与两个 target（`rustup target add aarch64-apple-darwin x86_64-apple-darwin`）
 - Windows：在 Windows 上跑 `build_windows.ps1`（可加 `-Init` 生成 `windows/`）
 
 ## 产物示例
@@ -121,6 +143,7 @@ dist/
 2. **Android 签名失败** — 检查 `android/key.properties` 与 `.jks` 路径
 3. **iOS/macOS 跳过** — 必须在 macOS 上跑；确认已装 Xcode
 4. **Windows 失败** — 在 Windows 上用 `.\build_windows.ps1`；缺 `windows/` 时加 `-Init`；确认 Visual Studio C++ 桌面工作负载
+5. **macOS 报缺 x86_64 / arm64 slice** — 确认 `rustup target list --installed` 含两个 darwin target，`../shepaw-cli` 存在且可编译；`--skip-cli-build` 时确认 `<cli>/target/{aarch64,x86_64}-apple-darwin/release/shepaw` 都在且是最新源码编出来的
 
 ## 与旧脚本的关系
 

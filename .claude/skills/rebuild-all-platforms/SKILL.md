@@ -34,7 +34,7 @@ Apple 签名缺失不是错误，脚本会走 `CODE_SIGNING_ALLOWED=NO` 并打�
 
 ## 2. 执行
 
-**必须后台跑** —— 超单次 Bash 调用 10 分钟上限。实测（2026-09-11，增量、热缓存、无 `--clean`）：**06:44:21 → 06:49:56，约 5 分 35 秒**。冷缓存或 `--clean` 会明显更久。
+**必须后台跑** —— 超单次 Bash 调用 10 分钟上限。实测（2026-09-11，增量、热缓存、无 `--clean`）：**06:44:21 → 06:49:56，约 5 分 35 秒**。冷缓存或 `--clean` 会明显更久。现在 `macos` target 还会先 `cargo build --release` 两个 Rust target（aarch64 + x86_64）再 `lipo`，冷缓存要额外留几分钟。
 
 ```bash
 ./build_all.sh > /tmp/buildall-$(date +%Y%m%d-%H%M%S).log 2>&1
@@ -52,10 +52,14 @@ log=$(ls -t /tmp/buildall-*.log | head -1)
 grep -n 'Done\. Succeeded' "$log"       # 期望 [INFO] Done. Succeeded: android-apk android-aab ios macos
 grep -n 'Target failed' "$log"          # 期望无输出
 grep -niE '\[WARN\]|\[ERROR\]' "$log"   # 逐条判断，预期只有 iOS 未签名一条 WARN
-cat dist/build-report-<stamp>.txt       # 核对 targets: 行
+cat dist/build-report-<stamp>.txt       # 核对 targets: 行和 macos arch: 行
 ls -lh dist/                            # 四个产物 mtime = 本次构建时间
 du -sh dist/ShePaw.app                  # 实测 83M（脚本兜底阈值是 1000KB，防的是空壳）
+lipo -info dist/ShePaw.app/Contents/MacOS/ShePaw
+lipo -info dist/ShePaw.app/Contents/Resources/shepaw   # 两者都要 x86_64 + arm64
 ```
+
+`macos` release 已内置架构校验：App 或内置 CLI 缺任一架构 slice 会直接让该 target 失败（`[ERROR] ... missing x86_64/arm64`），`build-report` 里也会有 `macos arch:` 行。看到失败先查 `rustup target list --installed` 和 `../shepaw-cli` 是否可用，别用 `--skip-cli-build` 蒙混过关。
 
 > ⚠️ **别用 `tail` 找 `Succeeded` 行** —— 脚本会在它之后打印 dist 清单，`tail` 抓到的是文件列表。用 `grep`。
 

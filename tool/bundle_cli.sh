@@ -6,8 +6,12 @@
 #
 # Source, first match:
 #   $SHEPAW_CLI_BIN
-#   ../shepaw-cli/target/{aarch64,x86_64}-apple-darwin/release/shepaw  (lipo if both exist)
-#   ../shepaw-cli/target/release/shepaw
+#   $SHEPAW_CLI_TARGET_DIR (or <cli>/target)/{aarch64,x86_64}-apple-darwin/release/shepaw
+#       — merged with lipo when both exist
+#   $SHEPAW_CLI_TARGET_DIR (or <cli>/target)/release/shepaw
+#
+# Release builds refuse to ship an app slice that the bundled CLI cannot run on
+# (e.g. universal ShePaw.app + arm64-only shepaw CLI breaks Intel Macs).
 #
 # Usage:
 #   tool/bundle_cli.sh [--mode release|debug] /path/to/ShePaw.app
@@ -39,7 +43,21 @@ if [[ -z "$APP" || ! -d "$APP" ]]; then
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CLI_REPO="$(cd "$ROOT/../shepaw-cli" 2>/dev/null && pwd || true)"
+# Also works when this script runs from a .claude/worktrees/<name>/ checkout:
+# ../shepaw-cli is not a sibling there, so walk up until we find it.
+CLI_REPO=""
+if [[ -n "${SHEPAW_CLI_DIR:-}" && -f "$SHEPAW_CLI_DIR/Cargo.toml" ]]; then
+  CLI_REPO="$SHEPAW_CLI_DIR"
+else
+  d="$ROOT"
+  for i in 1 2 3 4 5; do
+    d="$(dirname "$d")"
+    if [[ -f "$d/shepaw-cli/Cargo.toml" ]]; then
+      CLI_REPO="$d/shepaw-cli"
+      break
+    fi
+  done
+fi
 
 info() { printf '[INFO] %s\n' "$*"; }
 warn() { printf '[WARN] %s\n' "$*" >&2; }
@@ -50,9 +68,10 @@ find_cli() {
     return 0
   fi
   [[ -n "$CLI_REPO" ]] || return 1
-  local arm="$CLI_REPO/target/aarch64-apple-darwin/release/shepaw"
-  local x64="$CLI_REPO/target/x86_64-apple-darwin/release/shepaw"
-  local host="$CLI_REPO/target/release/shepaw"
+  local target_dir="${SHEPAW_CLI_TARGET_DIR:-$CLI_REPO/target}"
+  local arm="$target_dir/aarch64-apple-darwin/release/shepaw"
+  local x64="$target_dir/x86_64-apple-darwin/release/shepaw"
+  local host="$target_dir/release/shepaw"
   if [[ -f "$arm" && -f "$x64" ]]; then
     local uni
     uni="$(mktemp)"
@@ -70,7 +89,7 @@ find_cli() {
 SRC=""
 if ! SRC="$(find_cli)"; then
   if [[ "$MODE" == "release" ]]; then
-    echo "shepaw CLI binary not found. Build ../shepaw-cli (cargo build --release) or set SHEPAW_CLI_BIN." >&2
+    echo "shepaw CLI binary not found. Run ./build_all.sh macos (builds both Rust targets) or set SHEPAW_CLI_BIN." >&2
     exit 1
   fi
   warn "shepaw CLI not bundled ($MODE build, binary missing)."
@@ -102,15 +121,31 @@ if [[ -z "$SIGN_ID" ]]; then
   SIGN_ID="-"
 fi
 
+# Check slices before copying: a universal ShePaw.app with a single-arch CLI
+# installs fine but the host CLI fails to exec on the other Mac architecture.
+APP_BIN="$(find "$APP/Contents/MacOS" -maxdepth 1 -type f 2>/dev/null | head -1 || true)"
+if [[ -f "$APP_BIN" ]]; then
+  app_slices="$(lipo -info "$APP_BIN" 2>/dev/null || true)"
+  cli_slices="$(lipo -info "$SRC" 2>/dev/null || true)"
+  missing=""
+  for arch in x86_64 arm64; do
+    if echo "$app_slices" | grep -q "$arch" && ! echo "$cli_slices" | grep -q "$arch"; then
+      missing="$missing $arch"
+    fi
+  done
+  if [[ -n "$missing" ]]; then
+    msg="Bundled CLI is missing slice(s) that ShePaw.app has:$missing. Those Macs cannot run the host CLI."
+    if [[ "$MODE" == "release" ]]; then
+      echo "[ERROR] $msg Rebuild both Rust targets (./build_all.sh macos) or pass a universal SHEPAW_CLI_BIN." >&2
+      exit 1
+    fi
+    warn "$msg"
+  fi
+  info "Bundled CLI slices: $cli_slices"
+fi
+
 cp "$SRC" "$DEST"
 chmod 755 "$DEST"
-
-APP_BIN="$APP/Contents/MacOS/ShePaw"
-if [[ -f "$APP_BIN" ]] && lipo -info "$APP_BIN" 2>/dev/null | grep -q 'x86_64'; then
-  if ! lipo -info "$DEST" 2>/dev/null | grep -q 'x86_64'; then
-    warn "ShePaw.app has an x86_64 slice but the bundled CLI does not. Intel Macs cannot run this CLI."
-  fi
-fi
 
 sign_args=(--force --sign "$SIGN_ID")
 if [[ "$SIGN_ID" != "-" ]]; then
