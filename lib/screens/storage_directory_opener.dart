@@ -18,7 +18,8 @@ import 'storage_browser_screen.dart';
 ///
 /// Kept out of [StoreOpenService] to avoid an import cycle with this screen.
 void registerStorageDirectoryOpener() {
-  StoreOpenService.instance.openDirectory ??= (context, {required space, required deviceId, required path}) {
+  StoreOpenService.instance.openDirectory ??=
+      (context, {required space, required deviceId, required path}) {
     return openStorageDirectoryInBrowser(
       context,
       space: space,
@@ -48,6 +49,7 @@ void registerStorageDirectoryOpener() {
 Future<void> openGroupWorkspaceBag(
   BuildContext context, {
   required String groupId,
+  String? channelId,
   String? title,
 }) async {
   registerStorageDirectoryOpener();
@@ -72,6 +74,10 @@ Future<void> openGroupWorkspaceBag(
         store: scoped,
         initialScope: PouchScope.groupShared(groupId),
         title: title,
+        // 群聊天附件可能在群族 scope，也可能在子群 channel scope（上传按
+        // 当前会话的 channel_id 归位）。两边都补进左栏，免得图片落在
+        // 另一个 gid 下就再也翻不到。
+        scopeLoader: () => _groupChatScopes(scoped, groupId, channelId),
         onOpenLegacy: () => openGroupWorkspaceLegacyBag(
           context,
           groupId: groupId,
@@ -80,6 +86,37 @@ Future<void> openGroupWorkspaceBag(
       ),
     ),
   );
+}
+
+/// 群族和（可能不同的）当前 channel 下所有聊天相关 scope。
+///
+/// 会话 scope 不在顶层名单里（浏览器会滤掉 session 家族），这里显式补上；
+/// 读不到就返回空表，共享面照常显示。
+Future<List<PouchScope>> _groupChatScopes(
+  PouchScopeStore store,
+  String groupId,
+  String? channelId,
+) async {
+  bool belongs(String id) {
+    bool under(String owner) =>
+        id == 'group:$owner' || id.startsWith('group:$owner:');
+    if (under(groupId)) return true;
+    final channel = channelId?.trim() ?? '';
+    return channel.isNotEmpty && channel != groupId && under(channel);
+  }
+
+  try {
+    final ids = await store.scopes('');
+    final out = <PouchScope>[];
+    for (final id in ids) {
+      if (!belongs(id)) continue;
+      final scope = PouchScope.tryParse(id);
+      if (scope != null) out.add(scope);
+    }
+    return out;
+  } catch (_) {
+    return const <PouchScope>[];
+  }
 }
 
 /// 群的 v2 目录视图（`workspaces/group_<gid>/`）：元数据与 `members/`。

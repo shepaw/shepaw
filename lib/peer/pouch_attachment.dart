@@ -455,6 +455,7 @@ class PouchAttachmentClient {
     required String agentId,
     required String channelId,
     required String placement,
+    String sessionId = '',
   }) async {
     final fileId = _uuid.v4().replaceAll('-', '').substring(0, 12);
     final pending = _PendingPouchFile();
@@ -470,6 +471,9 @@ class PouchAttachmentClient {
       'agent_id': agentId,
       'channel_id': channelId,
       'placement': placement,
+      // 群这一端选过的会话：主机据此把附件落到
+      // `group:<gid>:session:<sid>/attachments/`，而不是共享根。
+      if (sessionId.isNotEmpty) 'session_id': sessionId,
     });
     if (!began) {
       _cancel(fileId);

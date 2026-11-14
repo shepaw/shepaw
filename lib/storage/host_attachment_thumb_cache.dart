@@ -41,7 +41,12 @@ class HostAttachmentThumbCache {
       space,
       ...segments,
     ])));
-    if (await cached.exists() && await cached.length() > 0) return cached;
+    if (await cached.exists() && await cached.length() > 0) {
+      final cachedSize = await cached.length();
+      // 同一路径被覆盖（大小变了）时不能用旧缓存；deviceId 用 pouchId，
+      // 换一只袋子也自然落到另一份缓存，不会串到别家的字节。
+      if (sizeBytes <= 0 || cachedSize == sizeBytes) return cached;
+    }
 
     final copy = copyTo ?? StoreUriReader.instance.copyTo;
     final tmp = File('${cached.path}.part');

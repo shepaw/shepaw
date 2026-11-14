@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/l10n/app_localizations.dart';
+import 'package:shepaw/models/store_attachment_ref.dart';
 import 'package:shepaw/screens/pouch_scope_browser_screen.dart';
 import 'package:shepaw/storage/group_shared_files.dart';
 import 'package:shepaw/storage/local_store.dart';
@@ -81,6 +82,10 @@ Widget _screen(
   PouchScopeStore store, {
   PouchScope? initialScope,
   bool lockToInitialScope = false,
+  bool Function(PouchScope scope)? scopeFilter,
+  bool pickForAttachment = false,
+  int maxPickCount = 9,
+  Future<List<PouchScope>> Function()? scopeLoader,
 }) =>
     MaterialApp(
       // 页面文案走 l10n，测试树必须自己装上委托，否则 AppLocalizations.of
@@ -92,6 +97,10 @@ Widget _screen(
         store: store,
         initialScope: initialScope,
         lockToInitialScope: lockToInitialScope,
+        scopeFilter: scopeFilter,
+        scopeLoader: scopeLoader,
+        pickForAttachment: pickForAttachment,
+        maxPickCount: maxPickCount,
       ),
     );
 
@@ -571,5 +580,145 @@ void main() {
     expect(find.text('最近还没有文件'), findsOneWidget);
     // 内部文件只是不进最近，目录里照旧列出来。
     expect(find.widgetWithText(ListTile, '.keep'), findsOneWidget);
+  });
+
+  testWidgets('按 owner 过滤时只列这个 agent 的分区', (tester) async {
+    _setViewport(tester, w: 1200, h: 3000);
+    final store = PouchScopeStore(
+      transport: _Transport(scopeIds: <String>[
+        'agent:a1',
+        'agent:a2',
+        'group:g1:shared',
+      ]),
+      pouchId: 'p1',
+    );
+    await tester.pumpWidget(_screen(
+      store,
+      scopeFilter: (scope) =>
+          scope.id == 'agent:a1' || scope.id.startsWith('agent:a1:'),
+      // 会话 scope 由聊天页显式补进来，不然顶层会被过滤掉。
+      scopeLoader: () async => <PouchScope>[
+        PouchScope.agentSession('a1', 's1'),
+      ],
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('助手 a1'), findsOneWidget);
+    expect(find.text('助手 a2'), findsNothing);
+    expect(find.text('群 g1 · 共享'), findsNothing);
+    expect(find.text('会话 s1'), findsOneWidget);
+  });
+
+  testWidgets('选附件返回带三段式地址的 scoped 引用', (tester) async {
+    final store = PouchScopeStore(
+      transport: _Transport(entries: <StoreEntry>[
+        StoreEntry(path: 'a.jpg', size: 12, sha256: '', mtimeMs: 1),
+      ]),
+      pouchId: 'p1',
+    );
+    List<StoreAttachmentRef>? picked;
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('zh'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Builder(
+          builder: (context) => Scaffold(
+                body: ElevatedButton(
+                  onPressed: () async {
+                    picked = await Navigator.push<List<StoreAttachmentRef>>(
+                      context,
+                      MaterialPageRoute<List<StoreAttachmentRef>>(
+                        builder: (_) => PouchScopeBrowserScreen(
+                          store: store,
+                          initialScope: PouchScope.agent('a1'),
+                          pickForAttachment: true,
+                          maxPickCount: 2,
+                        ),
+                      ),
+                    );
+                  },
+                  child: const Text('go'),
+                ),
+              )),
+    ));
+    await tester.tap(find.text('go'));
+    await tester.pumpAndSettle();
+    expect(find.text('a.jpg'), findsOneWidget);
+
+    await tester.tap(find.text('a.jpg'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认 (1)'));
+    await tester.pumpAndSettle();
+
+    expect(picked, isNotNull);
+    expect(picked!.length, 1);
+    expect(picked!.single.isScoped, isTrue);
+    expect(picked!.single.storeUri, 'pouch://p1/agent:a1/a.jpg');
+  });
+
+  testWidgets('选附件到上限后不再增加，并给出提示', (tester) async {
+    final store = PouchScopeStore(
+      transport: _Transport(entries: <StoreEntry>[
+        StoreEntry(path: 'a.jpg', size: 12, sha256: '', mtimeMs: 2),
+        StoreEntry(path: 'b.jpg', size: 13, sha256: '', mtimeMs: 1),
+      ]),
+      pouchId: 'p1',
+    );
+    List<StoreAttachmentRef>? picked;
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('zh'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Builder(
+          builder: (context) => Scaffold(
+                body: ElevatedButton(
+                  onPressed: () async {
+                    picked = await Navigator.push<List<StoreAttachmentRef>>(
+                      context,
+                      MaterialPageRoute<List<StoreAttachmentRef>>(
+                        builder: (_) => PouchScopeBrowserScreen(
+                          store: store,
+                          initialScope: PouchScope.agent('a1'),
+                          pickForAttachment: true,
+                          maxPickCount: 1,
+                        ),
+                      ),
+                    );
+                  },
+                  child: const Text('go'),
+                ),
+              )),
+    ));
+    await tester.tap(find.text('go'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('a.jpg'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('b.jpg'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('确认 (1)'), findsOneWidget);
+    expect(find.byType(SnackBar), findsOneWidget);
+    await tester.tap(find.text('确认 (1)'));
+    await tester.pumpAndSettle();
+    expect(picked!.length, 1);
+    expect(picked!.single.storeUri, 'pouch://p1/agent:a1/a.jpg');
+  });
+
+  testWidgets('scope 名单读失败时 initialScope 仍在左栏', (tester) async {
+    final store = PouchScopeStore(
+      transport: _Transport(
+        error: StoreException(StoreError.notPaired, 'not_paired'),
+      ),
+      pouchId: 'p1',
+    );
+    await tester.pumpWidget(_screen(
+      store,
+      initialScope: PouchScope.agent('a1'),
+      scopeFilter: (scope) => scope.id.startsWith('agent:a1'),
+    ));
+    await tester.pumpAndSettle();
+
+    // hub 返回不了 scope 名单，也不能把入口指定的私有区弄丢。
+    expect(find.text('助手 a1'), findsAtLeastNWidgets(1));
   });
 }

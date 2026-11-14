@@ -38,6 +38,11 @@ class _StoreFileListAvatarState extends State<StoreFileListAvatar> {
   @override
   void initState() {
     super.initState();
+    // 先按文件名画类型图标，缩略图异步补上。加载中不再无限转圈：
+    // 袋子没连上 / 本机 store 未就绪时 _load() 可能一直不返回，转圈会让
+    // 整个列表停在动画里。
+    _kind = StoreFileVisual.resolveKind(path: widget.path);
+    _loaded = true;
     _load();
   }
 
@@ -49,23 +54,26 @@ class _StoreFileListAvatarState extends State<StoreFileListAvatar> {
         oldWidget.path != widget.path ||
         oldWidget.sizeBytes != widget.sizeBytes ||
         oldWidget.storeUri != widget.storeUri) {
-      _loaded = false;
       _imageFile = null;
-      _kind = StoreFileVisualKind.generic;
+      _kind = StoreFileVisual.resolveKind(path: widget.path);
+      _loaded = true;
       _load();
     }
   }
 
+  /// 行被 ListView 复用时，旧行在途的缩略图不能画到新行上。
+  int _loadGen = 0;
+
   Future<void> _load() async {
+    final gen = ++_loadGen;
     final file = await _resolveLocalFile() ?? await _materializeHostUri();
+    if (!mounted || gen != _loadGen) return;
     if (file == null) {
-      if (mounted) {
-        setState(() {
-          _kind = StoreFileVisual.resolveKind(path: widget.path);
-          _imageFile = null;
-          _loaded = true;
-        });
-      }
+      setState(() {
+        _kind = StoreFileVisual.resolveKind(path: widget.path);
+        _imageFile = null;
+        _loaded = true;
+      });
       return;
     }
 
@@ -83,7 +91,7 @@ class _StoreFileListAvatarState extends State<StoreFileListAvatar> {
         (widget.sizeBytes <= 0 ||
             widget.sizeBytes <= StoreFileVisual.maxThumbnailSourceBytes);
 
-    if (!mounted) return;
+    if (!mounted || gen != _loadGen) return;
     setState(() {
       _kind = kind;
       _imageFile = canThumb ? file : null;

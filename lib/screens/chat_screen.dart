@@ -2024,6 +2024,7 @@ class _ChatScreenState extends State<ChatScreen>
       await openGroupWorkspaceBag(
         context,
         groupId: channel.groupFamilyId,
+        channelId: channel.id,
         title: channel.name,
       );
       return;

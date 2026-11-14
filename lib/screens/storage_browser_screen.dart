@@ -697,6 +697,9 @@ class _StorageBrowserScreenState extends State<StorageBrowserScreen> {
     // v2 `runtime/<owner>/…/attachments/` 只在发送设备本机：另一台设备连行
     // 都列不到，缩略图也读不到字节。主机回传的 `metadata.attachments` 随
     // 广播/历史同步到各端，地址指向同一只主机袋子（v3），改以它为准。
+    //
+    // 这是「旧数据（space 目录）」入口的兼容兜底：聊天抽屉的「运行时」栏
+    // 已改走 v3 scope 浏览（PouchScopeBrowserScreen），这里不再是主路径。
     // 旧消息没有这些引用时保留原来的本机列表。
     final hostRows = await _loadHostAttachmentRows(owner);
     if (!mounted || gen != _dirLoadGen) return;

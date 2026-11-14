@@ -9,6 +9,7 @@ import '../peer/services/peer_attachment_placement.dart';
 import '../services/logger_service.dart';
 import '../storage/device_identity.dart';
 import '../storage/memory_paths.dart';
+import '../storage/pouch_scope.dart';
 import '../storage/runtime_paths.dart';
 import '../storage/store_protocol.dart';
 import '../storage/store_service.dart';
@@ -160,6 +161,52 @@ class _AgentStorageBagScreenState extends State<AgentStorageBagScreen> {
     );
   }
 
+  /// 「运行时」按 v3 分区读：`agent:<owner>` 和它的会话 scope。
+  ///
+  /// 聊天附件落在 `agent:<aid>:session:<sid>/attachments/`，而会话 scope 不在
+  /// 顶层名单里（浏览器会滤掉 session 家族，免得群一多被淹没）。这里显式补上，
+  /// 并只列这个 agent 的 scope，不再翻本机 v2 `runtime` 树。
+  void _openRuntimeScopes(String owner, String title) {
+    // owner 可能带 v2 合法但 scope 不接受的字符（@、空格、中文）。认知入口
+    // 早就走 scopeFor 清洗过，这里必须一致，否则 `PouchScope.agent` 会抛
+    // FormatException，而且前缀也对不上主机清洗后的 scope id。
+    final scope = MemoryPaths.scopeFor(owner);
+    final scopeOwner = scope.id.substring('agent:'.length);
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => PouchScopeBrowserScreen(
+          initialScope: scope,
+          title: '${widget.displayName} · $title',
+          scopeFilter: (candidate) =>
+              candidate.id == scope.id ||
+              candidate.id.startsWith('${scope.id}:'),
+          scopeLoader: () => _agentScopes(scopeOwner),
+          onOpenLegacy: () => _openSpace(
+            space: StoreSpace.runtime,
+            path: RuntimePaths.runtimeRoot(owner),
+            title: title,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<List<PouchScope>> _agentScopes(String scopeOwner) async {
+    try {
+      final store = await StoreService.instance.scopeStore();
+      final ids = await store.scopes('');
+      final out = <PouchScope>[];
+      for (final id in ids) {
+        if (!id.startsWith('agent:$scopeOwner:')) continue;
+        final scope = PouchScope.tryParse(id);
+        if (scope != null) out.add(scope);
+      }
+      return out;
+    } catch (_) {
+      return const <PouchScope>[];
+    }
+  }
+
   void _openSpace({
     required String space,
     required String path,
@@ -248,11 +295,7 @@ class _AgentStorageBagScreenState extends State<AgentStorageBagScreen> {
             icon: Icons.bolt_outlined,
             title: l10n.storage_spaceRuntime,
             subtitle: l10n.agentBag_runtimeHint,
-            onTap: () => _openSpace(
-              space: StoreSpace.runtime,
-              path: RuntimePaths.runtimeRoot(owner),
-              title: l10n.storage_spaceRuntime,
-            ),
+            onTap: () => _openRuntimeScopes(owner, l10n.storage_spaceRuntime),
           ),
           _spaceRow(
             icon: Icons.psychology_outlined,

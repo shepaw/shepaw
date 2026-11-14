@@ -15,10 +15,9 @@ import '../models/attachment_data.dart';
 import '../models/store_attachment_ref.dart';
 import '../peer/services/peer_attachment_placement.dart';
 import '../storage/attachment_store_writer.dart';
-import '../storage/local_store.dart';
-import '../storage/pouch_attachment_scope.dart';
 import '../storage/runtime_mirror_service.dart';
 import '../storage/runtime_paths.dart';
+import 'messaging/host_attachment_sync.dart';
 import 'messaging/message_implicit_prompt.dart';
 import 'package:uuid/uuid.dart';
 import '../storage/store_protocol.dart';
@@ -40,10 +39,6 @@ class AttachmentService {
   /// 也不进隐式提示——主机自己会把附件收进自己的袋子。
   static const scopedUriMetaKey = 'pouch_uri_scoped';
 
-  /// 测试用：最近一次后台 scoped 双写的完成信号。
-  @visibleForTesting
-  Future<void>? lastScopedMirror;
-
   /// 便捷静态入口（widget 层无注入场景）。
   static AttachmentService get shared =>
       AttachmentService(LocalDatabaseService());
@@ -58,8 +53,17 @@ class AttachmentService {
   /// `pouch_uri` / `pouch_uri_scoped`。两种图片气泡共用，别各自只实现一半——
   /// 之前多图网格只认 `path`，而 `saveAttachment` 只写 `pouch_uri`，于是
   /// 连发图片全部落成灰色裂图框。
-  static Future<File?> resolveMessageFile(Map<String, dynamic>? metadata) async {
+  static Future<File?> resolveMessageFile(
+      Map<String, dynamic>? metadata) async {
     if (metadata == null) return null;
+    // 主机签发的引用优先：地址落在正确的 v3 分区，各端登录同一只袋子都能
+    // 读；`metadata['pouch_uri']` 是发送端本机 v2 缓存，只有那一台有字节。
+    for (final ref in hostAttachmentRefs(metadata['attachments'])) {
+      final uri = ref['pouch_uri'] as String? ?? '';
+      if (uri.isEmpty) continue;
+      final file = await resolveFile(<String, dynamic>{'pouch_uri': uri});
+      if (file != null) return file;
+    }
     final relativePath = metadata['path'] as String?;
     if (relativePath != null && relativePath.isNotEmpty) {
       try {
@@ -182,68 +186,16 @@ class AttachmentService {
     );
   }
 
-  /// 过渡期双写：同一份 bytes 再进 v3 袋子，地址记进消息 metadata
-  /// （[scopedUriMetaKey]）。
-  ///
-  /// 在后台做，失败只记日志——本机 v2 副本已经写好，消息照常可用；
-  /// 没有可用袋子（未登录/本机没 hub）或落点不明确（群还没选会话）就跳过。
-  void _mirrorScoped({
-    required Uint8List bytes,
-    required String messageId,
-    required String agentId,
-    required String channelId,
-    String? channelType,
-    String? parentGroupId,
-  }) {
-    final target = PouchAttachmentScopes.messageAttachmentTarget(
-      agentId: agentId,
-      channelId: channelId,
-      messageId: messageId,
-      channelType: channelType,
-      parentGroupId: parentGroupId,
-    );
-    if (target == null) return;
-    final mirror = () async {
-      try {
-        final uri = await AttachmentStoreWriter.storeScopedBytes(
-          bytes,
-          scope: target.scope,
-          directory: target.directory,
-        );
-        // 只补这一个 key：双写是后台任务，整份回写会盖掉别处刚更新的字段。
-        await _database.mergeMessageMetadata(
-          messageId,
-          {scopedUriMetaKey: uri},
-        );
-      } on StoreException catch (e) {
-        if (e.code == StoreError.notPaired) {
-          LoggerService().debug(
-            'Scoped mirror skipped (no pouch): $messageId',
-            tag: 'Attachment',
-          );
-        } else {
-          LoggerService().warning(
-            'Scoped attachment mirror failed: $messageId',
-            tag: 'Attachment',
-            error: e,
-          );
-        }
-      } catch (e) {
-        LoggerService().error(
-          'Scoped attachment mirror failed: $messageId',
-          tag: 'Attachment',
-          error: e,
-        );
-      }
-    }();
-    lastScopedMirror = mirror;
-    unawaited(mirror);
-  }
+  // 不再由 App 额外往 v3 袋子写一份镜像：主机在 `pouch_file_*` / `agent_file_*`
+  // 上传时已经把附件写进正确的分区，并把签发的地址放进
+  // `metadata.attachments` 广播给各端。App 再写一份只会多出一个落点不同的
+  // 副本（还可能出现同一张图在袋子里两份、渲染各读一份）。本机 v2 `runtime`
+  // 副本只作乐观气泡和离线缓存。旧消息里已有的 `pouch_uri_scoped` 仍兼容读。
 
   /// 解析附件文件（消息气泡展示用）。
   ///
-  /// v3 地址（三段式）直接物化到本机缓存；v2 地址先找本机树，找不到再退回
-  /// metadata 里双写的 `pouch_uri_scoped`。
+  /// 先认本机 v2 缓存；三段式 v3 地址（主机签发或旧镜像）物化到本机缓存；
+  /// 旧消息双写的 `pouch_uri_scoped` 只作最后兜底。
   Future<File?> resolveAttachmentFile(Map<String, dynamic> metadata) async {
     final storeUri = storeUriOf(metadata);
     if (storeUri == null || storeUri.isEmpty) return null;
@@ -360,14 +312,13 @@ class AttachmentService {
         parentGroupId: parentGroupId,
       );
 
-      Uint8List? newBytes;
       final String resolvedUri;
       if (storeUri != null && storeUri.isNotEmpty) {
         resolvedUri = storeUri;
       } else {
-        newBytes = await file.readAsBytes();
+        final bytes = await file.readAsBytes();
         resolvedUri = await _storeAttachmentBytes(
-          newBytes,
+          bytes,
           ownerId: target.ownerId,
           channelId: target.channelId,
           deviceId: target.deviceId,
@@ -420,17 +371,6 @@ class AttachmentService {
         metadata: attachmentData,
       );
 
-      if (newBytes != null) {
-        _mirrorScoped(
-          bytes: newBytes,
-          messageId: messageId,
-          agentId: agentId,
-          channelId: channelId,
-          channelType: channelType,
-          parentGroupId: parentGroupId,
-        );
-      }
-
       RuntimeMirrorService.instance.scheduleSessionMirror(
         ownerId: target.ownerId,
         channelId: target.channelId,
@@ -440,7 +380,8 @@ class AttachmentService {
 
       return message;
     } catch (e) {
-      LoggerService().error('Error saving attachment', tag: 'Attachment', error: e);
+      LoggerService()
+          .error('Error saving attachment', tag: 'Attachment', error: e);
       return null;
     }
   }
@@ -516,15 +457,6 @@ class AttachmentService {
         metadata: metadata,
       );
 
-      _mirrorScoped(
-        bytes: bytes,
-        messageId: messageId,
-        agentId: agentId,
-        channelId: channelId,
-        channelType: channelType,
-        parentGroupId: parentGroupId,
-      );
-
       RuntimeMirrorService.instance.scheduleSessionMirror(
         ownerId: target.ownerId,
         channelId: target.channelId,
@@ -539,7 +471,8 @@ class AttachmentService {
 
       return message;
     } catch (e) {
-      LoggerService().error('Error saving voice message', tag: 'Attachment', error: e);
+      LoggerService()
+          .error('Error saving voice message', tag: 'Attachment', error: e);
       return null;
     }
   }
@@ -574,8 +507,7 @@ class AttachmentService {
         fallbackName = metadata['name'] as String? ?? 'file';
       }
 
-      final fileName =
-          metadata['name'] as String? ?? fallbackName;
+      final fileName = metadata['name'] as String? ?? fallbackName;
       final semanticType = metadata['type'] as String? ?? 'file';
       final sizeBytes = metadata['size'] as int? ?? bytes.length;
       final mimeType = _getMimeType(fileName, semanticType);
@@ -586,6 +518,7 @@ class AttachmentService {
         extra ??= <String, dynamic>{};
         extra![key] = value;
       }
+
       if (metadata.containsKey('duration_ms')) {
         putExtra('duration_ms', metadata['duration_ms']);
       }
@@ -612,7 +545,8 @@ class AttachmentService {
         extraMetadata: extra,
       );
     } catch (e) {
-      LoggerService().error('Error building attachment data', tag: 'Attachment', error: e);
+      LoggerService()
+          .error('Error building attachment data', tag: 'Attachment', error: e);
       return null;
     }
   }
@@ -657,7 +591,8 @@ class AttachmentService {
       '.ogg': 'audio/ogg',
       '.pdf': 'application/pdf',
       '.doc': 'application/msword',
-      '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      '.docx':
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       '.txt': 'text/plain',
       '.md': 'text/markdown',
     };
@@ -676,7 +611,7 @@ class AttachmentService {
   /// 获取文件类型
   String _getFileType(String filePath) {
     final extension = path.extension(filePath).toLowerCase();
-    
+
     final imageExtensions = ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp'];
     final videoExtensions = ['.mp4', '.mov', '.avi', '.mkv', '.webm'];
     final audioExtensions = ['.mp3', '.wav', '.m4a', '.aac', '.ogg'];
@@ -686,7 +621,7 @@ class AttachmentService {
     if (videoExtensions.contains(extension)) return 'video';
     if (audioExtensions.contains(extension)) return 'audio';
     if (documentExtensions.contains(extension)) return 'document';
-    
+
     return 'file';
   }
 
@@ -725,7 +660,8 @@ class AttachmentService {
   static String formatFileSize(int bytes) {
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    if (bytes < 1024 * 1024 * 1024)
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
   }
 }

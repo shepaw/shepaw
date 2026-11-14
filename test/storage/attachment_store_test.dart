@@ -82,8 +82,7 @@ void main() {
     await LocalDatabaseService().database;
   });
 
-  AttachmentService newService() =>
-      AttachmentService(LocalDatabaseService());
+  AttachmentService newService() => AttachmentService(LocalDatabaseService());
 
   Future<File> tempFile(String name, List<int> bytes) async {
     final dir = await Directory.systemTemp.createTemp('att_test');
@@ -92,13 +91,14 @@ void main() {
     return f;
   }
 
-  test('saveAttachment：写入 runtime/.../attachments/<hash>，metadata 以 pouch_uri 引用', () async {
+  test(
+      'saveAttachment：写入 runtime/.../attachments/<hash>，metadata 以 pouch_uri 引用',
+      () async {
     final content = Uint8List.fromList('attachment bytes'.codeUnits);
     final f = await tempFile('report.txt', content);
     final hash = crypto.sha256.convert(content).toString();
     final deviceId = await DeviceIdentity.deviceId();
-    final rel =
-        'a1/ch-att/attachments/$hash';
+    final rel = 'a1/ch-att/attachments/$hash';
     final expectedUri = storeUriWithRef(
       StoreSpace.runtime,
       rel,
@@ -132,7 +132,7 @@ void main() {
     expect(await blob.readAsBytes(), content);
   });
 
-  test('saveAttachment 双写：v3 地址记进 pouch_uri_scoped', () async {
+  test('saveAttachment 不再往 v3 袋子写第二份镜像', () async {
     const pouchId = 'a95b5782-4d50-45d2-83e1-8e40954d1239';
     final transport = _RecordingScopeTransport();
     StoreService.instance.scopeStoreOverride =
@@ -145,7 +145,6 @@ void main() {
 
     final content = Uint8List.fromList('scoped mirror'.codeUnits);
     final f = await tempFile('sm.txt', content);
-    final hash = crypto.sha256.convert(content).toString();
     final svc = newService();
     final msg = await svc.saveAttachment(
       file: f,
@@ -156,20 +155,15 @@ void main() {
     );
 
     expect(msg, isNotNull);
-    await svc.lastScopedMirror;
-    expect(transport.writes, hasLength(1));
-    expect(transport.writes.single.scope, 'agent:a1');
-    expect(transport.writes.single.path, 'files/attachments/$hash');
-    expect(transport.writes.single.bytes, content);
+    // 主机上传时已经把同一份字节写进正确的分区，并在
+    // metadata.attachments 里回传地址；App 再写一份只会多一个副本。
+    expect(transport.writes, isEmpty);
 
     final row = await LocalDatabaseService().getMessageById(msg!.id);
     final metadata =
         jsonDecode(row!['metadata'] as String) as Map<String, dynamic>;
-    expect(
-      metadata[AttachmentService.scopedUriMetaKey],
-      'pouch://$pouchId/agent:a1/files/attachments/$hash',
-    );
-    // 这一版仍以 v2 地址为主，旧读路径不受影响。
+    expect(metadata.containsKey(AttachmentService.scopedUriMetaKey), isFalse);
+    // 本机 v2 副本仍作乐观气泡 / 离线缓存。
     expect(metadata['pouch_uri'] as String, startsWith('pouch://runtime/'));
   });
 
@@ -280,8 +274,7 @@ void main() {
       size: content.length,
       sha256: crypto.sha256.convert(content).toString(),
     );
-    await store.writeChunk(
-        deviceId, StoreSpace.files, uploadId, 0, content);
+    await store.writeChunk(deviceId, StoreSpace.files, uploadId, 0, content);
     await store.commit(deviceId, StoreSpace.files, [uploadId]);
 
     final ref = StoreAttachmentRef.fromEntry(

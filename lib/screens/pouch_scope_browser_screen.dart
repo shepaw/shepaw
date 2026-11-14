@@ -7,12 +7,15 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
 import '../l10n/app_localizations.dart';
+import '../models/store_attachment_ref.dart';
 import '../utils/layout_utils.dart';
 import '../services/store_open_service.dart';
+import '../widgets/storage/store_file_list_avatar.dart';
 import '../storage/group_shared_files.dart';
 import '../storage/local_store.dart';
 import '../storage/pouch_scope.dart';
 import '../storage/pouch_scope_store.dart';
+import '../storage/store_file_visual.dart';
 import '../storage/store_protocol.dart';
 import '../storage/store_service.dart';
 import '../widgets/flow/flow_artifact_card.dart';
@@ -35,6 +38,9 @@ class PouchScopeBrowserScreen extends StatefulWidget {
     this.initialPath = '',
     this.onOpenLegacy,
     this.sharedFiles,
+    this.scopeFilter,
+    this.pickForAttachment = false,
+    this.maxPickCount = 9,
   });
 
   /// 固定四个之外的 scope（群、助手、技能、玉简…）。
@@ -70,6 +76,18 @@ class PouchScopeBrowserScreen extends StatefulWidget {
   /// 共享文件的读写都走它（`files/` 前缀、版本号在那里统一处理），
   /// 浏览器不另开一条直接写 scope 的通路。
   final GroupSharedFiles? sharedFiles;
+
+  /// 左栏只列这个谓词放行的 scope。
+  ///
+  /// 聊天页按「谁的储物袋」进来时用：agent 页只列 `agent:<aid>…`，群页只列
+  /// `group:<gid>…`，不把固定分区和别家的空间混进同一个入口。
+  final bool Function(PouchScope scope)? scopeFilter;
+
+  /// 选附件模式：点文件勾上，右上角确认后 pop [StoreAttachmentRef] 列表。
+  final bool pickForAttachment;
+
+  /// [pickForAttachment] 时最多可选几条。
+  final int maxPickCount;
 
   /// 上传落点：进了子目录就传当前目录；在 scope 根按 v3 布局选约定目录
   /// （玉简 `files/`、会话 `attachments/`、助手 `files/attachments/`），
@@ -107,6 +125,10 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   /// 顶层列 scope 失败的原因（带错误码）；固定四个分区照常显示。
   String? _scopesError;
 
+  /// 当前登录袋子的 id：缩略图物化和选附件引用都要拼三段式地址。
+  String? _pouchId;
+  PouchScopeStore? _storeCache;
+
   PouchScope? _scope;
 
   /// 当前 scope 根目录下的一层文件夹（锁定模式左栏的快捷入口）。
@@ -141,6 +163,12 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   /// 批量操作模式：列表项前面出现复选框，标题栏换成取消 / 删除。
   bool _batchMode = false;
 
+  /// 选附件模式勾上的文件（完整 v3 引用）。
+  final List<StoreAttachmentRef> _picked = <StoreAttachmentRef>[];
+
+  /// 勾选期间的防重入：两次快速点击不能同时改 _picked。
+  bool _picking = false;
+
   /// 批量模式下勾上的文件（完整路径）。
   final Set<String> _selected = <String>{};
 
@@ -167,11 +195,17 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
 
   Future<void> _loadScopes() async {
     final found = <PouchScope>[...PouchScope.fixed, ...widget.extraScopes];
+    // 入口指定的 scope 必须留在左栏：hub 的 scopes('') 可能还没返回它
+    // （新 scope、名单读失败），否则从这一层退回去就再也点不回来了。
+    final initial = widget.initialScope;
+    if (initial != null) found.add(initial);
     String? failure;
+    String? activePouchId;
     try {
       // hub 按前缀列 scope（op=scopes）：固定四个之外，agent/group/skill/
       // instruction/slip 的 id 都从袋子里来，不再靠本地库猜。
       final store = await _store();
+      activePouchId = store.pouchId;
       final ids = await store.scopes('');
       for (final id in ids) {
         final parsed = PouchScope.tryParse(id);
@@ -188,15 +222,18 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     } catch (_) {
       // 名单拿不到就只显示上面那批。
     }
+    var visible = {for (final scope in found) scope.id: scope}.values.toList();
+    final filter = widget.scopeFilter;
+    if (filter != null) visible = visible.where(filter).toList();
     if (!mounted) return;
     setState(() {
       _scopes
         ..clear()
-        ..addAll({for (final scope in found) scope.id: scope}.values);
+        ..addAll(visible);
+      _pouchId = activePouchId;
       _scopesError = failure;
       _loadingScopes = false;
     });
-    final initial = widget.initialScope;
     if (initial != null) {
       await _openScope(initial, path: widget.initialPath);
     }
@@ -214,8 +251,15 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
         _ => true,
       };
 
-  Future<PouchScopeStore> _store() async =>
-      widget.store ?? await StoreService.instance.scopeStore();
+  Future<PouchScopeStore> _store() async {
+    final injected = widget.store;
+    if (injected != null) return injected;
+    final cached = _storeCache;
+    if (cached != null) return cached;
+    final store = await StoreService.instance.scopeStore();
+    _storeCache = store;
+    return store;
+  }
 
   Future<void> _openScope(PouchScope scope, {String path = ''}) async {
     // 换了一层目录，原来勾上的那些路径就不在这一层了。
@@ -421,8 +465,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   }
 
   String _deleteMessage(PouchScope scope, List<String> paths, String base) {
-    if (scope.family != PouchScopeFamily.flow ||
-        !paths.any(_isArtifactPath)) {
+    if (scope.family != PouchScopeFamily.flow || !paths.any(_isArtifactPath)) {
       return base;
     }
     return '$base\n\n${flowArtifactDeletionWarning(context)}';
@@ -539,7 +582,8 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   }) async {
     final l10n = AppLocalizations.of(context);
     final box = rowContext.findRenderObject() as RenderBox?;
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (box == null || overlay == null) return;
     final anchor = position ??
         box.localToGlobal(box.size.center(Offset.zero), ancestor: overlay);
@@ -617,7 +661,8 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   static String _uniqueName(String name, Set<String> taken) {
     if (!taken.contains(name)) return name;
     final ext = p.extension(name);
-    final base = ext.isEmpty ? name : name.substring(0, name.length - ext.length);
+    final base =
+        ext.isEmpty ? name : name.substring(0, name.length - ext.length);
     for (var i = 1;; i++) {
       final candidate = '$base ($i)$ext';
       if (!taken.contains(candidate)) return candidate;
@@ -625,7 +670,8 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   }
 
   void _toast(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -657,17 +703,29 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
                           MaterialLocalizations.of(context).backButtonTooltip,
                       onPressed: _upOneLevel,
                     ),
-              actions: scope == null
-                  ? null
-                  : (_batchMode
-                      ? _buildBatchActions(l10n, scope)
-                      : <Widget>[
-                          IconButton(
-                            icon: const Icon(Icons.checklist_outlined),
-                            tooltip: l10n.storage_batchActions,
-                            onPressed: () => setState(() => _batchMode = true),
-                          ),
-                        ]),
+              actions: widget.pickForAttachment
+                  ? <Widget>[
+                      // 退回到 scope 列表时也要留着确认入口：_picked 还在，
+                      // 否则一次系统返回就把已选文件静默丢掉。
+                      TextButton(
+                        onPressed: _picked.isEmpty ? null : _finishPick,
+                        child: Text(
+                          '${l10n.common_confirm} (${_picked.length})',
+                        ),
+                      ),
+                    ]
+                  : scope == null
+                      ? null
+                      : (_batchMode
+                          ? _buildBatchActions(l10n, scope)
+                          : <Widget>[
+                              IconButton(
+                                icon: const Icon(Icons.checklist_outlined),
+                                tooltip: l10n.storage_batchActions,
+                                onPressed: () =>
+                                    setState(() => _batchMode = true),
+                              ),
+                            ]),
             ),
             body: wide
                 ? Row(
@@ -689,7 +747,10 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
                 : (scope == null
                     ? _buildScopeListPane()
                     : _buildContent(l10n, scope, wide: false)),
-            floatingActionButton: scope == null || _showRecent || _batchMode
+            floatingActionButton: scope == null ||
+                    _showRecent ||
+                    _batchMode ||
+                    widget.pickForAttachment
                 ? null
                 : FloatingActionButton.small(
                     tooltip: l10n.storage_upload,
@@ -742,8 +803,9 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
       final target = acc;
       segments.add((
         label: parts[i],
-        onTap:
-            i == parts.length - 1 ? null : () => _openScope(scope, path: target),
+        onTap: i == parts.length - 1
+            ? null
+            : () => _openScope(scope, path: target),
       ));
     }
     final muted = Theme.of(context).colorScheme.onSurfaceVariant;
@@ -852,7 +914,8 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
           const SizedBox(height: 12),
           Text(
             l10n.storage_pickScopeHint,
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+            style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant),
           ),
         ],
       ),
@@ -1128,27 +1191,36 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   ) {
     final name = entry.path.split('/').last;
     final selected = _selected.contains(entry.path);
+    final picking = widget.pickForAttachment;
+    final pickedUri = _entryUri(scope, entry);
+    final isPicked =
+        pickedUri != null && _picked.any((ref) => ref.storeUri == pickedUri);
     final tile = ListTile(
-      selected: selected,
-      leading: _batchMode
-          ? (entry.isDir
-              ? const Icon(Icons.folder_outlined)
-              : Checkbox(
+      selected: selected || (picking && isPicked),
+      leading: entry.isDir
+          ? const Icon(Icons.folder_outlined)
+          : _batchMode
+              ? Checkbox(
                   value: selected,
                   onChanged: (_) => _toggleSelected(entry),
-                ))
-          : Icon(
-              entry.isDir ? Icons.folder_outlined : Icons.description_outlined,
-            ),
+                )
+              : picking
+                  ? Checkbox(
+                      value: isPicked,
+                      onChanged: (_) => unawaited(_togglePicked(scope, entry)),
+                    )
+                  : _scopedAvatar(scope, entry),
       title: Text(name),
       subtitle: entry.isDir ? null : Text(_formatSize(entry.size)),
-      onTap: _batchMode
-          ? (entry.isDir ? null : () => _toggleSelected(entry))
-          : (entry.isDir
-              ? () => _enterDirectory(entry)
-              : () => _openFile(scope, entry)),
+      onTap: entry.isDir
+          ? () => _enterDirectory(entry)
+          : _batchMode
+              ? () => _toggleSelected(entry)
+              : picking
+                  ? () => unawaited(_togglePicked(scope, entry))
+                  : () => _openFile(scope, entry),
     );
-    if (_batchMode) return tile;
+    if (_batchMode || picking) return tile;
     return Builder(
       builder: (rowContext) => GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -1162,6 +1234,79 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
         child: tile,
       ),
     );
+  }
+
+  /// 三段式地址：缩略图物化和选附件引用共用，避免各拼一套。
+  String? _entryUri(PouchScope scope, StoreEntry entry) {
+    final id = _pouchId;
+    if (id == null || id.isEmpty) return null;
+    return PouchV2Uri(pouchId: id, scope: scope.id, path: entry.path).format();
+  }
+
+  /// 只有图片才为缩略图拉一份袋子里的字节；其它文件画类型图标，免得打开
+  /// 一个装满 PDF 的目录就发几十次全量读。缓存目录用 pouchId + scope 分开，
+  /// 换袋子或分区不同不会互相串。
+  Widget _scopedAvatar(PouchScope scope, StoreEntry entry) {
+    if (StoreFileVisual.resolveKind(path: entry.path) !=
+        StoreFileVisualKind.image) {
+      return const Icon(Icons.description_outlined);
+    }
+    final uri = _entryUri(scope, entry);
+    final id = _pouchId;
+    if (uri == null || id == null || id.isEmpty) {
+      return const Icon(Icons.description_outlined);
+    }
+    return StoreFileListAvatar(
+      deviceId: id,
+      space: scope.id,
+      path: entry.path,
+      sizeBytes: entry.size,
+      storeUri: uri,
+    );
+  }
+
+  Future<void> _togglePicked(PouchScope scope, StoreEntry entry) async {
+    if (_picking) return;
+    _picking = true;
+    try {
+      final store = await _store();
+      final pouchId = store.pouchId;
+      // 与 _entryUri / isPicked 用同一个 id，勾选状态才不会和引用对不上。
+      if (!mounted) return;
+      if (_pouchId != pouchId) setState(() => _pouchId = pouchId);
+      final ref = StoreAttachmentRef.scoped(
+        pouchId: pouchId,
+        scope: scope.id,
+        path: entry.path,
+        displayName: entry.path.split('/').last,
+        sizeBytes: entry.size,
+      );
+      final index = _picked.indexWhere((item) => item.storeUri == ref.storeUri);
+      final atLimit = index < 0 && _picked.length >= widget.maxPickCount;
+      setState(() {
+        if (index >= 0) {
+          _picked.removeAt(index);
+        } else if (!atLimit) {
+          _picked.add(ref);
+        }
+      });
+      if (atLimit && mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(AppLocalizations.of(context)
+                .chat_maxAttachments(widget.maxPickCount)),
+          ),
+        );
+      }
+    } catch (_) {
+      // 袋子暂时读不到：不抛未捕获异常，勾选保持原样。
+    } finally {
+      _picking = false;
+    }
+  }
+
+  void _finishPick() {
+    Navigator.of(context).pop(List<StoreAttachmentRef>.from(_picked));
   }
 
   /// 窄屏根目录顶部那一节「最近」。
@@ -1197,7 +1342,10 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
         if (_loadingRecent && items.isEmpty)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 12),
-            child: Center(child: SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))),
+            child: Center(
+                child: SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2))),
           ),
         if (!_loadingRecent && items.isEmpty)
           Padding(
@@ -1265,7 +1413,9 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   ) {
     final name = entry.path.split('/').last;
     final dir = p.dirname(entry.path);
-    final parts = <String>[dir.isEmpty ? scope.displayName : dir.split('/').last];
+    final parts = <String>[
+      dir.isEmpty ? scope.displayName : dir.split('/').last
+    ];
     final stamp = _formatStamp(entry.mtimeMs);
     if (stamp.isNotEmpty) parts.add(stamp);
     final selected = _selected.contains(entry.path);
@@ -1276,7 +1426,9 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
           : const Icon(Icons.description_outlined),
       title: Text(name),
       subtitle: Text(parts.join(' · ')),
-      onTap: _batchMode ? () => _toggleSelected(entry) : () => _openFile(scope, entry),
+      onTap: _batchMode
+          ? () => _toggleSelected(entry)
+          : () => _openFile(scope, entry),
     );
     if (_batchMode) return tile;
     return Builder(

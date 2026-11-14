@@ -845,6 +845,7 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
     openGroupWorkspaceBag(
       context,
       groupId: _channel.groupFamilyId,
+      channelId: _channel.id,
       title: _channel.name,
     );
   }

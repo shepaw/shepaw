@@ -578,6 +578,12 @@ class PouchTurnRelay {
         agentId: agentId,
         channelId: channelId,
         placement: placement,
+        // 群用这一端选过的会话；hub 路由的单聊把 channelId 当会话 id，
+        // 和聊天日志的 `agent:<aid>:session:<channelId>` 落在同一分区。
+        // 不带的话主机会退到 agent 私有区，图和会话就分家了。
+        sessionId: placement == 'group'
+            ? (GroupSessionSelection.of(channelId) ?? '')
+            : channelId,
       );
       refs.add(attachment.toPeerRefJson(fileId, stripClientStoreUri: true));
     }
@@ -1058,9 +1064,11 @@ class _PendingTurn {
   final Set<String> completeOn;
   final Completer<void> completer = Completer<void>();
   Map<String, dynamic> done = const {};
+
   /// 主机已把这条收进会话队列：排队超过 30 分钟是正常情况（上一轮还没
   /// 跑完），超时上限放宽到 25 小时，避免误判失败后主机又照常执行。
   bool hostQueued = false;
+
   /// 收到进度帧时重挂 watchdog。由 _forward 设置。
   void Function()? onProgress;
 }
