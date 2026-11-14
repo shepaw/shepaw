@@ -130,8 +130,12 @@ String hostSessionIdForChannel(String channelId) =>
 /// 主机收到 `agent_form_resp` 后自己推进运行（`Event::UserAnswered` 重派节点、
 /// `answer_gate_at` 收口关卡），App 不能再像普通 DM 的 deferred 卡那样补一轮
 /// `agent_chat` —— 那一轮会和主机重派的回合在同一条会话里并发跑。
-/// 认裸主机会话 id（`flow_…`）、流程回合 request id（`flow-` / `flowgate-`）；
-/// 老帧只剩 approval_id 时也认。
+/// 认裸主机会话 id（`flow_…`）、流程回合 request id
+/// （`flow-` / `flowgate-` / `flowhuman-`）；老帧只剩 approval_id 时也认。
+/// `flowhuman-` 是 judge / plan 代判失败后的裁决卡：已落库的 deferred 卡
+/// 会把 `channel_id` 从 metadata 里剥掉，只剩 request_id / approval_id，
+/// 不认这个前缀的话 App 会误当普通 DM 延期卡补一轮 `agent_chat`，与主机
+/// 重派的回合并发。
 bool isFlowFormCard({
   String? channelId,
   String? requestId,
@@ -145,8 +149,8 @@ bool isFlowFormCard({
   }
 
   return hasPrefix(channelId, const ['flow_']) ||
-      hasPrefix(requestId, const ['flow-', 'flowgate-']) ||
-      hasPrefix(approvalId, const ['flow-', 'flowgate-']);
+      hasPrefix(requestId, const ['flow-', 'flowgate-', 'flowhuman-']) ||
+      hasPrefix(approvalId, const ['flow-', 'flowgate-', 'flowhuman-']);
 }
 
 /// 本机频道里，主机这次名单没有的那些。
