@@ -238,7 +238,7 @@ class _AdaptiveHomeScreenState extends State<AdaptiveHomeScreen> {
         if (requiresMandatoryStoreDialog(request) &&
             mounted &&
             _shownPromptThisBoot != info!.fullVersion) {
-          _shownPromptThisBoot = info!.fullVersion;
+          _shownPromptThisBoot = info.fullVersion;
           final current = await getIt<UpdateService>().getCurrentVersion();
           if (mounted) {
             unawaited(UpdateDialog.show(

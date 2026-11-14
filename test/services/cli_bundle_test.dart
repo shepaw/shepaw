@@ -39,7 +39,6 @@ Future<void> fakeSuccessfulReplace(
   void Function(ReplacedPaths) onCreated,
 ) async {
   await dest.parent.create(recursive: true);
-  final name = p.basename(dest.path);
   final paths = ReplacedPaths(
     tmp: File(p.join(dest.parent.path, cliBackupName(1, 1, 'tmp'))),
     previous:
@@ -54,7 +53,6 @@ Future<void> fakeSuccessfulReplace(
 }
 
 ReplacedPaths makeReplacedPaths(File dest, {int nonce = 9}) {
-  final name = p.basename(dest.path);
   return ReplacedPaths(
     tmp: File(
         p.join(dest.parent.path, cliBackupName(nonce, nonce, 'tmp'))),

@@ -238,7 +238,7 @@ void main() {
     // 让 url_launcher 的 MethodChannel 返回成功，模拟真实打开商店。
     const channel = MethodChannel('plugins.flutter.io/url_launcher');
     final messenger =
-        TestDefaultBinaryMessengerBinding.instance!.defaultBinaryMessenger;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async => true);
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
