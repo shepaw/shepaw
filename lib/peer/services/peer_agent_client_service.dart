@@ -31,6 +31,7 @@ import '../../services/app_lifecycle_service.dart';
 import '../../services/local_database_service.dart';
 import '../../services/local_file_storage_service.dart';
 import '../../services/logger_service.dart';
+import '../../services/messaging/host_attachment_sync.dart';
 import '../../services/messaging/message_implicit_prompt.dart';
 import '../../services/serial_task_queue.dart';
 import '../../services/device_node/command_approval_inbox.dart';
@@ -1001,6 +1002,12 @@ Map<String, dynamic>? peerHistoryMessageMetadata(PeerHistoryMessage m) {
     final quote = protocol['reply_quote'];
     if (quote is String && quote.isNotEmpty) {
       meta['reply_quote'] = quote;
+    }
+    // 主机签发的附件引用必须跟着历史回放落库，否则换台设备翻历史时
+    // 只剩一行文字，图片永远不显示。
+    final attachments = hostAttachmentRefs(protocol['attachments']);
+    if (attachments.isNotEmpty) {
+      meta['attachments'] = attachments;
     }
     for (final key in const [
       ClientDeviceInfo.deviceIdMetaKey,

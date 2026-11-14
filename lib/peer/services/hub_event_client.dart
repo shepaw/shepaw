@@ -15,6 +15,7 @@ import '../../services/local_database_service.dart';
 import '../../services/noise_identity.dart';
 import '../../services/serial_task_queue.dart';
 import '../../services/logger_service.dart';
+import '../../services/messaging/host_attachment_sync.dart';
 import '../../services/session/host_session_switch_card.dart';
 import '../../storage/pouch_login.dart';
 import '../../storage/pouch_login_keeper.dart';
@@ -1530,6 +1531,12 @@ class HubEventClient {
         existing,
         collapse.metadata,
       );
+      // 老版本落下的行没有附件引用：事件重放/升级时补上，别整份盖掉别的
+      // metadata（进度、卡片状态等）。
+      final refs = hostAttachmentRefs(collapse.metadata?['attachments']);
+      if (refs.isNotEmpty) {
+        await db.mergeMessageMetadata(id, {'attachments': refs});
+      }
     }
     await db.deleteMessagesByIds(collapse.deleteIds);
     // 删掉的那条裸 id 行就是 `peerhist_<id>` 的本机形态，指向它的引用要跟着

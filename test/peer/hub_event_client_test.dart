@@ -1293,6 +1293,85 @@ void main() {
     await incoming.close();
   });
 
+  test('老行重放 message.created 时补上主机附件引用，不盖掉别的 metadata', () async {
+    final db = LocalDatabaseService();
+    final suffix = DateTime.now().microsecondsSinceEpoch + 11;
+    final channelId = 'dm_attach_$suffix';
+    final agentId = 'agent-attach-$suffix';
+    final rowId = 'peerhist_u-attach-$suffix';
+
+    await db.createChannel(
+      Channel.withMemberIds(
+        id: channelId,
+        name: 'Attach',
+        type: 'dm',
+        memberIds: ['user', agentId],
+      ),
+      'user',
+    );
+    await db.createMessage(
+      id: rowId,
+      channelId: channelId,
+      senderId: 'user',
+      senderType: 'user',
+      senderName: 'Me',
+      content: '看图',
+      metadata: const {'status': 'done'},
+    );
+
+    final incoming = StreamController<PeerControlEvent>.broadcast();
+    final client = HubEventClient(
+      events: incoming.stream,
+      send: (_, __) async => true,
+      seqStore: MemoryHubSeqStore(),
+      fingerprintOf: (_) async => 'fp-attach-$suffix',
+    );
+    client.start();
+    addTearDown(client.dispose);
+
+    final refs = [
+      {
+        'file_id': 'f1',
+        'pouch_uri':
+            'pouch://pouch-1/agent:a1:session:s1/attachments/scaled_1.jpg',
+        'file_name': 'scaled_1.jpg',
+        'mime_type': 'image/jpeg',
+        'size': 321,
+        'type': 'image',
+      },
+    ];
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {
+        'type': 'hub_event',
+        'event': {
+          'seq': 1,
+          'kind': 'message.created',
+          'channel_id': channelId,
+          'agent_id': agentId,
+          'data': {
+            'id': rowId,
+            'channel_id': channelId,
+            'agent_id': agentId,
+            'content': '看图',
+            'type': 'text',
+            'from': {'id': 'user', 'type': 'user', 'name': 'Me'},
+            'metadata': {'attachments': refs},
+          },
+        },
+      },
+    ));
+    for (var i = 0; i < 20; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+
+    final row = await db.getMessageById(rowId);
+    final meta = jsonDecode(row!['metadata'] as String) as Map<String, dynamic>;
+    expect(meta['attachments'], refs);
+    expect(meta['status'], 'done');
+    await incoming.close();
+  });
+
   test('用户行被 peerhist_ 重键时，指向它的引用一起搬过去', () async {
     final db = LocalDatabaseService();
     final suffix = DateTime.now().microsecondsSinceEpoch + 6;

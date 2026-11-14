@@ -17,12 +17,12 @@ import '../peer/services/peer_storage_service.dart';
 import '../services/instruction_set_service.dart';
 import '../services/jade_slip_service.dart';
 import '../services/local_database_service.dart';
+import '../services/messaging/host_attachment_sync.dart';
 import '../services/store_open_service.dart';
 import '../storage/device_identity.dart';
 import '../storage/local_store.dart';
 import '../storage/pouch_scope.dart';
 import '../storage/runtime_browse.dart';
-import '../storage/runtime_paths.dart';
 import '../storage/store_file_visual.dart';
 import '../storage/store_protocol.dart';
 import '../storage/store_service.dart';
@@ -49,6 +49,8 @@ class _BrowsedFile {
     this.snippet,
     this.displayTitle,
     this.virtual = false,
+    this.hostUri,
+    this.hostOnly = false,
   });
 
   final String space;
@@ -58,6 +60,13 @@ class _BrowsedFile {
 
   /// SQLite 指令集等尚未落盘的条目：不能走 store 预览/导出。
   final bool virtual;
+
+  /// 主机签发的 v3 袋子地址。非空时预览/缩略图按它读，而不是按
+  /// `space + path` 拼出的本机 v2 地址——后者每台设备各指自己的树。
+  final String? hostUri;
+
+  /// 只有主机引用、本机 store 里没有对应文件：不开放写/删类动作。
+  final bool hostOnly;
 
   String get path => entry.path;
   int get size => entry.size;
@@ -405,7 +414,7 @@ class _StorageBrowserScreenState extends State<StorageBrowserScreen> {
   }
 
   String _uriFor(_BrowsedFile file) =>
-      storeUriWithRef(file.space, file.path);
+      file.hostUri ?? storeUriWithRef(file.space, file.path);
 
   /// 分区 / 文件夹 URI（空 path 时为分区根）。
   String _uriForFolderPath(String space, String relPath) =>
@@ -667,7 +676,7 @@ class _StorageBrowserScreenState extends State<StorageBrowserScreen> {
     }
     int newer(_BrowsedFile a, _BrowsedFile b) => b.mtimeMs.compareTo(a.mtimeMs);
     final artifacts = <_BrowsedFile>[];
-    final attachments = <_BrowsedFile>[];
+    var attachments = <_BrowsedFile>[];
     final sessions = <_BrowsedFile>[];
     for (final item in placed) {
       final file = byPath[item.path];
@@ -684,6 +693,35 @@ class _StorageBrowserScreenState extends State<StorageBrowserScreen> {
     artifacts.sort(newer);
     attachments.sort(newer);
     sessions.sort(newer);
+
+    // v2 `runtime/<owner>/…/attachments/` 只在发送设备本机：另一台设备连行
+    // 都列不到，缩略图也读不到字节。主机回传的 `metadata.attachments` 随
+    // 广播/历史同步到各端，地址指向同一只主机袋子（v3），改以它为准。
+    // 旧消息没有这些引用时保留原来的本机列表。
+    final hostRows = await _loadHostAttachmentRows(owner);
+    if (!mounted || gen != _dirLoadGen) return;
+    if (_navSpace != space || _navPath != owner) return;
+    // 选附件（「+」→ 储物袋）仍然只认 v2 / 本机可读的条目：选中后要按
+    // space+path 生成引用，主机引用交出去会变成死地址。
+    if (!_pickMode && hostRows.isNotEmpty) {
+      attachments = [
+        for (final row in hostRows)
+          _BrowsedFile(
+            space: space,
+            entry: StoreEntry(
+              path: '$owner/attachments/${row.name}',
+              size: row.size,
+              sha256: '',
+              mtimeMs: row.mtimeMs,
+            ),
+            displayTitle: row.name,
+            hostUri: row.uri,
+            // 本机 store 里没有这份字节：禁用写/删类按 v2 路径的动作。
+            hostOnly: true,
+          ),
+      ];
+    }
+
     final context = await _runtimeFileContextFor(placed);
     if (!mounted || gen != _dirLoadGen) return;
     if (_navSpace != space || _navPath != owner) return;
@@ -698,6 +736,19 @@ class _StorageBrowserScreenState extends State<StorageBrowserScreen> {
       _dirFiles = const [];
       _folderLoading = false;
     });
+  }
+
+  /// 本地消息库里主机签发的附件引用（跨端同步的那一份）。
+  ///
+  /// 找不到/数据库还没起来时返回空表，浏览器自然退回 v2 本机列表。
+  Future<List<HostAttachmentRow>> _loadHostAttachmentRows(String owner) async {
+    try {
+      final rows = await LocalDatabaseService()
+          .findMessagesByMetadataMatch('"attachments"', limit: 300);
+      return hostAttachmentRows(rows, scopeOwner: owner);
+    } catch (_) {
+      return const <HostAttachmentRow>[];
+    }
   }
 
   Future<Map<String, String>> _runtimeFileContextFor(
@@ -785,6 +836,12 @@ class _StorageBrowserScreenState extends State<StorageBrowserScreen> {
       );
       return;
     }
+    // 主机签发的 v3 地址先走：这些行没有本机 v2 文件，但袋子里有。
+    final hostUri = file.hostUri;
+    if (hostUri != null && hostUri.isNotEmpty) {
+      await StoreOpenService.instance.openStoreUri(context, hostUri);
+      return;
+    }
     if (file.virtual) return;
     if (_targetId.isEmpty) return;
     await StoreOpenService.instance.openStoreUri(context, _uriFor(file));
@@ -846,14 +903,20 @@ class _StorageBrowserScreenState extends State<StorageBrowserScreen> {
     }
   }
 
-  Future<void> _deleteFile(_BrowsedFile file) => _deletePath(
-        space: file.space,
-        relPath: file.path,
-        isFolder: file.entry.isDir,
-      );
+  Future<void> _deleteFile(_BrowsedFile file) async {
+    if (file.hostOnly) return;
+    return _deletePath(
+      space: file.space,
+      relPath: file.path,
+      isFolder: file.entry.isDir,
+    );
+  }
 
   bool _isTextEditable(_BrowsedFile file) {
-    if (file.virtual || file.isJadeSlipRecord || file.isInstructionRecord) {
+    if (file.virtual ||
+        file.hostOnly ||
+        file.isJadeSlipRecord ||
+        file.isInstructionRecord) {
       return false;
     }
     final ext = p.extension(file.path).replaceFirst('.', '').toLowerCase();
@@ -1058,17 +1121,23 @@ class _StorageBrowserScreenState extends State<StorageBrowserScreen> {
   }) {
     final errorColor = Theme.of(context).colorScheme.error;
     final virtual = file?.virtual == true;
+    // 主机引用能预览/复制/分享地址，但没有本机 v2 文件可改可删。
+    final hostRef = file?.hostOnly == true;
     return [
       PopupMenuItem(
         value: _EntryAction.preview,
         child: Text(l10n.storage_browserPreview),
       ),
-      if (!virtual && _canWrite && file != null && _isTextEditable(file))
+      if (!virtual &&
+          !hostRef &&
+          _canWrite &&
+          file != null &&
+          _isTextEditable(file))
         PopupMenuItem(
           value: _EntryAction.edit,
           child: Text(l10n.storage_browserEdit),
         ),
-      if (!virtual && _canWrite)
+      if (!virtual && !hostRef && _canWrite)
         PopupMenuItem(
           value: _EntryAction.rename,
           child: Text(l10n.storage_browserRename),
@@ -1083,22 +1152,22 @@ class _StorageBrowserScreenState extends State<StorageBrowserScreen> {
           value: _EntryAction.shareLink,
           child: Text(l10n.storage_browserShareLink),
         ),
-      if (!virtual)
+      if (!virtual && !hostRef)
         PopupMenuItem(
           value: _EntryAction.export,
           child: Text(l10n.storage_browserExport),
         ),
-      if (!virtual)
+      if (!virtual && !hostRef)
         PopupMenuItem(
           value: _EntryAction.versions,
           child: Text(l10n.storage_browserVersions),
         ),
-      if (!virtual)
+      if (!virtual && !hostRef)
         PopupMenuItem(
           value: _EntryAction.manifest,
           child: Text(l10n.storage_browserManifest),
         ),
-      if (_canDelete)
+      if (_canDelete && !hostRef)
         PopupMenuItem(
           value: _EntryAction.delete,
           child: Text(
@@ -1815,6 +1884,7 @@ class _StorageBrowserScreenState extends State<StorageBrowserScreen> {
       space: file.space,
       path: file.path,
       sizeBytes: file.size,
+      storeUri: file.hostUri,
     );
   }
 
@@ -2682,8 +2752,6 @@ class _StorageBrowserScreenState extends State<StorageBrowserScreen> {
       ],
     );
   }
-
-
 
   void _openBagMenu(String id) {
     final Widget screen = switch (id) {

@@ -18,6 +18,8 @@ import 'store_uri_link_syntax.dart';
 import 'voice_message_bubble.dart';
 import 'image_message_bubble.dart';
 import 'image_grid_bubble.dart';
+import 'attachment_refs_bubble.dart';
+import '../services/messaging/host_attachment_sync.dart';
 import 'file_message_bubble.dart';
 import 'action_confirmation_buttons.dart';
 import 'single_select_bubble.dart';
@@ -265,8 +267,24 @@ class MessageBubble extends StatelessWidget {
   /// 引擎内置标记（`<local-command-caveat>` 等）同理：那是引擎加的包装，不是
   /// 用户说的话，只留里面的内容。存库那头已经剥过（见
   /// [SessionUtils.visibleMessageContent]），这里兜住旧数据和流式过来的。
-  String get _displayContent => SessionUtils.stripEngineMarkup(
-        MessageImplicitPrompt.stripImplicitBlocks(message.content),
+  String get _displayContent {
+    final text = SessionUtils.stripEngineMarkup(
+      MessageImplicitPrompt.stripImplicitBlocks(message.content),
+    );
+    // 带结构化附件的消息：正文里发送端拼的「📷 Image: …」和指向它自己
+    // store 的 pouch:// 链接都别再显示，附件由下面的气泡画。
+    if (hostAttachmentRefs(message.metadata?['attachments']).isNotEmpty) {
+      return stripAttachmentCaption(text);
+    }
+    return text;
+  }
+
+  /// 主机回传、且本机没有画成乐观气泡的附件引用。
+  /// 发送端自己的两条图片气泡还在时，这里返回空，避免同一张图画两遍。
+  List<Map<String, dynamic>> get _attachmentRefs =>
+      hostAttachmentRefsNotShownLocally(
+        message.metadata?['attachments'],
+        allImageMessages,
       );
 
   /// 卡片自己已经画了标题或提问。消息正文如果只是同一句，再画一遍就是
@@ -703,6 +721,10 @@ class MessageBubble extends StatelessWidget {
   }
 
   Widget _buildBubbleBody(BuildContext context) {
+    // 每次 build 只算一次：附件去重会遍历整段会话里的图片消息。
+    final attachmentRefs = _attachmentRefs;
+    final attachmentOnly =
+        attachmentRefs.isNotEmpty && _displayContent.trim().isEmpty;
     return Align(
       alignment: isMyMessage ? Alignment.centerRight : Alignment.centerLeft,
       child: Column(
@@ -746,7 +768,14 @@ class MessageBubble extends StatelessWidget {
                       _buildQuoteBlock(context)
                     else if (showQuote && message.replyTo != null)
                       _buildDeletedQuoteBlock(context),
-                    _buildMessageContent(context),
+                    if (!attachmentOnly) _buildMessageContent(context),
+                    if (attachmentRefs.isNotEmpty) ...[
+                      if (!attachmentOnly) const SizedBox(height: 8),
+                      AttachmentRefsBubble(
+                        attachments: attachmentRefs,
+                        isMyMessage: isMyMessage,
+                      ),
+                    ],
                   ],
                 ),
               ),

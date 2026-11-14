@@ -51,14 +51,40 @@ class _ImageMessageBubbleState extends State<ImageMessageBubble> {
   File? _imageFile;
   Uint8List? _thumbnailBytes;
 
+  /// 附件地址可能是后台异步写回的（v3 双写、主机权威 URI），解析失败不能
+  /// 永远停在转圈；metadata 变化时重新解析一次。
+  int _loadGeneration = 0;
+  bool _loadFailed = false;
+  late String _signature;
+
   @override
   void initState() {
     super.initState();
+    _signature = _currentSignature();
     _initState();
+  }
+
+  @override
+  void didUpdateWidget(covariant ImageMessageBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = _currentSignature();
+    if (next != _signature) {
+      _signature = next;
+      _initState();
+    }
+  }
+
+  String _currentSignature() {
+    final meta = widget.message.metadata;
+    return '${widget.message.id}|${meta?['pouch_uri']}|'
+        '${meta?[AttachmentService.scopedUriMetaKey]}|${meta?['path']}|'
+        '${meta?['download_status']}';
   }
 
   void _initState() {
     final meta = widget.message.metadata;
+    _imageFile = null;
+    _loadFailed = false;
     // Default to 'completed' for backward compat with existing messages
     _downloadStatus = meta?['download_status'] as String? ?? 'completed';
     // pouch:// 引用已在本机储物袋中，无需下载；本机缓存可解析则直接展示，
@@ -86,7 +112,7 @@ class _ImageMessageBubbleState extends State<ImageMessageBubble> {
   /// 本机储物袋缓存存在时把 pouch:// 图片升级为 completed 直接展示。
   Future<void> _promoteStoreImageIfLocal() async {
     try {
-      final file = await AttachmentService.resolveFile(widget.message.metadata);
+      final file = await AttachmentService.resolveMessageFile(widget.message.metadata);
       if (file != null && await file.exists()) {
         if (!mounted) return;
         setState(() {
@@ -99,29 +125,40 @@ class _ImageMessageBubbleState extends State<ImageMessageBubble> {
 
   Future<void> _loadLocalImage() async {
     final metadata = widget.message.metadata;
+    final generation = ++_loadGeneration;
     try {
-      // pouch_uri → 本机文件
-      final file = await AttachmentService.resolveFile(metadata);
+      // 老消息 `path` + 现行 `pouch_uri` 都要认。
+      final file = await AttachmentService.resolveMessageFile(metadata);
+      if (!mounted || generation != _loadGeneration) return;
       if (file != null && await file.exists()) {
-        if (mounted) {
-          setState(() {
-            _imageFile = file;
-          });
-        }
+        setState(() {
+          _imageFile = file;
+          _loadFailed = false;
+        });
+      } else {
+        setState(() => _loadFailed = true);
       }
-    } catch (_) {}
+    } catch (_) {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() => _loadFailed = true);
+    }
   }
 
   Future<void> _startDownload() async {
     final url = widget.message.metadata?['source_url'] as String?;
     final fileId = widget.message.metadata?['file_id'] as String?;
-    if ((url == null || url.isEmpty) && (fileId == null || fileId.isEmpty)) return;
+    final storeUri = _storeUri;
+    // 只有袋子地址（没有 source_url / file_id）的附件也要能点开预览。
+    if (storeUri == null &&
+        (url == null || url.isEmpty) &&
+        (fileId == null || fileId.isEmpty)) {
+      return;
+    }
 
     // pouch:// 引用已在本机储物袋中，无需下载；本机缓存可解析则直接展示，
     // 否则交给 StoreOpenService 预览/物化。
-    final storeUri = _storeUri;
     if (storeUri != null) {
-      final file = await AttachmentService.resolveFile(widget.message.metadata);
+      final file = await AttachmentService.resolveMessageFile(widget.message.metadata);
       if (file != null && await file.exists()) {
         if (mounted) {
           setState(() {
@@ -227,16 +264,12 @@ class _ImageMessageBubbleState extends State<ImageMessageBubble> {
 
     // Build gallery items from all image messages
     final galleryItems = <ImageGalleryItem>[];
-    final storageService = LocalFileStorageService();
 
     if (widget.allImageMessages.isNotEmpty) {
       for (final msg in widget.allImageMessages) {
-        final path = msg.metadata?['path'] as String?;
-        if (path == null) continue;
         try {
-          final fullPath = await storageService.getFullPath(path);
-          final file = File(fullPath);
-          if (await file.exists()) {
+          final file = await AttachmentService.resolveMessageFile(msg.metadata);
+          if (file != null) {
             galleryItems.add(ImageGalleryItem(
               file: file,
               title: msg.metadata?['name'] as String?,
@@ -359,6 +392,13 @@ class _ImageMessageBubbleState extends State<ImageMessageBubble> {
 
     // State: completed but file not loaded yet (loading from disk)
     if (_downloadStatus == 'completed' && _imageFile == null) {
+      // 解析失败就别无限转圈：留一个可点的占位图，点开走袋子预览。
+      if (_loadFailed) {
+        return GestureDetector(
+          onTap: _startDownload,
+          child: _buildPlaceholder(),
+        );
+      }
       return const SizedBox(
         width: 180,
         height: 120,

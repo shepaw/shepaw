@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
+import '../../storage/host_attachment_thumb_cache.dart';
 import '../../storage/store_file_visual.dart';
 import '../../storage/store_service.dart';
 
@@ -14,12 +15,16 @@ class StoreFileListAvatar extends StatefulWidget {
     required this.space,
     required this.path,
     required this.sizeBytes,
+    this.storeUri,
   });
 
   final String deviceId;
   final String space;
   final String path;
   final int sizeBytes;
+
+  /// 主机签发的 v3 袋子地址。本机没有这份字节时按它拉回来做缩略图。
+  final String? storeUri;
 
   @override
   State<StoreFileListAvatar> createState() => _StoreFileListAvatarState();
@@ -42,7 +47,8 @@ class _StoreFileListAvatarState extends State<StoreFileListAvatar> {
     if (oldWidget.deviceId != widget.deviceId ||
         oldWidget.space != widget.space ||
         oldWidget.path != widget.path ||
-        oldWidget.sizeBytes != widget.sizeBytes) {
+        oldWidget.sizeBytes != widget.sizeBytes ||
+        oldWidget.storeUri != widget.storeUri) {
       _loaded = false;
       _imageFile = null;
       _kind = StoreFileVisualKind.generic;
@@ -51,7 +57,7 @@ class _StoreFileListAvatarState extends State<StoreFileListAvatar> {
   }
 
   Future<void> _load() async {
-    final file = await _resolveLocalFile();
+    final file = await _resolveLocalFile() ?? await _materializeHostUri();
     if (file == null) {
       if (mounted) {
         setState(() {
@@ -66,9 +72,9 @@ class _StoreFileListAvatarState extends State<StoreFileListAvatar> {
     List<int> head = const [];
     try {
       head = await file.openRead(0, 16).fold<List<int>>(
-            <int>[],
-            (prev, chunk) => prev..addAll(chunk),
-          );
+        <int>[],
+        (prev, chunk) => prev..addAll(chunk),
+      );
     } catch (_) {}
 
     final kind = StoreFileVisual.resolveKind(path: widget.path, head: head);
@@ -111,15 +117,34 @@ class _StoreFileListAvatarState extends State<StoreFileListAvatar> {
     return null;
   }
 
+  /// 本机没有字节时按 [storeUri] 从当前登录的袋子物化一份到 `.cache`。
+  /// 失败只退回类型图标，不让整个文件列表卡在转圈。
+  Future<File?> _materializeHostUri() async {
+    try {
+      final store = await StoreService.instance.localStore();
+      return const HostAttachmentThumbCache().materialize(
+        uri: widget.storeUri,
+        deviceId: widget.deviceId,
+        space: widget.space,
+        path: widget.path,
+        sizeBytes: widget.sizeBytes,
+        storeRoot: store.root.path,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_imageFile != null) {
       final dpr = MediaQuery.devicePixelRatioOf(context);
       // Only constrain one decode axis so aspect ratio is preserved.
-      final cacheSide = (StoreFileVisual.avatarWidth > StoreFileVisual.avatarHeight
-              ? StoreFileVisual.avatarWidth
-              : StoreFileVisual.avatarHeight) *
-          dpr;
+      final cacheSide =
+          (StoreFileVisual.avatarWidth > StoreFileVisual.avatarHeight
+                  ? StoreFileVisual.avatarWidth
+                  : StoreFileVisual.avatarHeight) *
+              dpr;
       final scheme = Theme.of(context).colorScheme;
       return _frame(
         child: ClipRRect(

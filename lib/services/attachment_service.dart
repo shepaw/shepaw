@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as path;
 import 'local_database_service.dart';
+import 'local_file_storage_service.dart';
 import 'logger_service.dart';
 import '../models/client_device_info.dart';
 import '../models/message.dart';
@@ -51,6 +52,24 @@ class AttachmentService {
   static Future<File?> resolveFile(Map<String, dynamic>? metadata) {
     if (metadata == null) return Future.value(null);
     return shared.resolveAttachmentFile(metadata);
+  }
+
+  /// 消息气泡展示用：先认老消息的 `metadata['path']` 相对路径，再解析
+  /// `pouch_uri` / `pouch_uri_scoped`。两种图片气泡共用，别各自只实现一半——
+  /// 之前多图网格只认 `path`，而 `saveAttachment` 只写 `pouch_uri`，于是
+  /// 连发图片全部落成灰色裂图框。
+  static Future<File?> resolveMessageFile(Map<String, dynamic>? metadata) async {
+    if (metadata == null) return null;
+    final relativePath = metadata['path'] as String?;
+    if (relativePath != null && relativePath.isNotEmpty) {
+      try {
+        final fullPath =
+            await LocalFileStorageService().getFullPath(relativePath);
+        final file = File(fullPath);
+        if (await file.exists()) return file;
+      } catch (_) {}
+    }
+    return resolveFile(metadata);
   }
 
   /// 从消息 metadata 提取 `pouch://` 引用。

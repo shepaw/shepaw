@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../models/message.dart';
-import '../services/local_file_storage_service.dart';
+import '../services/attachment_service.dart';
 import '../screens/image_viewer_screen.dart';
 
 /// Displays a grid of image thumbnails for grouped consecutive image messages.
@@ -33,7 +33,6 @@ class ImageGridBubble extends StatefulWidget {
 }
 
 class _ImageGridBubbleState extends State<ImageGridBubble> {
-  final _storageService = LocalFileStorageService();
 
   /// Resolved image files keyed by message index in [imageMessages].
   final Map<int, File> _imageFiles = {};
@@ -42,6 +41,11 @@ class _ImageGridBubbleState extends State<ImageGridBubble> {
   final Map<int, Uint8List> _thumbnailBytes = {};
 
   bool _loading = true;
+
+  /// 附件地址可能异步补齐（v3 双写、主机回传的权威 URI 都是后台写回库的），
+  /// 所以 metadata 变了要重新解析，别把第一次的失败结果钉死在气泡上。
+  int _loadGeneration = 0;
+  late String _signature;
 
   static const int _maxDisplay = 9;
   static const int _overflowShowCount = 8;
@@ -52,45 +56,69 @@ class _ImageGridBubbleState extends State<ImageGridBubble> {
   @override
   void initState() {
     super.initState();
+    _signature = _currentSignature();
     _loadImages();
   }
 
-  Future<void> _loadImages() async {
-    final futures = <Future<void>>[];
-    for (int i = 0; i < widget.imageMessages.length; i++) {
-      futures.add(_loadSingleImage(i));
-    }
-    await Future.wait(futures);
-    if (mounted) {
-      setState(() {
-        _loading = false;
-      });
+  @override
+  void didUpdateWidget(covariant ImageGridBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = _currentSignature();
+    if (next != _signature) {
+      _signature = next;
+      _loadImages();
     }
   }
 
-  Future<void> _loadSingleImage(int index) async {
-    final msg = widget.imageMessages[index];
-    final relativePath = msg.metadata?['path'] as String?;
-    if (relativePath == null) {
-      // No local file yet — try decoding thumbnail_base64 for pending images
-      final thumbB64 = msg.metadata?['thumbnail_base64'] as String?;
-      if (thumbB64 != null && thumbB64.isNotEmpty) {
-        try {
-          _thumbnailBytes[index] = base64Decode(thumbB64);
-        } catch (_) {}
-      }
-      return;
-    }
+  String _currentSignature() => widget.imageMessages
+      .map((m) =>
+          '${m.id}|${m.metadata?['pouch_uri']}|'
+          '${m.metadata?[AttachmentService.scopedUriMetaKey]}|'
+          '${m.metadata?['path']}')
+      .join('~');
 
-    try {
-      final fullPath = await _storageService.getFullPath(relativePath);
-      final file = File(fullPath);
-      if (await file.exists()) {
-        _imageFiles[index] = file;
-      }
-    } catch (_) {
-      // Skip images that can't be resolved
+  /// 把一条图片消息解析成可显示的文件：老消息 `path`，现行消息 `pouch_uri`。
+  /// 之前多图网格只认 `path`，而 `saveAttachment` 只写 `pouch_uri`，于是
+  /// 连发图片必然落成灰色裂图框。
+  Future<File?> _resolveImage(Message msg) =>
+      AttachmentService.resolveMessageFile(msg.metadata);
+
+  Future<void> _loadImages() async {
+    final generation = ++_loadGeneration;
+    _imageFiles.clear();
+    _thumbnailBytes.clear();
+    // initState 里 _loading 本来就是 true；只有重新解析时才回退到加载态。
+    if (mounted && !_loading) setState(() => _loading = true);
+    final results = await Future.wait([
+      for (int i = 0; i < widget.imageMessages.length; i++)
+        _loadSingleImage(i),
+    ]);
+    if (!mounted || generation != _loadGeneration) return;
+    for (final result in results) {
+      if (result.file != null) _imageFiles[result.index] = result.file!;
+      if (result.thumb != null) _thumbnailBytes[result.index] = result.thumb!;
     }
+    setState(() => _loading = false);
+  }
+
+  Future<({int index, File? file, Uint8List? thumb})> _loadSingleImage(
+    int index,
+  ) async {
+    final msg = widget.imageMessages[index];
+    final file = await _resolveImage(msg);
+    if (file != null) return (index: index, file: file, thumb: null);
+    // 还没有本地文件时，退回 pending 图片的内嵌缩略图。
+    final thumbB64 = msg.metadata?['thumbnail_base64'] as String?;
+    if (thumbB64 != null && thumbB64.isNotEmpty) {
+      try {
+        return (
+          index: index,
+          file: null,
+          thumb: base64Decode(thumbB64),
+        );
+      } catch (_) {}
+    }
+    return (index: index, file: null, thumb: null);
   }
 
   Future<void> _openViewer(int tappedIndex) async {
@@ -99,12 +127,9 @@ class _ImageGridBubbleState extends State<ImageGridBubble> {
 
     if (widget.allImageMessages.isNotEmpty) {
       for (final msg in widget.allImageMessages) {
-        final path = msg.metadata?['path'] as String?;
-        if (path == null) continue;
         try {
-          final fullPath = await _storageService.getFullPath(path);
-          final file = File(fullPath);
-          if (await file.exists()) {
+          final file = await _resolveImage(msg);
+          if (file != null) {
             galleryItems.add(ImageGalleryItem(
               file: file,
               title: msg.metadata?['name'] as String?,
