@@ -1,556 +1,604 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
+import 'package:flutter/foundation.dart';
 import 'package:open_file/open_file.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../l10n/app_localizations.dart';
 import '../models/update_model.dart';
+import '../service_locator.dart';
 import 'logger_service.dart';
 import 'notification_service.dart';
-import 'update_checksum.dart';
+import 'update_secure_download.dart';
 import 'update_service.dart';
+import 'update_signature.dart';
 
-/// 负责更新通知流程的完整编排：
+/// 通知点击 / 冷启动恢复后交给 UI 层的跳转请求。
+enum UpdateNavTarget { available, pending, store }
+
+class UpdateNavRequest {
+  const UpdateNavRequest({
+    required this.target,
+    this.info,
+    this.pending,
+    this.storeUrl,
+    this.verified = true,
+    this.mandatory = false,
+  });
+
+  final UpdateNavTarget target;
+  final UpdateInfo? info;
+  final UpdatePending? pending;
+  final String? storeUrl;
+  final bool verified;
+
+  /// 统一的强制标记：来自 UpdateCheckResult.isMandatory 或恢复路径重算的结果，
+  /// **不再**从 UpdateInfo.isMandatory 单独取（会丢 forceUpgrade）。
+  final bool mandatory;
+
+  static UpdateNavRequest availableRequest(
+    UpdateInfo info, {
+    required bool mandatory,
+  }) =>
+      UpdateNavRequest(
+        target: UpdateNavTarget.available,
+        info: info,
+        mandatory: mandatory,
+      );
+
+  static UpdateNavRequest pendingRequest(
+    UpdatePending pending, {
+    required bool verified,
+    required bool mandatory,
+  }) =>
+      UpdateNavRequest(
+        target: UpdateNavTarget.pending,
+        pending: pending,
+        verified: verified,
+        mandatory: mandatory,
+      );
+
+  /// iOS 商店目标的生产者：通知恢复时由签名清单里的 storeUrl 生成。
+  /// 带上 [info] 让 UI 在强制更新时能弹出带 PopScope 的对话框（高2）。
+  static UpdateNavRequest storeRequest(
+    String storeUrl, {
+    required UpdateInfo info,
+    required bool mandatory,
+  }) =>
+      UpdateNavRequest(
+        target: UpdateNavTarget.store,
+        info: info,
+        storeUrl: storeUrl,
+        mandatory: mandatory,
+      );
+}
+
+/// 更新通知的薄封装。
 ///
-/// 1. 检测到新版本 → 发系统通知
-/// 2. 用户点击通知 → 弹对话框（同意/拒绝/稍后）
-/// 3. 同意 → 后台下载，完成后再发通知
-/// 4. 用户点击"立即安装" → 调用平台安装程序
-/// 5. 用户点击"稍后"或关闭 → 写入 pending，下次启动时自动提示
-///
-/// ## SharedPreferences 键
-/// - [_prefDeclinedVersion]  : 用户永久拒绝的版本号
-/// - [_prefPendingPath]      : 已下载待安装的文件绝对路径
-/// - [_prefPendingVersion]   : 待安装的版本号（用于提示文本）
+/// 下载、校验、pending 全部走 [UpdateSecureDownload]；本类只负责通知、
+/// 平台能力表（MANIFEST_V2.md §4）与 UI 跳转请求。它不持有 NavigatorKey，
+/// 也不直接 `showDialog`：UI 层订阅 [requests] 自行决定怎么展示。
 class UpdateNotificationService {
   static final UpdateNotificationService _instance =
       UpdateNotificationService._internal();
   factory UpdateNotificationService() => _instance;
   UpdateNotificationService._internal();
 
-  static const int _notifIdAvailable = 9001;
-  static const int _notifIdReady = 9002;
+  static const int notifIdAvailable = UpdateSecureDownload.notifIdAvailable;
+  static const int notifIdReady = UpdateSecureDownload.notifIdReady;
+  static const String prefNotificationPayloadKey =
+      UpdateSecureDownload.notificationPayloadKey;
+  static const String prefStoreUrlKey = UpdateSecureDownload.storeUrlKey;
+  static const String _payloadMandatoryKey = 'mandatory';
 
-  static const String _prefDeclinedVersion = 'update_declined_version';
-  static const String _prefPendingPath = 'update_pending_install_path';
-  static const String _prefPendingVersion = 'update_pending_install_version';
+  /// 低5/中2：队列上限，防止重复 checkPending() 无限追加。
+  static const int maxQueuedRequests = 8;
 
-  final _logger = LoggerService();
+  final LoggerService _logger = LoggerService();
+  UpdateSecureDownload _downloads = UpdateSecureDownload();
 
-  // BuildContext 通过弱引用方式保存，用于在通知点击时弹出对话框
-  // 使用 GlobalKey<NavigatorState> 比保存 BuildContext 更安全
-  GlobalKey<NavigatorState>? _navigatorKey;
+  /// N5：事件队列。`requests.value` 始终指向队首未消费请求，冷启动的
+  /// `availableRequest` 不会被紧随其后的 `pendingRequest` 覆盖。
+  final Queue<UpdateNavRequest> _queue = Queue<UpdateNavRequest>();
+  final ValueNotifier<UpdateNavRequest?> requests =
+      ValueNotifier<UpdateNavRequest?>(null);
 
-  // 当前等待下载的更新信息，用于通知点击时恢复上下文
-  UpdateInfo? _pendingUpdateInfo;
+  /// 当前正被 UI 处理的请求指纹；用于把「对话框还开着时重复 checkPending()」
+  /// 合并掉，避免关掉第一个立刻弹第二个（低5）。
+  String? _activeRequestKey;
 
-  // ==================== 初始化 ====================
+  bool _initialized = false;
 
-  /// 初始化服务，注册通知点击回调。
-  /// 必须在 [NotificationService.init()] 之后调用。
-  void init({GlobalKey<NavigatorState>? navigatorKey}) {
-    _navigatorKey = navigatorKey;
-    NotificationService().setOnNotificationTap(_handleNotificationTap);
-    _logger.info('UpdateNotificationService initialized', tag: 'UpdateNotification');
+  /// 请求指纹：同一 target / 版本 / verified / mandatory 视为同一事件。
+  static String requestKey(UpdateNavRequest request) {
+    final version = request.info?.fullVersion ??
+        request.pending?.fullVersion ??
+        request.storeUrl ??
+        '';
+    return '${request.target.name}|$version|${request.verified}|${request.mandatory}';
   }
 
-  // ==================== 公开 API ====================
+  /// 仅供测试注入带测试公钥 / 临时目录的下载实现。
+  @visibleForTesting
+  void configureForTesting(UpdateSecureDownload downloads) {
+    _downloads = downloads;
+  }
 
-  /// 当检测到新版本时调用。
-  ///
-  /// 若当前版本已被用户永久拒绝，则静默忽略。
-  /// 否则发送系统通知，用户点击后弹出更新对话框。
-  Future<void> notifyUpdateAvailable(
-    UpdateInfo info,
-    BuildContext context,
-  ) async {
-    _logger.info(
-      'notifyUpdateAvailable start: version=${info.version}',
-      tag: 'UpdateNotification',
+  void init() {
+    if (_initialized) return;
+    _initialized = true;
+    NotificationService().addNotificationTapHandler(_handleNotificationTap);
+    _logger.info('initialized (notification + UI routing only)',
+        tag: 'UpdateNotification');
+  }
+
+  void _publish() {
+    final next = _queue.isEmpty ? null : _queue.first;
+    // 队首没变就不要通知，否则 consume 会递归把队列一次性清空。
+    if (identical(requests.value, next)) return;
+    requests.value = next;
+  }
+
+  /// 只消费一条；下一条随即成为队首。记下指纹供去重使用。
+  void consumeRequest() {
+    if (_queue.isNotEmpty) {
+      _activeRequestKey = requestKey(_queue.removeFirst());
+    }
+    _publish();
+  }
+
+  /// UI 处理完一个请求后调用（含异常路径），清掉去重指纹。
+  void markRequestHandled() => _activeRequestKey = null;
+
+  /// 仅供单元测试重置单例内存态（不影响 SharedPreferences）。
+  @visibleForTesting
+  void resetForTesting() {
+    _queue.clear();
+    _activeRequestKey = null;
+    requests.value = null;
+  }
+
+  /// N1：撤回版本必须把 payload、storeUrl、内存里的请求队列和两条通知一起清掉，
+  /// 否则旧版本会从通知恢复路径复活并驱动强制下载。
+  static Future<void> clearPayloadForYanked() async {
+    await UpdateSecureDownload.clearNotificationPayload(
+      includeStoreUrl: true,
+      includeReady: true,
     );
-    // l10n 必须在第一个 await 前提取，避免跨 async 使用 BuildContext
-    final title = AppLocalizations.of(context)
-        .update_notification_availableTitle(info.version);
-    final body =
-        AppLocalizations.of(context).update_notification_availableBody;
+    _instance._queue.clear();
+    _instance._activeRequestKey = null;
+    _instance.requests.value = null;
+  }
 
-    // 检查是否已被永久拒绝
-    final declined = await _getDeclinedVersion();
-    if (declined == info.version && !info.isMandatory) {
+  // ==================== 通知 ====================
+
+  /// 检测到新版本：持久化 payload 并发送系统通知。
+  ///
+  /// [mandatory] 必须来自 `UpdateCheckResult.isMandatory`（含 forceUpgrade）。
+  /// [title] / [body] 由 UI 层提前从 l10n 取出（本类不碰 BuildContext）。
+  Future<void> notifyUpdateAvailable(
+    UpdateInfo info, {
+    required String title,
+    required String body,
+    required bool mandatory,
+  }) async {
+    if (await getIt<UpdateService>().isDecisionSuppressed(
+      info.fullVersion,
+      mandatory: mandatory,
+    )) {
       _logger.info(
-        'Version ${info.version} was permanently declined, skipping notification',
+        'Version ${info.fullVersion} suppressed by update_decision',
         tag: 'UpdateNotification',
       );
       return;
     }
-
-    _pendingUpdateInfo = info;
-
+    await _saveNotificationPayload(info, mandatory: mandatory);
+    // iOS：把签名清单里的商店地址真正持久化下来。
+    if (info.capability == UpdateCapability.store &&
+        isAllowedStoreUrl(info.downloadUrl)) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefStoreUrlKey, info.downloadUrl);
+    }
     await NotificationService().showNotification(
-      id: _notifIdAvailable,
+      id: notifIdAvailable,
       title: title,
       body: body,
       payload: 'update_available',
     );
-
-    _logger.info(
-      'Sent update-available notification for ${info.version}',
-      tag: 'UpdateNotification',
-    );
   }
 
-  /// 启动时检查是否有待安装的更新包。
-  /// 若有，弹出对话框让用户选择立即安装或稍后。
-  Future<void> checkAndInstallPending(BuildContext context) async {
-    _logger.info('checkAndInstallPending start', tag: 'UpdateNotification');
-    final path = await _getPendingPath();
-    final version = await _getPendingVersion();
-    if (path == null || version == null) {
-      _logger.info('No pending install package', tag: 'UpdateNotification');
-      return;
-    }
-
-    // 确认文件仍然存在
-    if (!File(path).existsSync()) {
-      await _clearPending();
-      return;
-    }
-
-    _logger.info(
-      'Found pending install: $version at $path',
-      tag: 'UpdateNotification',
+  /// 下载完成后发「已就绪」通知（pending 已由下载服务写好）。
+  Future<void> notifyReady(
+    UpdatePending pending, {
+    required String title,
+    required String body,
+  }) async {
+    await NotificationService().cancelNotification(notifIdAvailable);
+    await NotificationService().showNotification(
+      id: notifIdReady,
+      title: title,
+      body: body,
+      payload: 'update_ready',
     );
-
-    if (!context.mounted) return;
-    await _showInstallDialog(context, filePath: path, version: version);
+    _logger.info('Ready notification sent for ${pending.fullVersion}',
+        tag: 'UpdateNotification');
   }
 
-  // ==================== 内部流程 ====================
+  // ==================== 冷启动恢复 ====================
 
-  /// 处理通知点击，根据 payload 路由到对应逻辑。
+  Future<void> restoreFromLaunchDetails() async {
+    final details =
+        await NotificationService().getNotificationAppLaunchDetails();
+    final payload = details?.payload;
+    if (payload == 'update_ready') {
+      final restored = await checkPending();
+      if (!restored) {
+        await NotificationService().cancelNotification(notifIdReady);
+      }
+      return;
+    }
+    if (payload == 'update_available' || payload == null) {
+      final restored = await _restoreAvailable(oneShot: payload == null);
+      if (!restored && payload == null) {
+        _logger.debug(
+          'No launch details and no usable update payload',
+          tag: 'UpdateNotification',
+        );
+      }
+      return;
+    }
+    _logger.debug('Ignoring unrelated launch payload: $payload',
+        tag: 'UpdateNotification');
+  }
+
+  /// 一次性消费 payload 时也撤下 9001，避免点击通知变成空操作。
+  Future<void> _consumePayload(SharedPreferences prefs) async {
+    await prefs.remove(prefNotificationPayloadKey);
+    await NotificationService().cancelNotification(notifIdAvailable);
+  }
+
+  Future<bool> _restoreAvailable({required bool oneShot}) async {
+    final raw = await _readNotificationPayload();
+    final prefs = await SharedPreferences.getInstance();
+    if (raw == null) {
+      if (oneShot) await _consumePayload(prefs);
+      return false;
+    }
+    // 恢复不是「读出来就信」：验签 + seq/platform/arch/URL/rollout +
+    // expiry/yanked + 版本比较 + 重算强制标记由 UpdateService.restoreUpdate 完成。
+    UpdateRestoreResult restored;
+    try {
+      restored = await getIt<UpdateService>().restoreUpdate(raw);
+    } catch (e) {
+      _logger.warning('Update payload restore failed: $e',
+          tag: 'UpdateNotification');
+      await _consumePayload(prefs);
+      return false;
+    }
+    if (!restored.accepted) {
+      await _consumePayload(prefs);
+      if (restored.reason == UpdateRejectionReason.yanked) {
+        await _downloads.clearPending();
+        await clearPayloadForYanked();
+      }
+      _logger.warning(
+        'Dropped unusable notification payload: ${restored.reason?.name} '
+        '${restored.detail ?? ''}',
+        tag: 'UpdateNotification',
+      );
+      return false;
+    }
+    final info = restored.info!;
+    if (await getIt<UpdateService>().isDecisionSuppressed(
+      info.fullVersion,
+      mandatory: restored.mandatory,
+    )) {
+      if (oneShot) await _consumePayload(prefs);
+      return false;
+    }
+    if (info.capability == UpdateCapability.store) {
+      if (!isAllowedStoreUrl(info.downloadUrl)) {
+        await _consumePayload(prefs);
+        return false;
+      }
+      // 高2：普通冷启动（payload == null）不能在用户毫无交互时直接拉起商店。
+      // 强制更新仍要发请求，但由 UI 先展示带 PopScope 的强制框。
+      final autoLaunchAllowed =
+          !oneShot || restored.mandatory;
+      if (autoLaunchAllowed) {
+        _emit(UpdateNavRequest.storeRequest(
+          info.downloadUrl,
+          info: info,
+          mandatory: restored.mandatory,
+        ));
+      }
+    } else {
+      _emit(UpdateNavRequest.availableRequest(
+        info,
+        mandatory: restored.mandatory,
+      ));
+    }
+    if (oneShot) await _consumePayload(prefs);
+    return true;
+  }
+
+  void _emit(UpdateNavRequest request) {
+    final key = requestKey(request);
+    // 低5：同一次下载/同一次 checkPending 被驱动两次时只保留一条；
+    // 当前正在显示的对话框也参与去重。
+    if (key == _activeRequestKey ||
+        _queue.any((queued) => requestKey(queued) == key)) {
+      _logger.debug('Duplicate UI request dropped: $key',
+          tag: 'UpdateNotification');
+      return;
+    }
+    _queue.add(request);
+    while (_queue.length > maxQueuedRequests) {
+      _queue.removeFirst();
+    }
+    _publish();
+    _logger.info('UI request ${request.target.name} (queued=${_queue.length})',
+        tag: 'UpdateNotification');
+  }
+
   void _handleNotificationTap(String? payload) {
     if (payload == null) return;
-    _logger.info('Notification tapped: $payload', tag: 'UpdateNotification');
-
-    final ctx = _navigatorKey?.currentContext;
-    if (ctx == null) return;
-
-    if (payload == 'update_available' && _pendingUpdateInfo != null) {
-      _showUpdateDialog(ctx, _pendingUpdateInfo!);
+    _logger.info('Notification tapped: $payload',
+        tag: 'UpdateNotification');
+    if (payload == 'update_available') {
+      unawaited(_restoreAvailable(oneShot: false));
     } else if (payload == 'update_ready') {
-      _resumePendingInstallFromNotification(ctx);
+      unawaited(checkPending());
     }
   }
 
-  /// 弹出更新信息对话框（同意/拒绝/稍后）。
-  Future<void> _showUpdateDialog(BuildContext context, UpdateInfo info) async {
-    if (!context.mounted) return;
-    // l10n 提前提取，避免跨 async gap 后使用 context
-    final result = await showDialog<_UpdateDialogResult>(
-      context: context,
-      barrierDismissible: !info.isMandatory,
-      builder: (ctx) => _UpdatePromptDialog(info: info),
-    );
+  // ==================== pending（非阻塞） ====================
 
-    switch (result) {
-      case _UpdateDialogResult.accept:
-        if (!context.mounted) return;
-        await _startDownload(info, context, AppLocalizations.of(context));
-        break;
-      case _UpdateDialogResult.decline:
-        await _declineVersion(info.version);
-        await NotificationService().cancelNotification(_notifIdAvailable);
-        break;
-      case _UpdateDialogResult.later:
-      case null:
-        // 稍后提醒，不做处理
-        break;
+  /// 检查待处理包：只读盘 + 重校验 + 发 UI 请求，**不 await showDialog**。
+  /// 返回是否还有有效 pending；没有时顺手撤下 9002。
+  Future<bool> checkPending() async {
+    final pending = await _downloads.readPending();
+    if (pending == null) {
+      await NotificationService().cancelNotification(notifIdReady);
+      return false;
     }
-  }
-
-  /// 后台下载更新包。
-  Future<void> _startDownload(
-    UpdateInfo info,
-    BuildContext context,
-    AppLocalizations l10n,
-  ) async {
+    final verified = await _downloads.revalidate(pending);
+    final mandatory = await _pendingMandatory(pending);
     _logger.info(
-      'Starting download for ${info.version}: ${info.downloadUrl}',
+      'Pending ${pending.fullVersion} verified=$verified mandatory=$mandatory '
+      'at ${pending.path}',
       tag: 'UpdateNotification',
     );
+    _emit(UpdateNavRequest.pendingRequest(
+      pending,
+      verified: verified,
+      mandatory: mandatory,
+    ));
+    return true;
+  }
 
+  /// N2：从随 pending 持久化的签名清单里重算强制标记（不信任 pending 里的
+  /// 布尔字段）。签名不过则不强制。
+  Future<bool> _pendingMandatory(UpdatePending pending) async {
+    final manifest = pending.manifest;
+    if (manifest == null) return false;
+    final verification = await verifyManifestDetailed(
+      manifest,
+      publicKeyHex: _downloads.publicKeyHex,
+    );
+    if (!verification.accepted) return false;
+    final UpdateInfo info;
     try {
-      final filePath = await _downloadToTemp(
-        info.downloadUrl,
-        info.version,
-        onProgress: (received, total) {
-          // 可在此更新进度通知（可选，暂不实现以保持简洁）
-        },
-      );
+      info = UpdateInfo.fromJson(manifest);
+    } on FormatException {
+      return false;
+    }
+    // 中2：已撤回 / 已过期的清单不再是「强制」，否则会弹出一个只有
+    // 「重新下载」且护栏必然拒绝的死锁强制框。
+    if (info.yanked ||
+        await UpdateSecureDownload.isYankedVersion(info) ||
+        info.isExpiredAt(DateTime.now())) {
+      return false;
+    }
+    VersionInfo current;
+    try {
+      current = await getIt<UpdateService>().getCurrentVersion();
+    } catch (_) {
+      return info.isMandatory;
+    }
+    return UpdateCheckResult.isMandatoryFor(
+      info,
+      forceUpgrade: UpdateService.forceUpgradeFor(info, current),
+    );
+  }
 
-      if (!await UpdateChecksum.matchesFile(File(filePath), info.checksum)) {
-        try {
-          await File(filePath).delete();
-        } catch (_) {}
-        throw Exception('checksum mismatch');
+  /// 升级完成（版本号已变化）后清 pending。
+  Future<bool> clearPendingIfInstalled(VersionInfo current) =>
+      _downloads.clearPendingIfInstalled(current);
+
+  // ==================== 平台能力表（§4） ====================
+
+  /// Windows / Linux 的 `download` 能力要在文件管理器中显示下载物；
+  /// 返回 `[executable, ...args]`，纯函数便于单测，不在这里执行下载物。
+  static List<String>? revealFileCommand(String platform, String filePath) {
+    if (filePath.isEmpty) return null;
+    return switch (platform) {
+      'windows' => <String>['explorer', '/select,${filePath.replaceAll('/', '\\')}'],
+      'macos' => <String>['open', '-R', filePath],
+      'linux' => <String>['xdg-open', File(filePath).parent.path],
+      _ => null,
+    };
+  }
+
+  Future<bool> performPlatformAction(UpdatePending pending) async {
+    if (!await _downloads.revalidate(pending)) {
+      _logger.warning('Refusing to open unverified pending file',
+          tag: 'UpdateNotification');
+      return false;
+    }
+    try {
+      switch (pending.capability) {
+        case UpdateCapability.install:
+          if (!Platform.isAndroid) return false;
+          final result = await OpenFile.open(pending.path);
+          return result.type == ResultType.done;
+        case UpdateCapability.guide:
+          if (!Platform.isMacOS) return false;
+          final result =
+              await Process.run('open', ['-R', pending.path]);
+          return result.exitCode == 0;
+        case UpdateCapability.download:
+          final platform = Platform.isWindows
+              ? 'windows'
+              : Platform.isLinux
+                  ? 'linux'
+                  : Platform.isMacOS
+                      ? 'macos'
+                      : '';
+          final command = revealFileCommand(platform, pending.path);
+          if (command != null) {
+            final result =
+                await Process.run(command.first, command.sublist(1));
+            if (result.exitCode == 0) return true;
+          }
+          if (isAllowedUpdateUrl(pending.downloadUrl)) {
+            return await launchUrl(
+              Uri.parse(pending.downloadUrl),
+              mode: LaunchMode.externalApplication,
+            );
+          }
+          return false;
+        case UpdateCapability.store:
+          return openStore(pending.downloadUrl);
+        case UpdateCapability.none:
+          return false;
       }
-
-      // 写入 pending
-      await _savePending(filePath, info.version);
-
-      // 取消"有新版本"通知，发送"已就绪"通知
-      await NotificationService().cancelNotification(_notifIdAvailable);
-      if (context.mounted) {
-        final readyL10n = AppLocalizations.of(context);
-        await NotificationService().showNotification(
-          id: _notifIdReady,
-          title: readyL10n.update_notification_readyTitle,
-          body: readyL10n.update_notification_readyBody(info.version),
-          payload: 'update_ready',
-        );
-      }
-
-      _logger.info(
-        'Download complete: $filePath',
-        tag: 'UpdateNotification',
-      );
     } catch (e, stack) {
       _logger.error(
-        'Download failed for ${info.version}',
+        'Platform action ${pending.capability.wireName} failed',
         tag: 'UpdateNotification',
         error: e,
         stackTrace: stack,
       );
-      // 下载失败时如果界面还在，弹一个简单提示
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('${AppLocalizations.of(context).update_downloadFailed}: $e'),
-            duration: const Duration(seconds: 4),
-          ),
-        );
-      }
+      return false;
     }
   }
 
-  /// 从通知点击路径恢复安装对话框（context 来自 NavigatorKey）。
-  Future<void> _resumePendingInstallFromNotification(BuildContext context) async {
-    final path = await _getPendingPath();
-    final version = await _getPendingVersion();
-    if (path == null || version == null) return;
-    if (!File(path).existsSync()) {
-      await _clearPending();
-      return;
-    }
-    if (context.mounted) {
-      await _showInstallDialog(context, filePath: path, version: version);
-    }
-  }
-
-  /// 弹出安装确认对话框（立即安装/稍后）。
-  Future<void> _showInstallDialog(
-    BuildContext context, {
-    required String filePath,
-    required String version,
-  }) async {
-    if (!context.mounted) return;
-    final l10n = AppLocalizations.of(context);
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: true,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            const Icon(Icons.system_update, size: 24),
-            const SizedBox(width: 8),
-            Text(l10n.update_pendingInstallTitle),
-          ],
-        ),
-        content: Text(l10n.update_pendingInstallBody(version)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text(l10n.update_action_installLater),
-          ),
-          FilledButton.icon(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            icon: const Icon(Icons.install_desktop, size: 18),
-            label: Text(l10n.update_action_installNow),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true) {
-      await _clearPending();
-      await NotificationService().cancelNotification(_notifIdReady);
-      await _installUpdate(filePath, version);
-    }
-    // confirmed == false → 保留 pending，下次启动再提示
-  }
-
-  /// 执行平台安装逻辑。
-  Future<void> _installUpdate(String filePath, String version) async {
+  /// 平台动作成功只更新通知与指引，**不清 pending**。
+  Future<void> confirmSuccess() async {
+    await NotificationService().cancelNotification(notifIdAvailable);
     _logger.info(
-      'Installing update $version from $filePath',
+      'Platform action succeeded; pending kept until version change or explicit confirmation',
       tag: 'UpdateNotification',
     );
+  }
 
+  /// 用户明确点「已完成安装」。高1：必须确认**版本真的变了**才能清 pending，
+  /// 否则点一下按钮就抹掉唯一一份已下载包，6h 冷却内既无 pending 又无缓存，
+  /// 强制更新被彻底绕过。返回 false 时调用方必须保留/重显强制框。
+  /// 中3：清 pending 时同时清空内存队列，避免排队的第二层对话框继续弹出。
+  Future<bool> confirmInstalled() async {
+    final pending = await _downloads.readPending();
+    if (pending == null) {
+      await clearPayloadForYanked();
+      return true;
+    }
+    final VersionInfo target;
     try {
-      if (Platform.isAndroid) {
-        // 通过系统包安装器安装 APK
-        await OpenFile.open(filePath);
-      } else if (Platform.isIOS) {
-        // iOS 只能跳转到 App Store，不允许 sideload
-        final updateInfo = _pendingUpdateInfo;
-        final storeUrl = updateInfo?.downloadUrl ?? 'itms-apps://';
-        final uri = Uri.parse(storeUrl);
-        if (await canLaunchUrl(uri)) {
-          await launchUrl(uri, mode: LaunchMode.externalApplication);
-        }
-      } else if (Platform.isMacOS) {
-        // 打开 .dmg / .pkg / .zip
-        await Process.run('open', [filePath]);
-      } else if (Platform.isWindows) {
-        // 启动安装程序后退出 app
-        await Process.start(
-          filePath,
-          [],
-          mode: ProcessStartMode.detached,
-          runInShell: true,
-        );
-        exit(0);
-      } else if (Platform.isLinux) {
-        // 赋可执行权限再运行（.AppImage 或自定义安装脚本）
-        await Process.run('chmod', ['+x', filePath]);
-        await Process.start(
-          filePath,
-          [],
-          mode: ProcessStartMode.detached,
-        );
-        exit(0);
-      }
-    } catch (e, stack) {
-      _logger.error(
-        'Failed to launch installer',
+      target = VersionInfo.parse(pending.fullVersion);
+    } on FormatException {
+      return false;
+    }
+    final VersionInfo current;
+    try {
+      current = await getIt<UpdateService>().getCurrentVersion();
+    } catch (e) {
+      _logger.warning('Cannot confirm install without current version: $e',
+          tag: 'UpdateNotification');
+      return false;
+    }
+    if (current.compareTo(target) < 0) {
+      _logger.warning(
+        'Install confirmation rejected: current=$current < pending=$target',
         tag: 'UpdateNotification',
-        error: e,
-        stackTrace: stack,
       );
+      return false;
+    }
+    await _downloads.clearPending();
+    await clearPayloadForYanked();
+    _logger.info('Version changed to $current, pending cleared',
+        tag: 'UpdateNotification');
+    return true;
+  }
+
+  /// iOS：短路到商店；只接受独立白名单里的商店地址并持久化真正的 storeUrl。
+  Future<bool> openStore(String storeUrl) async {
+    if (!isAllowedStoreUrl(storeUrl)) {
+      _logger.warning('Rejected unsafe store URL: $storeUrl',
+          tag: 'UpdateNotification');
+      return false;
+    }
+    final uri = Uri.parse(storeUrl);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(prefStoreUrlKey, storeUrl);
+    try {
+      return await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (e) {
+      _logger.warning('launchUrl failed: $e', tag: 'UpdateNotification');
+      return false;
     }
   }
 
-  // ==================== 下载 ====================
+  Future<String?> readStoreUrl() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(prefStoreUrlKey);
+  }
 
-  /// 将更新包下载到应用临时目录，返回文件绝对路径。
-  Future<String> _downloadToTemp(
-    String url,
-    String version, {
-    void Function(int received, int? total)? onProgress,
+  /// 通知点击后 UI 层可以用它直接跳商店。N11：只用当前签名清单里的
+  /// storeUrl，不回退到没有版本绑定的陈旧 `prefStoreUrlKey`。
+  Future<bool> routeIosStore(UpdateInfo info) async {
+    if (!isAllowedStoreUrl(info.downloadUrl)) return false;
+    return openStore(info.downloadUrl);
+  }
+
+  // ==================== SharedPreferences ====================
+
+  Future<void> _saveNotificationPayload(
+    UpdateInfo info, {
+    required bool mandatory,
   }) async {
-    final tempDir = await getTemporaryDirectory();
-    final fileName = _fileNameFromUrl(url, version);
-    final file = File('${tempDir.path}/$fileName');
-
-    // 如果已存在同名文件，直接复用（断点续传简化版）
-    if (await file.exists()) {
-      return file.path;
-    }
-
-    final client = http.Client();
-    try {
-      final request = http.Request('GET', Uri.parse(url));
-      final response = await client.send(request);
-
-      if (response.statusCode != 200) {
-        throw Exception('HTTP ${response.statusCode}');
-      }
-
-      final total = response.contentLength;
-      int received = 0;
-      final sink = file.openWrite();
-
-      try {
-        await for (final chunk in response.stream) {
-          sink.add(chunk);
-          received += chunk.length;
-          onProgress?.call(received, total);
-        }
-      } finally {
-        await sink.close();
-      }
-
-      return file.path;
-    } finally {
-      client.close();
-    }
-  }
-
-  /// 从下载 URL 派生文件名，不可解析时使用版本号兜底。
-  String _fileNameFromUrl(String url, String version) {
-    try {
-      final segments = Uri.parse(url).pathSegments;
-      if (segments.isNotEmpty && segments.last.contains('.')) {
-        return segments.last;
-      }
-    } catch (_) {}
-    return 'shepaw_$version';
-  }
-
-  // ==================== SharedPreferences 辅助 ====================
-
-  Future<void> _declineVersion(String version) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefDeclinedVersion, version);
-    await UpdateService().loadBadgeState();
-    _logger.info('Version $version permanently declined', tag: 'UpdateNotification');
-  }
-
-  Future<String?> _getDeclinedVersion() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_prefDeclinedVersion);
-  }
-
-  Future<void> _savePending(String filePath, String version) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefPendingPath, filePath);
-    await prefs.setString(_prefPendingVersion, version);
-  }
-
-  Future<String?> _getPendingPath() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_prefPendingPath);
-  }
-
-  Future<String?> _getPendingVersion() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_prefPendingVersion);
-  }
-
-  Future<void> _clearPending() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_prefPendingPath);
-    await prefs.remove(_prefPendingVersion);
-  }
-}
-
-// ==================== 内部枚举与对话框 ====================
-
-enum _UpdateDialogResult { accept, decline, later }
-
-/// 更新提示对话框（同意下载 / 拒绝 / 稍后）
-class _UpdatePromptDialog extends StatelessWidget {
-  final UpdateInfo info;
-
-  const _UpdatePromptDialog({required this.info});
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final isMandatory = info.isMandatory;
-
-    return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      title: Row(
-        children: [
-          Icon(
-            isMandatory ? Icons.system_update : Icons.system_update_alt,
-            color: isMandatory ? colorScheme.error : colorScheme.primary,
-            size: 24,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              isMandatory ? l10n.update_mandatoryTitle : l10n.update_available,
-              style: theme.textTheme.titleMedium,
-            ),
-          ),
-        ],
-      ),
-      content: SizedBox(
-        width: 400,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              l10n.update_availableVersion(info.version),
-              style: theme.textTheme.bodyLarge
-                  ?.copyWith(fontWeight: FontWeight.w500),
-            ),
-            if (isMandatory) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: colorScheme.errorContainer.withAlpha(77),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  l10n.update_mandatoryMessage(info.version),
-                  style: theme.textTheme.bodySmall
-                      ?.copyWith(color: colorScheme.error),
-                ),
-              ),
-            ],
-            if (info.description.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              Text(
-                l10n.update_releaseNotes,
-                style: theme.textTheme.labelLarge
-                    ?.copyWith(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 6),
-              Container(
-                constraints: const BoxConstraints(maxHeight: 140),
-                decoration: BoxDecoration(
-                  color: colorScheme.surfaceContainerHighest.withAlpha(102),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(10),
-                  child: Text(info.description,
-                      style: theme.textTheme.bodySmall),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-      actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-      actions: [
-        if (!isMandatory) ...[
-          TextButton(
-            onPressed: () =>
-                Navigator.of(context).pop(_UpdateDialogResult.decline),
-            child: Text(
-              l10n.update_action_decline,
-              style: TextStyle(color: colorScheme.error),
-            ),
-          ),
-          TextButton(
-            onPressed: () =>
-                Navigator.of(context).pop(_UpdateDialogResult.later),
-            child: Text(l10n.update_action_installLater),
-          ),
-        ],
-        FilledButton.icon(
-          onPressed: () =>
-              Navigator.of(context).pop(_UpdateDialogResult.accept),
-          icon: const Icon(Icons.download, size: 18),
-          label: Text(l10n.update_action_accept),
-        ),
-      ],
+    await prefs.setString(
+      prefNotificationPayloadKey,
+      jsonEncode(<String, dynamic>{
+        'info': info.toJson(),
+        // 只作展示/诊断提示；恢复时会用 getCurrentVersion() 重算，绝不信任它。
+        _payloadMandatoryKey: mandatory,
+      }),
     );
+  }
+
+  /// 返回清单原始 JSON（兼容旧版直接写 info.toJson() 的 payload）。
+  /// 以 SharedPreferences 为唯一权威：任何服务清掉该键后立即失效，
+  /// 不再保留可能被漏清的内存副本（N1）。
+  Future<Map<String, dynamic>?> _readNotificationPayload() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(prefNotificationPayloadKey);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      final inner = decoded['info'];
+      return inner is Map
+          ? Map<String, dynamic>.from(inner)
+          : decoded;
+    } catch (e) {
+      _logger.warning('Malformed notification payload: $e',
+          tag: 'UpdateNotification');
+      await prefs.remove(prefNotificationPayloadKey);
+      return null;
+    }
   }
 }

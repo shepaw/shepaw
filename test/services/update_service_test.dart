@@ -3,6 +3,8 @@ import 'package:shepaw/models/update_model.dart';
 import 'package:shepaw/services/update_checksum.dart';
 import 'package:shepaw/services/update_service.dart';
 
+import 'update_test_helpers.dart';
+
 void main() {
   group('UpdateService.resolveCheckUri', () {
     test('substitutes platform and appends version query', () {
@@ -35,28 +37,32 @@ void main() {
     });
   });
 
-  group('UpdateInfo static manifest', () {
-    test('parses the sideload JSON fields the client actually reads', () {
-      final info = UpdateInfo.fromJson({
-        'version': '1.0.23',
-        'buildNumber': '1',
-        'description': 'notes',
-        'isMandatory': false,
-        'releaseDate': '2026-09-12T16:00:00Z',
-        'downloadUrl':
-            'https://release.shepaw.com/download/shepaw-1.0.23-android-release.apk',
-        'fileSize': 10,
-        'checksum':
-            'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-      });
+  group('UpdateInfo v2 静态清单', () {
+    test('解析全部 v2 字段并按完整版本串比较', () {
+      final info = UpdateInfo.fromJson(
+        baseV2Manifest()
+          ..['signature'] = 'ed25519:AAAA'
+          ..['version'] = '1.0.23'
+          ..['buildNumber'] = '2',
+      );
 
       expect(info.version, '1.0.23');
-      expect(info.downloadUrl.contains('android-release.apk'), isTrue);
-      expect(info.checksum!.startsWith('sha256:'), isTrue);
+      expect(info.downloadUrl.contains('macos-universal.tar.gz'), isTrue);
+      expect(info.checksum.startsWith('sha256:'), isTrue);
+      expect(info.seq, 2);
+      expect(info.rollout, 100);
+      expect(info.yanked, isFalse);
+      expect(info.toJson()['buildNumber'], '2');
+      expect(info.toJson()['seq'], 2);
 
-      final current = VersionInfo.parse('1.0.22+1');
-      final latest = VersionInfo.parse('${info.version}+1');
+      final current = VersionInfo.parse('1.0.22+9');
+      final latest = VersionInfo.parse(info.fullVersion);
       expect(current.isLowerThan(latest), isTrue);
+      // 同版本不同 build 也算更新。
+      expect(
+        VersionInfo.parse('1.0.23+1').isLowerThan(latest),
+        isTrue,
+      );
     });
   });
 
@@ -74,14 +80,20 @@ void main() {
       );
     });
 
-    test('skips verification when checksum is omitted', () {
-      expect(UpdateChecksum.matchesBytes([1, 2, 3], null), isTrue);
-      expect(UpdateChecksum.matchesBytes([1, 2, 3], ''), isTrue);
+    test('缺 checksum 一律拒绝（v2 不再视为通过）', () {
+      expect(UpdateChecksum.matchesBytes([1, 2, 3], null), isFalse);
+      expect(UpdateChecksum.matchesBytes([1, 2, 3], ''), isFalse);
+      expect(UpdateChecksum.skipWhenMissing, isFalse);
     });
 
     test('rejects a malformed checksum', () {
       expect(UpdateChecksum.parseExpectedHex('md5:abc'), isNull);
+      expect(UpdateChecksum.parseExpectedHex('a' * 64), isNull);
       expect(UpdateChecksum.matchesBytes([1], 'not-a-hash'), isFalse);
+      expect(
+        () => UpdateChecksum.requireValidChecksum(null),
+        throwsA(isA<Exception>()),
+      );
     });
   });
 }

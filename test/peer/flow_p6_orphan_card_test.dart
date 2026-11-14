@@ -404,6 +404,36 @@ void main() {
       );
     });
 
+    test('judge / plan 裁决卡（flowhuman-）也是 flow 卡', () {
+      // 已落库的 deferred 卡会剥掉 channel_id，只剩 request_id / approval_id，
+      // 两者都是 flowhuman-<run>-<key>-<gen>。
+      const id = 'flowhuman-run-1-work-1a2b3c';
+      expect(isFlowFormCard(requestId: id), isTrue);
+      expect(isFlowFormCard(approvalId: id), isTrue);
+      expect(isFlowFormCard(requestId: id, approvalId: id), isTrue);
+      expect(
+        isFlowDeferredFormCard(
+          {
+            'request_id': id,
+            'approval_id': id,
+            'form_id': id,
+          },
+          id,
+        ),
+        isTrue,
+      );
+      // 老帧：channel_id 还在也认。
+      expect(
+        isFlowFormCard(channelId: 'flow_deadbe12_she', approvalId: id),
+        isTrue,
+      );
+      // 普通 DM 卡不受影响。
+      expect(
+        isFlowFormCard(requestId: 'ask-xyz', approvalId: 'ask-xyz'),
+        isFalse,
+      );
+    });
+
     test('普通 DM 卡照旧补那一轮', () {
       expect(
         isFlowFormCard(

@@ -108,7 +108,10 @@ class AppBootstrap {
     // 监听网络变化：切网后主动重连隧道与 P2P 连接，避免半开连接拖到活性超时
     NetworkMonitorService().init();
     await NotificationService().init();
-    UpdateNotificationService().init(navigatorKey: navigatorKey);
+    // 更新通知不再持有 navigatorKey：只注册通知点击回调并恢复冷启动 payload，
+    // 真正的应用内弹窗由 UI 层订阅 UpdateNotificationService.requests 决定。
+    getIt<UpdateNotificationService>().init();
+    await getIt<UpdateNotificationService>().restoreFromLaunchDetails();
     ChatNavigationService.instance.init(navigatorKey: navigatorKey);
     // 聊天消息通知的点击：payload 里带频道 id，点了要能回到那个会话。
     ChatMessageNotification.ensureInitialized();

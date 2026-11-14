@@ -15,11 +15,16 @@
 #   --release | --debug     Build mode (default: --release)
 #   --clean                 flutter clean before build
 #   --skip-pub-get          Skip flutter pub get
+#   --skip-cli-build        Skip rebuilding the Rust CLI for macOS
 #   --out <dir>             Output directory (default: dist)
 #   -h | --help             Show help
 #
 # Note: Windows desktop cannot be cross-compiled. Build on a Windows host
 # (with Visual Studio) after `flutter create --platforms=windows .`.
+#
+# macOS release artifacts are universal (x86_64 + arm64): both the Flutter app
+# and the bundled shepaw CLI. Release builds rebuild both Rust targets, merge
+# them with lipo, and fail if either slice is missing.
 
 set -euo pipefail
 
@@ -63,13 +68,20 @@ Options:
   --release | --debug     Build mode (default: --release)
   --clean                 flutter clean before build
   --skip-pub-get          Skip flutter pub get
+  --skip-cli-build        macOS: reuse existing shepaw CLI binaries (no cargo build)
   --out <dir>             Output directory (default: dist)
   -h | --help             Show help
+
+macOS CLI env overrides:
+  SHEPAW_CLI_DIR=<dir>          shepaw-cli checkout (auto-detected otherwise)
+  SHEPAW_CLI_TARGET_DIR=<dir>   cargo target dir (default: <cli>/target)
+  SHEPAW_CLI_BIN=<file>         prebuilt universal CLI; skips the cargo build
 
 Examples:
   ./build_all.sh macos
   ./build_all.sh android --debug
   ./build_all.sh all --clean --out releases
+  ./build_all.sh macos --skip-cli-build
 EOF
 }
 
@@ -77,8 +89,10 @@ EOF
 BUILD_MODE="release"
 DO_CLEAN=0
 SKIP_PUB_GET=0
+SKIP_CLI_BUILD=0
 OUTPUT_DIR="dist"
 RAW_TARGETS=""
+MACOS_ARCH_SUMMARY=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -87,6 +101,7 @@ while [[ $# -gt 0 ]]; do
     --debug)   BUILD_MODE="debug"; shift ;;
     --clean)   DO_CLEAN=1; shift ;;
     --skip-pub-get) SKIP_PUB_GET=1; shift ;;
+    --skip-cli-build) SKIP_CLI_BUILD=1; shift ;;
     --out)
       [[ $# -ge 2 ]] || die "--out requires a directory"
       OUTPUT_DIR="$2"
@@ -221,6 +236,133 @@ find_macos_app() {
   app="$(find "$release_dir" -maxdepth 1 -type d -name '*.app' 2>/dev/null | head -1 || true)"
   [[ -n "$app" ]] || return 1
   echo "$app"
+}
+
+# Locate the shepaw-cli (Rust host) checkout. Works from the main App tree and
+# from .claude/worktrees/<name>/ checkouts, where ../shepaw-cli is not a sibling.
+find_cli_repo() {
+  if [[ -n "${SHEPAW_CLI_DIR:-}" && -f "$SHEPAW_CLI_DIR/Cargo.toml" ]]; then
+    printf '%s' "$SHEPAW_CLI_DIR"
+    return 0
+  fi
+  local d="$ROOT_DIR" i
+  for i in 1 2 3 4 5; do
+    d="$(dirname "$d")"
+    if [[ -f "$d/shepaw-cli/Cargo.toml" ]]; then
+      printf '%s' "$d/shepaw-cli"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Release macOS artifacts are universal (Xcode ARCHS_STANDARD = x86_64 + arm64),
+# and the update manifest ships a single tar.gz to every Mac. The bundled Rust
+# CLI must have both slices too, otherwise Intel Macs cannot exec the host.
+# Build both targets here instead of relying on stale/manual binaries.
+CLI_TMP_BIN=""
+cleanup_cli_tmp() {
+  if [[ -n "$CLI_TMP_BIN" && -f "$CLI_TMP_BIN" ]]; then
+    rm -f "$CLI_TMP_BIN"
+  fi
+}
+trap cleanup_cli_tmp EXIT
+
+prepare_macos_cli() {
+  # Xcode Debug sets ONLY_ACTIVE_ARCH=YES, so debug builds are single-arch.
+  [[ "$BUILD_MODE" == "release" ]] || return 0
+
+  if [[ -n "${SHEPAW_CLI_BIN:-}" && -f "$SHEPAW_CLI_BIN" ]]; then
+    info "Using SHEPAW_CLI_BIN=$SHEPAW_CLI_BIN (skip CLI rebuild)"
+    return 0
+  fi
+  if [[ "$SKIP_CLI_BUILD" -eq 1 ]]; then
+    info "Skipping shepaw CLI rebuild (--skip-cli-build; bundle_cli.sh uses existing binaries)"
+    return 0
+  fi
+
+  require_cmd cargo
+  require_cmd lipo
+  if command -v rustup >/dev/null 2>&1; then
+    local installed
+    installed="$(rustup target list --installed 2>/dev/null || true)"
+    for target in aarch64-apple-darwin x86_64-apple-darwin; do
+      if ! echo "$installed" | grep -qx "$target"; then
+        error "Rust target $target is not installed. Run: rustup target add $target"
+        return 1
+      fi
+    done
+  fi
+
+  local cli_repo
+  if ! cli_repo="$(find_cli_repo)"; then
+    error "shepaw-cli checkout not found. Set SHEPAW_CLI_DIR=/path/to/shepaw-cli"
+    return 1
+  fi
+  local target_dir="${SHEPAW_CLI_TARGET_DIR:-$cli_repo/target}"
+  info "Building shepaw CLI for aarch64 + x86_64 in $cli_repo (target dir: $target_dir)..."
+  if ! (
+    cd "$cli_repo"
+    export CARGO_TARGET_DIR="$target_dir"
+    cargo build --release --target aarch64-apple-darwin
+    cargo build --release --target x86_64-apple-darwin
+  ); then
+    error "cargo build failed for one of the macOS targets"
+    return 1
+  fi
+
+  local arm="$target_dir/aarch64-apple-darwin/release/shepaw"
+  local x64="$target_dir/x86_64-apple-darwin/release/shepaw"
+  [[ -f "$arm" && -f "$x64" ]] || {
+    error "Rust CLI binaries missing after cargo build ($arm / $x64)"
+    return 1
+  }
+  lipo -info "$arm" 2>/dev/null | grep -q 'arm64' || {
+    error "$arm has no arm64 slice"; return 1
+  }
+  lipo -info "$x64" 2>/dev/null | grep -q 'x86_64' || {
+    error "$x64 has no x86_64 slice"; return 1
+  }
+
+  CLI_TMP_BIN="$(mktemp "${TMPDIR:-/tmp}/shepaw-universal.XXXXXX")"
+  lipo -create -output "$CLI_TMP_BIN" "$arm" "$x64" || {
+    error "lipo -create failed"; return 1
+  }
+  export SHEPAW_CLI_BIN="$CLI_TMP_BIN"
+  info "Universal CLI ready: $(lipo -info "$CLI_TMP_BIN")"
+}
+
+# Fail the release build instead of shipping an app whose Intel slice cannot
+# exec the bundled host CLI (Rosetta 2 translates x86_64 -> arm64, not back).
+verify_macos_arch() {
+  local app="$1" main_bin cli
+  main_bin="$(find "$app/Contents/MacOS" -maxdepth 1 -type f 2>/dev/null | head -1 || true)"
+  cli="$app/Contents/Resources/shepaw"
+  [[ -f "$main_bin" ]] || { error "Cannot find executable under $app/Contents/MacOS"; return 1; }
+  if [[ ! -f "$cli" ]]; then
+    if [[ "$BUILD_MODE" == "release" ]]; then
+      error "Bundled CLI missing: $cli"
+      return 1
+    fi
+    warn "Bundled CLI missing (debug build); skipping arch verification."
+    return 0
+  fi
+
+  local main_arch cli_arch
+  main_arch="$(lipo -info "$main_bin" 2>/dev/null || echo unknown)"
+  cli_arch="$(lipo -info "$cli" 2>/dev/null || echo unknown)"
+  MACOS_ARCH_SUMMARY="app=[$main_arch] cli=[$cli_arch]"
+  info "macOS slices — $MACOS_ARCH_SUMMARY"
+
+  if [[ "$BUILD_MODE" == "release" ]]; then
+    echo "$main_arch" | grep -q 'x86_64' || { error "Release macOS app is missing x86_64 (Intel): $main_arch"; return 1; }
+    echo "$main_arch" | grep -q 'arm64'  || { error "Release macOS app is missing arm64: $main_arch"; return 1; }
+    echo "$cli_arch"  | grep -q 'x86_64' || { error "Bundled CLI is missing x86_64 (Intel): $cli_arch"; return 1; }
+    echo "$cli_arch"  | grep -q 'arm64'  || { error "Bundled CLI is missing arm64: $cli_arch"; return 1; }
+    success "Universal macOS artifact verified (x86_64 + arm64)"
+  else
+    warn "Debug macOS build is single-arch by ONLY_ACTIVE_ARCH=YES; not for distribution."
+  fi
 }
 
 read_apple_prop() {
@@ -434,6 +576,8 @@ EOF
     info "Building macOS unsigned / ad-hoc (no DEVELOPMENT_TEAM). Set data/apple.properties for Developer ID."
   fi
 
+  prepare_macos_cli || return 1
+
   flutter build macos "--${BUILD_MODE}"
 
   local app
@@ -441,7 +585,8 @@ EOF
     die "macOS .app not found under build/macos/Build/Products/Release"
   fi
   "$ROOT_DIR/tool/bundle_cli.sh" --mode "$BUILD_MODE" "$app" \
-    || die "Failed to bundle shepaw CLI into $app"
+    || { error "Failed to bundle shepaw CLI into $app"; return 1; }
+  verify_macos_arch "$app" || return 1
   local app_name
   app_name="$(basename "$app")"
   if [[ -n "$team" ]]; then
@@ -485,6 +630,9 @@ write_report() {
     echo "targets:  $TARGETS"
     echo "host:     $(uname -a)"
     echo "flutter:  $(flutter --version 2>/dev/null | head -1)"
+    if [[ -n "$MACOS_ARCH_SUMMARY" ]]; then
+      echo "macos arch: $MACOS_ARCH_SUMMARY"
+    fi
     echo ""
     echo "artifacts:"
     ls -lh "$OUTPUT_DIR" 2>/dev/null || true

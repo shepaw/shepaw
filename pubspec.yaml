@@ -43,7 +43,8 @@ dependencies:
   flutter_secure_storage: ^9.0.0
   local_auth: ^2.1.8
   # Noise Protocol (E2E encryption with ACP agents) — X25519 + ChaCha20-Poly1305 + SHA-256
-  cryptography: ^2.7.0
+  # 更新清单 v2 的 Ed25519 验签也用这个包（契约见 docs/release/MANIFEST_V2.md）。
+  cryptography: ^2.9.0
   
   # 工具
   uuid: ^4.3.3

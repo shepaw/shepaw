@@ -13,6 +13,9 @@ import 'services/contacts_directory.dart';
 import 'services/message_collapse_preference.dart';
 import 'services/composer_draft_service.dart';
 import 'services/session/last_activated_session_store.dart';
+import 'services/update_notification_service.dart';
+import 'services/update_secure_download.dart';
+import 'services/update_service.dart';
 import 'services/vision/reference_album_service.dart';
 import 'peer/services/hub_event_client.dart';
 import 'peer/services/hub_group_registry.dart';
@@ -39,6 +42,16 @@ void setupServiceLocator() {
   // 全局 Navigator Key（用于在任意位置弹出对话框 / 导航）
   getIt.registerSingleton<GlobalKey<NavigatorState>>(
     GlobalKey<NavigatorState>(),
+  );
+
+  // 更新链路：检查决策 / 通知与 UI 跳转 / 唯一下载实现。
+  // 这些类本身也是构造单例，这里统一成 DI 入口供新增代码用 getIt<T>()。
+  getIt.registerLazySingleton<UpdateService>(() => UpdateService());
+  getIt.registerLazySingleton<UpdateNotificationService>(
+    () => UpdateNotificationService(),
+  );
+  getIt.registerLazySingleton<UpdateSecureDownload>(
+    () => UpdateSecureDownload(),
   );
 
   // 核心单例服务：这些类本身即为构造单例，这里统一为 DI 获取入口，

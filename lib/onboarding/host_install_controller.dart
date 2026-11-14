@@ -176,6 +176,13 @@ class DefaultCliHostInstaller implements CliHostInstaller {
   @override
   Future<String?> install() async {
     final bundled = await CliBundle.sync();
+    if (bundled.isFailed) {
+      // 评审 F5：替换失败（已回滚或未装成）时不能继续拿同一个 binary 去
+      // detect / 返回版本号，否则会把一个坏掉的 CLI 当成装好了。
+      throw HostInstallException(
+        '替换内置 CLI 失败: ${bundled.warning ?? '未知原因'}',
+      );
+    }
     final binary = bundled.binary ?? await CliHost.resolveBinary();
     if (binary == null) {
       throw const HostInstallException('没有找到 shepaw，也没能装上');

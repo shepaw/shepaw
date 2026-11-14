@@ -112,7 +112,15 @@ Future<void> main(List<String> args) async {
       if (CliHost.localCliSupported) {
         try {
           final bundled = await CliBundle.sync();
-          if (bundled.warning != null) {
+          if (bundled.isFailed) {
+            // 评审 F5：failed 必须给出可见告警，不能当普通 path 提示带过；
+            // 后续启动编排也不能假定内置 CLI 已经就绪。
+            LoggerService().warning(
+              'cli bundle 替换失败（action=failed）: '
+              '${bundled.warning ?? '未知原因'}',
+              tag: 'CliBundle',
+            );
+          } else if (bundled.warning != null) {
             LoggerService().warning(
               'cli bundle path: ${bundled.warning}',
               tag: 'CliBundle',
