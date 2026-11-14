@@ -33,6 +33,7 @@ void main() {
 
     tearDown(() async {
       svc.debugSendControlOverride = null;
+      svc.debugExpectCardAck = false;
       await svc.cancelInflightTurnsForChannel('ch-deferred');
     });
 
@@ -142,6 +143,69 @@ void main() {
       expect(sent.single['content'], {'port': '3000'});
       // 主机据此拒绝「在别的会话提交这张卡」。
       expect(sent.single['channel_id'], 'dm_remote-agent_user_1');
+    });
+
+    test('主机先广播收场帧再回 ack，作答仍要另开回合', () async {
+      const requestId = 'req-deferred-close-before-ack';
+      const approvalId = 'appr-deferred-close-before-ack';
+      svc.debugInjectControlForTest(
+        'agent_form_req',
+        formFrame(requestId: requestId, approvalId: approvalId),
+        peerId: 'peer-1',
+      );
+      svc.debugInjectControlForTest(
+        'agent_form_deferred',
+        deferredFrame(requestId: requestId, approvalId: approvalId),
+        peerId: 'peer-1',
+      );
+      await pumpEventQueue();
+
+      svc.debugExpectCardAck = true;
+      final closedEvents = <({String approvalId, String reason})>[];
+      final closedSub = svc.interactionClosedEvents.listen(closedEvents.add);
+      addTearDown(closedSub.cancel);
+      svc.debugSendControlOverride = (peerId, json) async {
+        if (json['type'] == 'agent_form_resp') {
+          // 主机收下 deferred 卡的答案时先广播收场帧（reason=
+          // answered_elsewhere），再给作答这台回 ack。收场帧会走
+          // _applyInteractionClosed，不能让它把续跑判定抹掉。
+          svc.debugInjectControlForTest(
+            'agent_interaction_closed',
+            {
+              'approval_id': approvalId,
+              'request_id': requestId,
+              'reason': 'answered_elsewhere',
+            },
+            peerId: peerId,
+          );
+          svc.debugInjectControlForTest(
+            'agent_card_resp_ack',
+            {
+              'type': 'agent_card_resp_ack',
+              'approval_id': approvalId,
+              'ok': true,
+              'reason': 'ok',
+            },
+            peerId: peerId,
+          );
+        }
+        return true;
+      };
+
+      final wasDeferred = await svc.submitForm(
+        peerId: 'peer-1',
+        approvalId: approvalId,
+        values: const {'port': '3000'},
+        hostChannelId: 'dm_remote-agent_user_1',
+      );
+      expect(
+        wasDeferred,
+        isTrue,
+        reason: '收场帧先到不该让 App 以为答案已经进了旧回合',
+      );
+      // 作答这台不该收到「已在别处作答」的作废提示：卡片由提交路径收尾。
+      await pumpEventQueue();
+      expect(closedEvents, isEmpty);
     });
 
     test('拒绝只发一条 decline，不开新回合', () async {
