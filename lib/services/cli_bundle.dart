@@ -816,7 +816,8 @@ class CliBundle {
   }
 
   /// 替换顺序：写临时文件 → 校验 → 原子 rename → 由调用方重启。
-  /// 临时/备份文件用双方统一命名（评审 F7/C2），前缀取 `p.basename(dest.path)`。
+  /// 临时/备份文件用双方统一命名（评审 F7/C2）：固定 `shepaw.` 前缀，
+  /// 不随可执行文件名变化（Windows 上 exe 是 `shepaw.exe` 也仍用 `shepaw.`）。
   static Future<void> _replaceExecutable(
     File source,
     File dest,
@@ -1104,8 +1105,8 @@ class _BackupEntry {
 /// 在持有 OS 独占锁期间清理 / 恢复上一次崩溃留下的临时/备份文件，对齐 Rust
 /// `update.rs:cleanup_stale_backups`（评审 F3/C2/C3）：
 /// - 只认 `isCliBackupName` 严格命名（固定 `shepaw.` 前缀，与 Rust 一致）；
-/// - target 缺失时按 mtime 取**最新** `.prev` rename 回 target 并 chmod 755
-///   （无 `.prev` 时用最新非空 `.tmp` 兜底），避免 `plan=install` 用旧内置包降级；
+/// - target 缺失时按 mtime 取**最新** `.prev` rename 回 target 并 chmod 755，
+///   绝不从半成品 `.tmp` 恢复，避免 `plan=install` 用旧内置包降级；
 /// - 其余 `.prev` 一律删（不留 10 分钟差异），`.tmp` 显式告警、不静默删；
 /// - 不再声称「保留 .prev 供下次恢复」却无恢复代码：要么现在恢复，要么删除。
 Future<CliBackupCleanup> cleanupStaleCliBackups(
