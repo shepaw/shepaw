@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 2,
+  "channel": "stable",
+  "platform": "macos",
+  "arch": "universal",
+  "version": "1.0.24",
+  "buildNumber": "2",
+  "seq": 42,
+  "releaseDate": "2026-11-14T00:00:00Z",
+  "expiry": "2027-11-14T00:00:00Z",
+  "downloadUrl": "https://release.shepaw.com/download/shepaw-1.0.24-macos-release.tar.gz",
+  "fileSize": 12345678,
+  "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "isMandatory": false,
+  "rollout": 100,
+  "yanked": false,
+  "minSupportedVersion": "1.0.20",
+  "minCliVersion": "0.1.2",
+  "description": "Tri-language signature fixture",
+  "minMacOSVersion": "10.15",
+  "minAndroidSdk": 21
+}

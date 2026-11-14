@@ -760,10 +760,16 @@ class _CommandRow extends StatelessWidget {
   }
 }
 
-/// 安装命令。Windows 走 PowerShell，其余走 install.sh。
-String cliInstallCommand() {
-  if (Platform.isWindows) {
-    return 'irm https://release.shepaw.com/install.ps1 | iex';
-  }
-  return 'curl -fsSL https://release.shepaw.com/install.sh | sh';
-}
+/// 一键安装命令：Windows 走 PowerShell，其余走 **bash**（脚本用了
+/// `set -o pipefail`/`[[ =~ ]]`/`BASH_REMATCH`/进程替换，`/bin/sh` 是 dash 的
+/// Linux 发行版上 `| sh` 会直接语法错误）。
+///
+/// 脚本由 shepaw.com 托管（见 website README / Caddyfile），不是 release 站；
+/// `https://release.shepaw.com/install.sh` 会 404，`curl -f` 退出 22 而 shell
+/// 收到空输入会静默成功，用户会误以为装好了。纯函数便于单测两个平台。
+String installCommandFor({required bool isWindows}) => isWindows
+    ? 'irm https://shepaw.com/install.ps1 | iex'
+    : 'curl -fsSL https://shepaw.com/install | bash';
+
+String cliInstallCommand() =>
+    installCommandFor(isWindows: Platform.isWindows);

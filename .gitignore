@@ -58,3 +58,7 @@ test/widgets/failures/
 
 # 本机 ACP sandbox 配置（不入库）
 .zcode/
+
+# 发布脚本（tool/*.py）运行时生成的字节码
+__pycache__/
+*.pyc

@@ -63,6 +63,53 @@ Flutter **不支持**从 macOS / Linux 交叉编译 Windows 桌面包。请在 *
 
 打好 macOS / Android 旁加载包之后，用静态 JSON 发布更新清单，见 [`docs/UPDATE_RELEASE.md`](docs/UPDATE_RELEASE.md)。
 
+## 发布更新（v2 清单）
+
+构建完成后不要手工拼 JSON；清单必须带 Ed25519 签名并通过发布门禁：
+
+```bash
+# 0) CLI 版本声明文件：四个目标都必须是同一个严格 x.y.z（来自 CLI 二进制 --version）。
+#    版本权威是 CLI 自己的 --version，绝不取 pubspec.yaml 的 App 版本。
+cat > dist/cli-version.txt <<'EOF'
+0.1.2
+EOF
+
+# 1) App 清单：精确匹配 dist/shepaw-<version>-*-release.*，缺任一声明平台即失败
+tool/write_update_manifest.sh --seq 24 --platforms android,macos \
+  --min-supported-version 1.0.18 --notes "修复更新安装"
+
+# 2) 独立 CLI 四目标清单：显式给出四个二进制（缺任一目标即失败）
+SHEPAW_CLI_BIN_MACOS_AARCH64=/path/to/aarch64-apple-darwin/release/shepaw \
+SHEPAW_CLI_BIN_MACOS_X86_64=/path/to/x86_64-apple-darwin/release/shepaw \
+SHEPAW_CLI_BIN_WINDOWS_X86_64=/path/to/x86_64-pc-windows-msvc/release/shepaw.exe \
+SHEPAW_CLI_BIN_LINUX_X86_64=/path/to/x86_64-unknown-linux-gnu/release/shepaw \
+  tool/write_cli_manifests.sh --seq 24 --dist dist \
+    --cli-version-file dist/cli-version.txt
+
+# 3) 离线门禁：默认要求 App(--platforms) + 4 份 CLI 清单齐全、同批 seq 一致且递增
+tool/verify_release.sh --dist dist --min-seq 23 \
+  --cli-version-file dist/cli-version.txt
+
+# 只发 App、本次不发 CLI 时，必须显式声明（且 dist/update 里不能残留旧 CLI 清单）
+# tool/verify_release.sh --dist dist --min-seq 23 --no-expect-cli
+
+# 4) 上传（内部强制复跑校验）/ 上传后线上冒烟
+tool/publish_release.sh --tag 1.0.23 --dist dist --min-seq 23 \
+  --cli-version-file dist/cli-version.txt
+tool/verify_release.sh --dist dist --min-seq 23 \
+  --cli-version-file dist/cli-version.txt --online
+```
+
+`seq` 必须大于上一次发布（客户端持久化「已见最大 seq」），提高灰度比例也要换更大的
+seq。**声明 iOS 时**，`--platforms` 的完整取值必须同时传给生成器、verify、publish 和
+`--online` 四步（否则门禁会把 `latest-ios.json` 判为遗留清单），并加
+`--store-url https://apps.apple.com/...`；iOS store 清单不下载产物。
+私钥放在 `data/update_signing_key.pem`（不入库）或 CI secret `UPDATE_SIGNING_KEY`；
+`tool/setup_update_signing.sh` 必须显式选 `--import <既有私钥>` 或
+`--force --confirm-rotation`（轮换会让所有在服清单立即失效）。字段契约见
+[`docs/release/MANIFEST_V2.md`](docs/release/MANIFEST_V2.md)，完整流程见
+[`docs/UPDATE_RELEASE.md`](docs/UPDATE_RELEASE.md)。
+
 ## 常用选项
 
 | 选项 | 含义 |

@@ -76,6 +76,48 @@ lipo -info dist/ShePaw.app/Contents/Resources/shepaw   # 两者都要 x86_64 + a
 
 别把「链路是活的」说成「功能已验证」，最后一步交回用户。
 
+## 3b. 发布验证（产物要发版时才做）
+
+重构建不等于可发布。产物齐全后按 v2 清单门禁走，字段契约见 `docs/release/MANIFEST_V2.md`：
+
+```bash
+# 0) 先造 CLI 版本声明文件（严格 x.y.z，与二进制 --version 一致），
+#    四个 CLI target 都必须显式给二进制，否则生成器报「四目标全部缺失」。
+printf '%s\n' '0.1.2' > dist/cli-version.txt
+# App 清单（--seq 必须大于上次发布；--platforms 决定期望矩阵）
+tool/write_update_manifest.sh --seq <大于上次> --platforms android,macos --notes "<更新说明>"
+# 独立 CLI 四目标清单：版本取自 CLI 二进制 --version，不再读 pubspec
+SHEPAW_CLI_BIN_MACOS_AARCH64=<.../aarch64-apple-darwin/release/shepaw> \
+SHEPAW_CLI_BIN_MACOS_X86_64=<.../x86_64-apple-darwin/release/shepaw> \
+SHEPAW_CLI_BIN_WINDOWS_X86_64=<.../shepaw.exe> \
+SHEPAW_CLI_BIN_LINUX_X86_64=<.../x86_64-unknown-linux-gnu/release/shepaw> \
+  tool/write_cli_manifests.sh --seq <同一 seq> --dist dist \
+    --cli-version-file dist/cli-version.txt
+# 离线门禁：默认要求 App(--platforms) + 4 份 CLI 清单齐全、同批 seq 一致且递增
+tool/verify_release.sh --dist dist --min-seq <上次 seq> \
+  --cli-version-file dist/cli-version.txt
+# 上传（publish 内部会再跑一次 verify）
+tool/publish_release.sh --tag <tag> --dist dist --min-seq <上次 seq> \
+  --cli-version-file dist/cli-version.txt
+# 上传后线上冒烟
+tool/verify_release.sh --dist dist --min-seq <上次 seq> \
+  --cli-version-file dist/cli-version.txt --online
+```
+
+**本次只发 App 时**必须给 `verify_release.sh` / `publish_release.sh` 加 `--no-expect-cli`，
+且 `dist/update/` 里不能残留旧 CLI 清单（门禁会把非本次期望的清单判为遗留而失败）。
+CLI 清单必须提供 `SHEPAW_CLI_BIN_<TARGET>`、`--cli-version-file` 或
+`SHEPAW_CLI_VERSION_<TARGET>` 之一；CI 禁用 `--version` / `--cli-version` 覆盖。
+声明 iOS 时要加 `--store-url https://apps.apple.com/...`，并把**同一份**
+`--platforms` 传给生成器、verify、publish 与 `--online` 四步（否则 `latest-ios.json`
+会被判成遗留清单）；iOS store 清单不下载产物。
+
+清单必须带 Ed25519 签名（私钥 `data/update_signing_key.pem` 或 `UPDATE_SIGNING_KEY`；
+`setup_update_signing.sh` 需显式 `--import` 或 `--force --confirm-rotation`），
+`downloadUrl` 只走 HTTPS 白名单 host，本地同名产物的 size+sha256 必须与清单一致，
+期望清单缺任一即失败。完整流程见 `docs/UPDATE_RELEASE.md`、
+上架门禁见 `docs/STORE_RELEASE_CHECKLIST.md`。**别手工改 JSON 或用 `--online` 之前的清单发版。**
+
 ## 4. 回滚
 
 **dist 产物未进 git，覆盖前无备份。** 需要旧版只能 `git checkout <旧 commit>` 重跑脚本，无法从 git 恢复大文件。

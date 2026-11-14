@@ -3,13 +3,13 @@ name: Create GitHub Release
 on:
   push:
     tags:
-      - '1.0.*'
+      - 'v*'
+      - '[0-9]+.*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to release (e.g. 1.0.20)'
+        description: 'Tag to release (e.g. 1.0.23 or v1.0.23)'
         required: true
-        default: '1.0.20'
 
 permissions:
   contents: write
@@ -17,24 +17,165 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      # CI 变量：上次发布的 seq 必须显式配置，缺失时门禁 fail fast，
+      # 绝不静默退化成 `seq > 0`（那等于关掉防重放）。
+      RELEASE_MIN_SEQ: ${{ vars.LAST_RELEASE_SEQ || '' }}
+      RELEASE_PLATFORMS: ${{ vars.RELEASE_PLATFORMS || 'android,macos' }}
+      RELEASE_EXPECT_CLI: ${{ vars.RELEASE_EXPECT_CLI || 'true' }}
+      ALLOW_FIRST_RELEASE: ${{ vars.ALLOW_FIRST_RELEASE || 'false' }}
     steps:
-      - name: Create release
-        uses: softprops/action-gh-release@v2
+      - name: Validate release inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! [[ "${RELEASE_MIN_SEQ:-}" =~ ^[0-9]+$ ]]; then
+            echo "::error::仓库变量 LAST_RELEASE_SEQ 未配置或不是整数；防重放门禁必须显式给出上次发布的 seq"
+            exit 1
+          fi
+          if [[ "$RELEASE_MIN_SEQ" == "0" && "${ALLOW_FIRST_RELEASE:-false}" != "true" ]]; then
+            echo "::error::LAST_RELEASE_SEQ=0 会把防重放降级成 seq>0；首次发布请显式设 ALLOW_FIRST_RELEASE=true"
+            exit 1
+          fi
+          case "${RELEASE_EXPECT_CLI:-true}" in
+            true|TRUE|True)   echo "RELEASE_EXPECT_CLI=true"  >> "$GITHUB_ENV" ;;
+            false|FALSE|False) echo "RELEASE_EXPECT_CLI=false" >> "$GITHUB_ENV" ;;
+            *) echo "::error::RELEASE_EXPECT_CLI 只能是 true/false，实际 '${RELEASE_EXPECT_CLI}'"; exit 1 ;;
+          esac
+          if [[ -z "${RELEASE_PLATFORMS:-}" ]]; then
+            echo "::error::RELEASE_PLATFORMS 不能为空"; exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          generate_release_notes: true
-          make_latest: true
-          body: |
-            ## ShePaw ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          fetch-depth: 0
 
-            ### Highlights
-            - Peer Soul 中继：按 request_id 匹配、宿主快速 peekSoul、页面硬超时
-            - Scope Card / cognition 储物袋：Soul 与记忆权威路径、注入模式
-            - 其他近期 peer / storage / chat 稳定性修复
+      # 产物由构建流水线上传；缺 artifact 直接失败，绝不允许空跑。
+      - name: Download prebuilt release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: shepaw-release
+          path: dist
 
-            ### Artifacts
-            本地签名包请用 `gh release upload` 上传到本 Release：
-            - `shepaw-*-android-release.apk` / `.aab`
-            - `shepaw-*-macos-release.tar.gz`
-            - `shepaw-*-ios-release.tar.gz`（未签名）
+      # M1：tag/pubspec/清单 version 校验必须等 dist/ 下载完之后再跑。
+      # CLI 清单 version 是 CLI 自身 --version，不是 App 版本，故不与 tag 比较。
+      - name: Validate tag, pubspec and signed manifest versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${RELEASE_TAG#v}"
+          TAG="${TAG%%+*}"
+          VERSION="$(grep -m1 '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*//; s/[[:space:]]*#.*$//; s/[[:space:]]+$//')"
+          VERSION="${VERSION%%+*}"
+          if [[ ! "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::tag 版本格式非法: $RELEASE_TAG"
+            exit 1
+          fi
+          if [[ "$TAG" != "$VERSION" ]]; then
+            echo "::error::tag ($TAG) 与 pubspec.yaml version ($VERSION) 不一致"
+            exit 1
+          fi
+          echo "tag/pubspec version = $VERSION"
+          shopt -s nullglob
+          manifests=(dist/update/*.json)
+          shopt -u nullglob
+          if (( ${#manifests[@]} == 0 )); then
+            echo "::error::dist/update/ 里没有签名清单；禁止只上传裸产物或空跑 Release"
+            echo "请按 docs/UPDATE_RELEASE.md §5/§7 把 App + CLI 清单一起放进 shepaw-release artifact"
+            exit 1
+          fi
+          app_checked=0
+          for manifest in "${manifests[@]}"; do
+            case "$(basename "$manifest")" in
+              latest-cli-*.json)
+                echo "$(basename "$manifest"): CLI version 由 verify_release.sh 对照二进制 --version 校验"
+                continue
+                ;;
+            esac
+            manifest_version="$(python3 -I tool/manifest_sign.py field --file "$manifest" --key version)"
+            if [[ "$manifest_version" != "$VERSION" ]]; then
+              echo "::error::$manifest version=$manifest_version 与 tag/pubspec ($VERSION) 不一致"
+              exit 1
+            fi
+            app_checked=$((app_checked + 1))
+          done
+          echo "已核对 $app_checked 份 App 清单的 version；共 ${#manifests[@]} 份清单"
+
+      # 交叉编译的 CLI 二进制在 ubuntu runner 上不能执行 --version；
+      # 构建流水线可在 artifact 里放 dist/cli-version.txt 作为显式版本声明。
+      - name: Detect CLI version attestation
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f dist/cli-version.txt ]]; then
+            echo "SHEPAW_CLI_VERSION_FILE=dist/cli-version.txt" >> "$GITHUB_ENV"
+            echo "使用 CLI 版本声明 dist/cli-version.txt"
+          else
+            echo "没有 CLI 版本声明文件；将直接执行已签名 CLI 产物的 --version"
+          fi
+
+      - name: Verify signed update manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [[ "${RELEASE_EXPECT_CLI:-true}" != "true" ]]; then EXTRA_ARGS+=(--no-expect-cli); fi
+          bash tool/verify_release.sh --dist dist \
+            --platforms "$RELEASE_PLATFORMS" --min-seq "$RELEASE_MIN_SEQ" "${EXTRA_ARGS[@]}"
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG 已存在，复用"
+          else
+            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes
+          fi
+
+      - name: Publish signed artifacts and manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [[ "${RELEASE_EXPECT_CLI:-true}" != "true" ]]; then EXTRA_ARGS+=(--no-expect-cli); fi
+          bash tool/publish_release.sh --tag "$RELEASE_TAG" --dist dist \
+            --platforms "$RELEASE_PLATFORMS" --min-seq "$RELEASE_MIN_SEQ" "${EXTRA_ARGS[@]}"
+
+      # M3：上传后必须跑 --online 冒烟（逐跳白名单 + HEAD/GET + size/sha256）。
+      - name: Online smoke after upload
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [[ "${RELEASE_EXPECT_CLI:-true}" != "true" ]]; then EXTRA_ARGS+=(--no-expect-cli); fi
+          for attempt in 1 2 3; do
+            if bash tool/verify_release.sh --dist dist --online \
+                --platforms "$RELEASE_PLATFORMS" --min-seq "$RELEASE_MIN_SEQ" "${EXTRA_ARGS[@]}"; then
+              echo "上传后 --online 冒烟通过（第 $attempt 次）"
+              exit 0
+            fi
+            if (( attempt < 3 )); then
+              echo "::warning::线上冒烟第 $attempt 次失败（资产可能尚未分发完成），20s 后重试"
+              sleep 20
+            fi
+          done
+          echo "::error::上传后 --online 冒烟三次均失败，Release 不可用"
+          exit 1
+
+      # M1：无签名清单一律 exit 1，不再 warning + 0 继续上传裸产物。
+      - name: Fail when signed manifests are absent
+        if: ${{ hashFiles('dist/update/*.json') == '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error::没有签名清单 dist/update/*.json；禁止创建客户端收不到更新的空 Release"
+          echo "请按 docs/UPDATE_RELEASE.md §5/§7 生成 App + CLI 清单并上传 shepaw-release artifact"
+          exit 1

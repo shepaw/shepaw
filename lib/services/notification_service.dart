@@ -1,4 +1,5 @@
 import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'logger_service.dart';
@@ -12,6 +13,11 @@ class NotificationService {
 
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
+
+  /// 仅供单元测试观察 cancel 调用（插件未初始化时也会触发）。
+  /// 生产保持 null；业务链路不读取它。
+  @visibleForTesting
+  static void Function(int id)? cancelObserver;
 
   bool _initialized = false;
 
@@ -96,6 +102,25 @@ class NotificationService {
       // Plugin not available (e.g. hot-reload after adding the native dep).
       // Notifications will be silently disabled until a full restart.
       LoggerService().warning('Init failed (full rebuild needed?)', tag: 'Notification', error: e);
+    }
+  }
+
+  /// 冷启动时的通知点击详情（没有则 null）。
+  ///
+  /// 更新链路用它恢复 `update_available` 的上下文；插件拿不到时调用方
+  /// 会用持久化的 `update_notification_payload` 兜底。
+  Future<NotificationResponse?> getNotificationAppLaunchDetails() async {
+    if (!_initialized || !_platformSupported) return null;
+    try {
+      final details = await _plugin.getNotificationAppLaunchDetails();
+      return details?.notificationResponse;
+    } catch (e) {
+      LoggerService().warning(
+        'getNotificationAppLaunchDetails failed',
+        tag: 'Notification',
+        error: e,
+      );
+      return null;
     }
   }
 
@@ -262,6 +287,7 @@ class NotificationService {
 
   /// Cancel a specific notification by id.
   Future<void> cancelNotification(int id) async {
+    cancelObserver?.call(id);
     if (!_initialized || !_platformSupported) return;
     try {
       await _plugin.cancel(id);
