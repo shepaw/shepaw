@@ -1062,6 +1062,7 @@ class _FlowWorkspaceScreenState extends State<FlowWorkspaceScreen> {
                         onTap: () => _select(flow),
                         onStart: () => unawaited(_start(flow)),
                         onExecutions: () => _showExecutions(flow),
+                        onEdit: () => _openEditor(flow),
                         onDuplicate: () => _duplicate(flow),
                         onDelete: () => unawaited(_deleteFlow(flow)),
                         onHistory: () => unawaited(_showHistory(flow)),

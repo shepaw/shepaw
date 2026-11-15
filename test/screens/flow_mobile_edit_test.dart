@@ -396,7 +396,8 @@ void main() {
     await _settle(tester);
 
     expect(find.byTooltip('新建'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('flow-more-dev')));
+    expect(find.byKey(const ValueKey('flow-more-dev')), findsNothing);
+    await tester.longPress(find.byKey(const ValueKey('flow-row-dev')));
     await _settleSheet(tester);
     expect(find.byKey(const ValueKey('flow-delete-dev')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('flow-delete-dev')));

@@ -1,18 +1,22 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../peer/models/flow_models.dart';
+import '../../utils/layout_utils.dart';
 
 /// 流程库的一行（工作台列表）。
 ///
 /// 改版前每行都挂一个常驻的「开始运行」按钮，误触就真的调 agent。现在：
-/// - 点行进这个流程的执行历史，编辑从历史页的图标进；
+/// - 点行进这个流程的执行历史；编辑从菜单或历史页的图标进；
 /// - 第一行名称 + 状态点，第二行说明 / 版本 + 草稿标记；
-/// - 「开始运行 / 执行历史 / 复制 / 历史版本 / 删除」收进右侧 `⋯` 菜单。
+/// - 「开始运行 / 执行历史 / 编辑 / 复制 / 历史版本 / 归档 / 删除」收进 `⋯`。
+///   桌面默认不显示这三个点，悬停这一行才出现；手机没有这三个点，长按出行菜单。
 ///
 /// 状态来自 `flow_list_resp` 的可选字段：旧主机不返回时 [FlowSummary.status]
 /// 是 [FlowSummaryStatus.none]，这一行就退化成「名称 + 版本」，功能不变。
-class FlowSummaryTile extends StatelessWidget {
+class FlowSummaryTile extends StatefulWidget {
   const FlowSummaryTile({
     super.key,
     required this.flow,
@@ -21,6 +25,7 @@ class FlowSummaryTile extends StatelessWidget {
     required this.onTap,
     required this.onStart,
     required this.onExecutions,
+    required this.onEdit,
     required this.onDuplicate,
     required this.onDelete,
     required this.onHistory,
@@ -43,6 +48,7 @@ class FlowSummaryTile extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onStart;
   final VoidCallback onExecutions;
+  final VoidCallback onEdit;
   final VoidCallback onDuplicate;
   final VoidCallback onDelete;
   final VoidCallback onHistory;
@@ -61,11 +67,113 @@ class FlowSummaryTile extends StatelessWidget {
   }
 
   @override
+  State<FlowSummaryTile> createState() => _FlowSummaryTileState();
+}
+
+class _FlowSummaryTileState extends State<FlowSummaryTile> {
+  bool _hovering = false;
+  bool _menuOpen = false;
+
+  bool get _desktop => LayoutUtils.isDesktopLayout(context);
+
+  /// 菜单打开时鼠标会离开这一行，三个点要留着，否则按钮被拆掉，菜单跟着关。
+  bool get _showMore => _desktop && (_hovering || _menuOpen);
+
+  void _handle(_RowAction action) {
+    switch (action) {
+      case _RowAction.start:
+        widget.onStart();
+      case _RowAction.executions:
+        widget.onExecutions();
+      case _RowAction.edit:
+        widget.onEdit();
+      case _RowAction.duplicate:
+        widget.onDuplicate();
+      case _RowAction.delete:
+        widget.onDelete();
+      case _RowAction.history:
+        widget.onHistory();
+      case _RowAction.archive:
+        widget.onArchive();
+    }
+  }
+
+  List<PopupMenuEntry<_RowAction>> _items(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final name = widget.flow.name;
+    return [
+      PopupMenuItem<_RowAction>(
+        key: ValueKey('flow-start-$name'),
+        value: _RowAction.start,
+        child: Text(l10n.flow_listStart),
+      ),
+      PopupMenuItem<_RowAction>(
+        key: ValueKey('flow-executions-$name'),
+        value: _RowAction.executions,
+        child: Text(l10n.flow_listExecutions),
+      ),
+      PopupMenuItem<_RowAction>(
+        key: ValueKey('flow-edit-$name'),
+        value: _RowAction.edit,
+        child: Text(l10n.common_edit),
+      ),
+      PopupMenuItem<_RowAction>(
+        key: ValueKey('flow-copy-$name'),
+        value: _RowAction.duplicate,
+        child: Text(l10n.flow_listCopy),
+      ),
+      PopupMenuItem<_RowAction>(
+        key: ValueKey('flow-history-$name'),
+        value: _RowAction.history,
+        child: Text(l10n.flow_listHistory),
+      ),
+      PopupMenuItem<_RowAction>(
+        key: ValueKey('flow-archive-$name'),
+        value: _RowAction.archive,
+        child: Text(
+          widget.flow.archived ? l10n.flow_unarchive : l10n.flow_archive,
+        ),
+      ),
+      PopupMenuItem<_RowAction>(
+        key: ValueKey('flow-delete-$name'),
+        value: _RowAction.delete,
+        child: Text(
+          l10n.flow_listDelete,
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+      ),
+    ];
+  }
+
+  Future<void> _showMenuAtRow() async {
+    final overlayBox =
+        Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final box = context.findRenderObject()! as RenderBox;
+    final origin = box.localToGlobal(
+      Offset(box.size.width - 12, box.size.height / 2),
+      ancestor: overlayBox,
+    );
+    final action = await showMenu<_RowAction>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        origin.dx,
+        origin.dy,
+        overlayBox.size.width - origin.dx,
+        overlayBox.size.height - origin.dy,
+      ),
+      items: _items(context),
+    );
+    if (!mounted || action == null) return;
+    _handle(action);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final flow = widget.flow;
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final status = needsApproval
+    final status = widget.needsApproval
         ? FlowSummaryStatus.needsApproval
         : flow.status;
     final (color, label) = switch (status) {
@@ -84,13 +192,13 @@ class FlowSummaryTile extends StatelessWidget {
       FlowSummaryStatus.none => (Colors.transparent, ''),
     };
     final description = flow.description?.trim() ?? '';
-    final author = _authorLabel(l10n);
-    return ListTile(
+    final author = widget._authorLabel(l10n);
+    final tile = ListTile(
       key: ValueKey('flow-row-${flow.name}'),
-      selected: selected,
+      selected: widget.selected,
       leading: Icon(
         Icons.account_tree_outlined,
-        color: selected ? scheme.primary : null,
+        color: widget.selected ? scheme.primary : null,
       ),
       title: Row(
         children: [
@@ -137,7 +245,7 @@ class FlowSummaryTile extends StatelessWidget {
           if (status == FlowSummaryStatus.needsApproval)
             Padding(
               padding: const EdgeInsets.only(left: 6),
-              child: onApproval == null
+              child: widget.onApproval == null
                   ? Text(
                       label,
                       style: theme.textTheme.labelSmall
@@ -145,7 +253,7 @@ class FlowSummaryTile extends StatelessWidget {
                     )
                   : InkWell(
                       key: ValueKey('flow-approval-${flow.name}'),
-                      onTap: onApproval,
+                      onTap: widget.onApproval,
                       child: Text(
                         label,
                         style: theme.textTheme.labelSmall?.copyWith(
@@ -154,7 +262,7 @@ class FlowSummaryTile extends StatelessWidget {
                       ),
                     ),
             ),
-          if (hasDraft)
+          if (widget.hasDraft)
             Padding(
               padding: const EdgeInsets.only(left: 6),
               child: Text(
@@ -176,58 +284,36 @@ class FlowSummaryTile extends StatelessWidget {
             ),
         ],
       ),
-      trailing: PopupMenuButton<_RowAction>(
-        key: ValueKey('flow-more-${flow.name}'),
-        tooltip: l10n.flow_toolbarMore,
-        onSelected: (action) => switch (action) {
-          _RowAction.start => onStart(),
-          _RowAction.executions => onExecutions(),
-          _RowAction.duplicate => onDuplicate(),
-          _RowAction.delete => onDelete(),
-          _RowAction.history => onHistory(),
-          _RowAction.archive => onArchive(),
-        },
-        itemBuilder: (context) => [
-          PopupMenuItem<_RowAction>(
-            key: ValueKey('flow-start-${flow.name}'),
-            value: _RowAction.start,
-            child: Text(l10n.flow_listStart),
-          ),
-          PopupMenuItem<_RowAction>(
-            key: ValueKey('flow-executions-${flow.name}'),
-            value: _RowAction.executions,
-            child: Text(l10n.flow_listExecutions),
-          ),
-          PopupMenuItem<_RowAction>(
-            key: ValueKey('flow-copy-${flow.name}'),
-            value: _RowAction.duplicate,
-            child: Text(l10n.flow_listCopy),
-          ),
-          PopupMenuItem<_RowAction>(
-            key: ValueKey('flow-history-${flow.name}'),
-            value: _RowAction.history,
-            child: Text(l10n.flow_listHistory),
-          ),
-          PopupMenuItem<_RowAction>(
-            key: ValueKey('flow-archive-${flow.name}'),
-            value: _RowAction.archive,
-            child: Text(
-              flow.archived ? l10n.flow_unarchive : l10n.flow_archive,
-            ),
-          ),
-          PopupMenuItem<_RowAction>(
-            key: ValueKey('flow-delete-${flow.name}'),
-            value: _RowAction.delete,
-            child: Text(
-              l10n.flow_listDelete,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-          ),
-        ],
-      ),
-      onTap: onTap,
+      trailing: _showMore
+          ? PopupMenuButton<_RowAction>(
+              key: ValueKey('flow-more-${flow.name}'),
+              tooltip: l10n.flow_toolbarMore,
+              icon: const Icon(Icons.more_horiz),
+              onOpened: () => setState(() => _menuOpen = true),
+              onCanceled: () {
+                if (mounted) setState(() => _menuOpen = false);
+              },
+              onSelected: (action) {
+                if (mounted) setState(() => _menuOpen = false);
+                _handle(action);
+              },
+              itemBuilder: _items,
+            )
+          : null,
+      onTap: widget.onTap,
+      onLongPress: _desktop ? null : () => unawaited(_showMenuAtRow()),
+    );
+    if (!_desktop) return tile;
+    return MouseRegion(
+      onEnter: (_) {
+        if (!_hovering) setState(() => _hovering = true);
+      },
+      onExit: (_) {
+        if (_hovering) setState(() => _hovering = false);
+      },
+      child: tile,
     );
   }
 }
 
-enum _RowAction { start, executions, duplicate, history, archive, delete }
+enum _RowAction { start, executions, edit, duplicate, history, archive, delete }

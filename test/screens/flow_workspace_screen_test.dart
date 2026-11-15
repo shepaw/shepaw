@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -394,6 +395,7 @@ steps:
     addTearDown(harness.close);
     await _pump(tester, harness.client);
 
+    await _revealRowMenu(tester, 'dev');
     await tester.tap(find.byKey(const ValueKey('flow-more-dev')));
     await _settleMenu(tester);
     expect(find.text('执行历史'), findsOneWidget);
@@ -468,6 +470,27 @@ steps:
           frame['type'] == 'flow_run_list_req' && frame['name'] == 'other'),
       isTrue,
     );
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('悬停才出现三个点，菜单里的编辑直接打开编辑页', (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final harness = _Harness();
+    addTearDown(harness.close);
+    await _pump(tester, harness.client);
+
+    expect(find.byKey(const ValueKey('flow-more-dev')), findsNothing);
+    await _revealRowMenu(tester, 'dev');
+    expect(find.byKey(const ValueKey('flow-more-dev')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('flow-more-dev')));
+    await _settleMenu(tester);
+    expect(find.text('编辑'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('flow-edit-dev')));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('flow-executions-page')), findsNothing);
+    expect(find.byType(FlowDesignScreen), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -1127,9 +1150,34 @@ class _Harness {
   }
 }
 
-/// 列表行不再有常驻「开始运行」按钮：从 `⋯` 菜单进开跑确认页。
+/// 桌面三个点默认藏着，先把鼠标移到这一行。
+///
+/// 同一个用例里会开好几次菜单。鼠标设备只能有一个指针，第二次不能再 addPointer。
+TestGesture? _rowHover;
+
+Future<void> _revealRowMenu(WidgetTester tester, String name) async {
+  final target = tester.getCenter(find.byKey(ValueKey('flow-row-$name')));
+  final existing = _rowHover;
+  if (existing != null) {
+    await existing.moveTo(target);
+    await tester.pump();
+    return;
+  }
+  final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+  _rowHover = gesture;
+  addTearDown(() async {
+    _rowHover = null;
+    await gesture.removePointer();
+  });
+  await gesture.addPointer(location: Offset.zero);
+  await gesture.moveTo(target);
+  await tester.pump();
+}
+
+/// 列表行不再有常驻「开始运行」按钮：悬停后从 `⋯` 菜单进开跑确认页。
 /// PopupMenuButton 的弹层转场要 ~300ms，光 pump 一帧会点在动画外。
 Future<void> _startFromRow(WidgetTester tester, String name) async {
+  await _revealRowMenu(tester, name);
   await tester.tap(find.byKey(ValueKey('flow-more-$name')));
   await _settleMenu(tester);
   await tester.tap(find.byKey(ValueKey('flow-start-$name')));

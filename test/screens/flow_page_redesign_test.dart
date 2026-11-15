@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -181,6 +182,27 @@ Future<void> _settle(WidgetTester tester) async {
   }
 }
 
+TestGesture? _rowHover;
+
+Future<void> _revealRowMenu(WidgetTester tester, String name) async {
+  final target = tester.getCenter(find.byKey(ValueKey('flow-row-$name')));
+  final existing = _rowHover;
+  if (existing != null) {
+    await existing.moveTo(target);
+    await tester.pump();
+    return;
+  }
+  final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+  _rowHover = gesture;
+  addTearDown(() async {
+    _rowHover = null;
+    await gesture.removePointer();
+  });
+  await gesture.addPointer(location: Offset.zero);
+  await gesture.moveTo(target);
+  await tester.pump();
+}
+
 Future<void> _settleMenu(WidgetTester tester) async {
   for (var i = 0; i < 8; i++) {
     await tester.pump(const Duration(milliseconds: 50));
@@ -221,8 +243,10 @@ void main() {
     addTearDown(host.close);
     await _pumpWorkspace(tester, host);
 
-    // 开跑入口收进 `⋯`，不再每行常驻。
+    // 开跑入口收进 `⋯`。三个点默认隐藏，悬停才出现。
     expect(find.byKey(const ValueKey('flow-start-dev')), findsNothing);
+    expect(find.byKey(const ValueKey('flow-more-dev')), findsNothing);
+    await _revealRowMenu(tester, 'dev');
     expect(find.byKey(const ValueKey('flow-more-dev')), findsOneWidget);
     expect(find.byTooltip('运行中'), findsOneWidget);
     expect(find.byTooltip('最近失败'), findsOneWidget);
@@ -276,6 +300,7 @@ void main() {
     expect(find.byKey(const ValueKey('detail-tab-edit')), findsNothing);
     expect(find.byKey(const ValueKey('detail-tab-runs')), findsNothing);
 
+    await _revealRowMenu(tester, 'dev');
     await tester.tap(find.byKey(const ValueKey('flow-more-dev')));
     await _settleMenu(tester);
     await tester.tap(find.byKey(const ValueKey('flow-start-dev')));
