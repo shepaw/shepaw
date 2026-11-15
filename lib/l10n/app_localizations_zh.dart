@@ -6252,6 +6252,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chat_instructionOthers => '其他指令';
 
   @override
+  String get chat_instructionPublic => '公共指令';
+
+  @override
   String get storage_settingsEntrySub => '分区权限、用量、回收站与快照';
 
   @override
@@ -6264,7 +6267,17 @@ class AppLocalizationsZh extends AppLocalizations {
   String get instructionSet_contentLabel => '指令内容';
 
   @override
-  String get instructionSet_ownerLabel => '所属 Agent';
+  String get instructionSet_ownerLabel => '指定 Agent（可选）';
+
+  @override
+  String get instructionSet_ownerHint =>
+      '不指定 Agent 时为公共指令，所有 Agent 都能看到并执行；指定后只有该 Agent 可见。';
+
+  @override
+  String get instructionSet_public => '公共（所有 Agent）';
+
+  @override
+  String get instructionSet_publicShort => '公共';
 
   @override
   String get instructionSet_updatedLabel => '更新于';
@@ -6273,10 +6286,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get instructionSet_run => '执行';
 
   @override
-  String get instructionSet_runHint => '将打开与所属 Agent 的会话，并预填指令内容。';
+  String get instructionSet_runHint =>
+      '将打开与指定 Agent 的会话，并预填指令内容；公共指令在当前会话或惜宝处执行。';
 
   @override
-  String get instructionSet_createHint => '保存后，执行时会自动路由给所属 Agent。';
+  String get instructionSet_createHint =>
+      '不指定 Agent 时所有 Agent 都能使用；指定后只有该 Agent 可见。';
 
   @override
   String get instructionSet_deleteTitle => '删除指令';
@@ -6315,6 +6330,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String instructionSet_fillCurrentHint(String owner) {
     return '这条指令属于 $owner。在此对话中使用时，会发给当前会话。';
   }
+
+  @override
+  String get instructionSet_fillCurrentPublicHint => '公共指令可在任意对话中使用，会发给当前会话。';
 
   @override
   String instructionSet_saveFailed(String error) {

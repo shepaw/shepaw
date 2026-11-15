@@ -104,7 +104,7 @@ class InstructionSetEditorScreenState
       return _nameController.text.trim().isNotEmpty ||
           _descController.text.trim().isNotEmpty ||
           _contentController.text.trim().isNotEmpty ||
-          _ownerId != SheService.sheId;
+          _ownerId.trim().isNotEmpty;
     }
     return _nameController.text != item.name ||
         _descController.text != (item.description ?? '') ||
@@ -120,7 +120,8 @@ class InstructionSetEditorScreenState
     _nameController = TextEditingController(text: item?.name ?? '');
     _descController = TextEditingController(text: item?.description ?? '');
     _contentController = TextEditingController(text: item?.content ?? '');
-    _ownerId = item?.ownerAgentId ?? SheService.sheId;
+    // 默认不指定 Agent：公共指令，所有 Agent 可见。
+    _ownerId = item?.ownerAgentId ?? '';
     unawaited(_loadAgents());
     widget.onEditorReady?.call(this, active: true);
   }
@@ -207,13 +208,14 @@ class InstructionSetEditorScreenState
     setState(() => _saving = true);
     final created = _current == null;
     try {
+      final ownerName = _ownerId.trim().isEmpty ? '' : _ownerName(l10n);
       final saved = created
           ? await _service.create(
               name: name,
               description: _descController.text,
               content: content,
               ownerAgentId: _ownerId,
-              ownerAgentName: _ownerName(l10n),
+              ownerAgentName: ownerName,
             )
           : await _service.update(
               id: _current!.id,
@@ -221,7 +223,7 @@ class InstructionSetEditorScreenState
               description: _descController.text,
               content: content,
               ownerAgentId: _ownerId,
-              ownerAgentName: _ownerName(l10n),
+              ownerAgentName: ownerName,
             );
       widget.onPersisted?.call(saved, created: created);
       if (!mounted) return saved;
@@ -246,6 +248,7 @@ class InstructionSetEditorScreenState
   }
 
   String _ownerName(AppLocalizations l10n) {
+    if (_ownerId.trim().isEmpty) return l10n.instructionSet_public;
     final picked = _pickedName;
     if (picked != null && picked.isNotEmpty) return picked;
     if (_ownerId == SheService.sheId) return l10n.she_name;
@@ -257,6 +260,7 @@ class InstructionSetEditorScreenState
   }
 
   String get _ownerAvatar {
+    if (_ownerId.trim().isEmpty) return '';
     final picked = _pickedAvatar;
     if (picked != null) return picked;
     if (_ownerId == SheService.sheId) return SheService.sheAvatar;
@@ -275,12 +279,13 @@ class InstructionSetEditorScreenState
       agents: _agents,
       currentAgentId: _ownerId,
       title: l10n.instructionSet_ownerLabel,
+      includePublic: true,
     );
     if (picked == null || !mounted) return;
     setState(() {
       _ownerId = picked.id;
-      _pickedName = picked.name;
-      _pickedAvatar = picked.avatar;
+      _pickedName = picked.id.isEmpty ? null : picked.name;
+      _pickedAvatar = picked.id.isEmpty ? null : picked.avatar;
     });
     if (widget.embedded && _current != null) _schedule();
   }
@@ -505,7 +510,11 @@ class InstructionSetEditorScreenState
                             const SizedBox(height: 8),
                             Text(
                               widget.fillCurrentChat
-                                  ? l10n.instructionSet_fillCurrentHint(owner)
+                                  ? (_current?.isPublic == true
+                                      ? l10n
+                                          .instructionSet_fillCurrentPublicHint
+                                      : l10n.instructionSet_fillCurrentHint(
+                                          owner))
                                   : l10n.instructionSet_createHint,
                               style: theme.textTheme.bodySmall
                                   ?.copyWith(color: muted),
@@ -630,6 +639,8 @@ class InstructionSetEditorScreenState
         child: InputDecorator(
           decoration: InputDecoration(
             labelText: l10n.instructionSet_ownerLabel,
+            helperText: l10n.instructionSet_ownerHint,
+            helperMaxLines: 2,
             border: const OutlineInputBorder(),
           ),
           child: Row(

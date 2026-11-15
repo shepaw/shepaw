@@ -4,7 +4,7 @@ import 'instructions_namespace.dart';
 
 /// `shepaw instructions delete --name <name>`
 ///
-/// 仅用户、She 或所属 agent 可操作。
+/// 仅用户、She 或指定 Agent 可操作；其他 Agent 会被权限校验拒绝。
 class DeleteInstructionCommand extends CliCommand {
   final _service = InstructionSetService.instance;
 
@@ -24,6 +24,8 @@ class DeleteInstructionCommand extends CliCommand {
     if (name.isEmpty) {
       return {'error': 'Missing --name. Usage: $usage'};
     }
+    // 管理操作需要看到记录才能给出准确的权限提示；
+    // 可见性过滤只用于 list / get / run。
     final item = await _service.getByName(name);
     if (item == null) {
       return {'error': 'Instruction not found: $name'};

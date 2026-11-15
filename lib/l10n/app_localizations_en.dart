@@ -6506,6 +6506,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chat_instructionOthers => 'Other instructions';
 
   @override
+  String get chat_instructionPublic => 'Public instructions';
+
+  @override
   String get storage_settingsEntrySub =>
       'Space permissions, usage, recycle bin and snapshots';
 
@@ -6519,7 +6522,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get instructionSet_contentLabel => 'Instruction content';
 
   @override
-  String get instructionSet_ownerLabel => 'Owner agent';
+  String get instructionSet_ownerLabel => 'Assign to agent (optional)';
+
+  @override
+  String get instructionSet_ownerHint =>
+      'Leave empty to make it public — every agent can see and run it. Assign an agent to make it private to that agent.';
+
+  @override
+  String get instructionSet_public => 'Public (all agents)';
+
+  @override
+  String get instructionSet_publicShort => 'Public';
 
   @override
   String get instructionSet_updatedLabel => 'Updated';
@@ -6529,11 +6542,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get instructionSet_runHint =>
-      'Opens a chat with the owning agent with the instruction pre-filled.';
+      'Opens a chat with the assigned agent and pre-fills the instruction. Public instructions run in the current chat or under She.';
 
   @override
   String get instructionSet_createHint =>
-      'After saving, running auto-routes to the owning agent.';
+      'Leave the agent empty to share it with every agent; assign one to make it private.';
 
   @override
   String get instructionSet_deleteTitle => 'Delete instruction';
@@ -6573,6 +6586,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String instructionSet_fillCurrentHint(String owner) {
     return 'This instruction belongs to $owner. Using it here sends it to the current chat.';
   }
+
+  @override
+  String get instructionSet_fillCurrentPublicHint =>
+      'This public instruction works in any chat; using it here sends it to the current chat.';
 
   @override
   String instructionSet_saveFailed(String error) {

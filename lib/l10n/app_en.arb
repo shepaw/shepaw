@@ -3290,15 +3290,19 @@
   "chat_instructionAdd": "Add instruction",
   "chat_instructionCurrentAgent": "This agent's instructions",
   "chat_instructionOthers": "Other instructions",
+  "chat_instructionPublic": "Public instructions",
   "storage_settingsEntrySub": "Space permissions, usage, recycle bin and snapshots",
   "instructionSet_nameLabel": "Name",
   "instructionSet_descLabel": "Description (optional)",
   "instructionSet_contentLabel": "Instruction content",
-  "instructionSet_ownerLabel": "Owner agent",
+  "instructionSet_ownerLabel": "Assign to agent (optional)",
+  "instructionSet_ownerHint": "Leave empty to make it public — every agent can see and run it. Assign an agent to make it private to that agent.",
+  "instructionSet_public": "Public (all agents)",
+  "instructionSet_publicShort": "Public",
   "instructionSet_updatedLabel": "Updated",
   "instructionSet_run": "Run",
-  "instructionSet_runHint": "Opens a chat with the owning agent with the instruction pre-filled.",
-  "instructionSet_createHint": "After saving, running auto-routes to the owning agent.",
+  "instructionSet_runHint": "Opens a chat with the assigned agent and pre-fills the instruction. Public instructions run in the current chat or under She.",
+  "instructionSet_createHint": "Leave the agent empty to share it with every agent; assign one to make it private.",
   "instructionSet_deleteTitle": "Delete instruction",
   "instructionSet_deleteBody": "Delete \"{name}\"? This cannot be undone.",
   "@instructionSet_deleteBody": {
@@ -3330,6 +3334,7 @@
   "instructionSet_noMatch": "No matching instructions",
   "instructionSet_fillCurrent": "Insert into this chat",
   "instructionSet_fillCurrentHint": "This instruction belongs to {owner}. Using it here sends it to the current chat.",
+  "instructionSet_fillCurrentPublicHint": "This public instruction works in any chat; using it here sends it to the current chat.",
   "@instructionSet_fillCurrentHint": {
     "placeholders": {
       "owner": {

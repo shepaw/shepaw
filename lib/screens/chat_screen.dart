@@ -1698,21 +1698,18 @@ class _ChatScreenState extends State<ChatScreen>
     }
   }
 
-  /// 输入框里选中一条指令：和指令集页「运行」走同一条落草稿路径，
-  /// 内置指令的包装提示词和气泡标题（`instructionName`）才不会两边不一样。
+  /// 输入框里选中一条指令：直接发送，不再经过输入框。
+  ///
+  /// 指令内容已经在菜单里确认过，点击即执行；输入框里现有草稿和待发附件
+  /// 保持原样，不参与这次发送。
   void _onInstructionPicked(InstructionSet item) {
-    final key = _composerDraftKey();
-    if (key == null) return;
-    final c = _controller;
-    getIt<ComposerDraftService>().setDraft(
-      key,
-      InstructionSetService.runPromptFor(item),
-      agentId: c.isGroupMode ? null : widget.agentId,
-      groupFamilyId: c.isGroupMode ? _composerGroupFamilyId() : null,
+    _controller.sendMessage(
+      content: InstructionSetService.runPromptFor(item),
       instructionName: item.name,
+      pendingAttachments: <PendingAttachment>[],
+      clearMessageController: () {},
+      mentions: const [],
     );
-    _restoreComposerDraft();
-    setState(() {});
   }
 
   Future<void> _openInstructionSet({bool startCreating = false}) async {

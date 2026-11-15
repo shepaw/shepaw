@@ -11423,6 +11423,12 @@ abstract class AppLocalizations {
   /// **'其他指令'**
   String get chat_instructionOthers;
 
+  /// No description provided for @chat_instructionPublic.
+  ///
+  /// In zh, this message translates to:
+  /// **'公共指令'**
+  String get chat_instructionPublic;
+
   /// No description provided for @storage_settingsEntrySub.
   ///
   /// In zh, this message translates to:
@@ -11450,8 +11456,26 @@ abstract class AppLocalizations {
   /// No description provided for @instructionSet_ownerLabel.
   ///
   /// In zh, this message translates to:
-  /// **'所属 Agent'**
+  /// **'指定 Agent（可选）'**
   String get instructionSet_ownerLabel;
+
+  /// No description provided for @instructionSet_ownerHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'不指定 Agent 时为公共指令，所有 Agent 都能看到并执行；指定后只有该 Agent 可见。'**
+  String get instructionSet_ownerHint;
+
+  /// No description provided for @instructionSet_public.
+  ///
+  /// In zh, this message translates to:
+  /// **'公共（所有 Agent）'**
+  String get instructionSet_public;
+
+  /// No description provided for @instructionSet_publicShort.
+  ///
+  /// In zh, this message translates to:
+  /// **'公共'**
+  String get instructionSet_publicShort;
 
   /// No description provided for @instructionSet_updatedLabel.
   ///
@@ -11468,13 +11492,13 @@ abstract class AppLocalizations {
   /// No description provided for @instructionSet_runHint.
   ///
   /// In zh, this message translates to:
-  /// **'将打开与所属 Agent 的会话，并预填指令内容。'**
+  /// **'将打开与指定 Agent 的会话，并预填指令内容；公共指令在当前会话或惜宝处执行。'**
   String get instructionSet_runHint;
 
   /// No description provided for @instructionSet_createHint.
   ///
   /// In zh, this message translates to:
-  /// **'保存后，执行时会自动路由给所属 Agent。'**
+  /// **'不指定 Agent 时所有 Agent 都能使用；指定后只有该 Agent 可见。'**
   String get instructionSet_createHint;
 
   /// No description provided for @instructionSet_deleteTitle.
@@ -11536,6 +11560,12 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'这条指令属于 {owner}。在此对话中使用时，会发给当前会话。'**
   String instructionSet_fillCurrentHint(String owner);
+
+  /// No description provided for @instructionSet_fillCurrentPublicHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'公共指令可在任意对话中使用，会发给当前会话。'**
+  String get instructionSet_fillCurrentPublicHint;
 
   /// No description provided for @instructionSet_saveFailed.
   ///

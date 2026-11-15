@@ -19,6 +19,7 @@ void main() {
   setUp(() async {
     final handle = await LocalDatabaseService().database;
     await handle.delete('instruction_sets');
+    InstructionSetService.instance.debugResetLegacyMigration();
   });
 
   tearDown(() {

@@ -22,15 +22,31 @@ class InstructionDocuments {
   static const metaFile = 'meta.json';
   static const contentFile = 'INSTRUCTION.md';
 
-  Future<List<InstructionSet>> list({String? ownerAgentId}) async {
+  /// 列出指令。
+  ///
+  /// [includeContent] 为 false 时只读 `meta.json`，不读正文；聊天输入框的
+  /// 下拉只需要名称/描述，能省掉每条一次读文件。选中后再按 id 取正文。
+  /// [viewerAgentId] 非空时按可见性过滤（公共 + 该 Agent 的私有）；
+  /// [publicOnly] 只留公共指令（群聊菜单）。[ownerAgentId] 是精确归属过滤。
+  Future<List<InstructionSet>> list({
+    String? ownerAgentId,
+    String? viewerAgentId,
+    bool publicOnly = false,
+    bool includeContent = true,
+  }) async {
     final ids = await _store.scopes('instruction:');
+    // 各 scope 互不依赖，并发读；否则 N 条指令就是 2N 次串行往返。
+    final loaded = await Future.wait(
+      ids.map((scopeId) => _readScope(scopeId, includeContent: includeContent)),
+    );
+    final owner = ownerAgentId?.trim() ?? '';
+    final viewer = viewerAgentId?.trim() ?? '';
     final items = <InstructionSet>[];
-    for (final scopeId in ids) {
-      final item = await _readScope(scopeId);
+    for (final item in loaded) {
       if (item == null) continue;
-      if (ownerAgentId != null &&
-          ownerAgentId.isNotEmpty &&
-          item.ownerAgentId != ownerAgentId) {
+      if (owner.isNotEmpty && item.ownerAgentId != owner) continue;
+      if (publicOnly && !item.isPublic) continue;
+      if (!publicOnly && viewer.isNotEmpty && !item.visibleTo(viewer)) {
         continue;
       }
       items.add(item);
@@ -39,13 +55,33 @@ class InstructionDocuments {
     return items;
   }
 
-  Future<InstructionSet?> getById(String id) =>
-      _readScope('instruction:${id.trim()}');
+  Future<InstructionSet?> getById(
+    String id, {
+    bool includeContent = true,
+    String? viewerAgentId,
+  }) async {
+    final item = await _readScope(
+      'instruction:${id.trim()}',
+      includeContent: includeContent,
+    );
+    final viewer = viewerAgentId?.trim() ?? '';
+    if (item == null || (viewer.isNotEmpty && !item.visibleTo(viewer))) {
+      return null;
+    }
+    return item;
+  }
 
-  Future<InstructionSet?> getByName(String name) async {
+  Future<InstructionSet?> getByName(
+    String name, {
+    bool includeContent = true,
+    String? viewerAgentId,
+  }) async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return null;
-    for (final item in await list()) {
+    for (final item in await list(
+      includeContent: includeContent,
+      viewerAgentId: viewerAgentId,
+    )) {
       if (item.name == trimmed) return item;
     }
     return null;
@@ -55,7 +91,7 @@ class InstructionDocuments {
     required String name,
     String? description,
     required String content,
-    required String ownerAgentId,
+    String ownerAgentId = '',
     String ownerAgentName = '',
     String? id,
     int? createdAt,
@@ -185,17 +221,21 @@ class InstructionDocuments {
         nextContent.isNotEmpty &&
         nextContent != existing.content;
     final current = await _currentRevision(id);
+    // 非 null 表示改可见性；空字符串就是「转为公共」，不能再当“没传”。
+    final nextOwnerId =
+        ownerAgentId == null ? existing.ownerAgentId : ownerAgentId.trim();
+    final nextOwnerName = ownerAgentId == null
+        ? existing.ownerAgentName
+        : nextOwnerId == existing.ownerAgentId
+            ? (ownerAgentName ?? existing.ownerAgentName)
+            : (ownerAgentName ?? '');
     return _write(
       id: id,
       name: nextName,
       description: nextDescription,
       content: body,
-      ownerAgentId: (ownerAgentId == null || ownerAgentId.trim().isEmpty)
-          ? existing.ownerAgentId
-          : ownerAgentId.trim(),
-      ownerAgentName: ownerAgentId == null
-          ? existing.ownerAgentName
-          : (ownerAgentName ?? existing.ownerAgentName),
+      ownerAgentId: nextOwnerId,
+      ownerAgentName: nextOwnerName,
       current: bumped ? current + 1 : current,
       createdAt: existing.createdAt,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
@@ -280,7 +320,10 @@ class InstructionDocuments {
     );
   }
 
-  Future<InstructionSet?> _readScope(String scopeId) async {
+  Future<InstructionSet?> _readScope(
+    String scopeId, {
+    bool includeContent = true,
+  }) async {
     final scope = PouchScope.tryParse(scopeId);
     if (scope == null || scope.kind != PouchScopeKind.instruction) return null;
     final raw = await _store.read(scope, metaFile);
@@ -297,8 +340,11 @@ class InstructionDocuments {
     if (name.isEmpty) return null;
     final current = (meta['current'] as num?)?.toInt() ?? 1;
     final revision = current < 1 ? 1 : current;
-    final body = await _store.read(scope, 'revisions/$revision/$contentFile');
-    final content = body == null ? '' : utf8.decode(body).trim();
+    var content = '';
+    if (includeContent) {
+      final body = await _store.read(scope, 'revisions/$revision/$contentFile');
+      content = body == null ? '' : utf8.decode(body).trim();
+    }
     return InstructionSet(
       id: (meta['id'] as String?)?.trim().isNotEmpty == true
           ? (meta['id'] as String).trim()

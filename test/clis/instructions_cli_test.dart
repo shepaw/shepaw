@@ -25,6 +25,7 @@ void main() {
     final db = LocalDatabaseService();
     final handle = await db.database;
     await handle.delete('instruction_sets');
+    InstructionSetService.instance.debugResetLegacyMigration();
 
     final docs = SlipScopeDocuments(
       store: PouchScopeStore(
@@ -56,20 +57,47 @@ void main() {
   });
 
   group('instructions save', () {
-    test('records the calling agent as owner', () async {
+    test('defaults to public (no specified agent)', () async {
       final result = await asAgent(
           'agent-a',
           () => SaveInstructionCommand()
               .execute({'name': '日报', 'content': '输出今日工作日报'}));
       expect(result['success'], true);
       expect(result['action'], 'created');
-      expect(result['owner_agent_id'], 'agent-a');
+      expect(result['owner_agent_id'], '');
+      expect(result['visibility'], 'public');
 
       final loaded = await InstructionSetService.instance.getByName('日报');
-      expect(loaded!.ownerAgentId, 'agent-a');
+      expect(loaded!.ownerAgentId, '');
+      expect(loaded.isPublic, true);
     });
 
-    test('save same name by owner updates instead of creating', () async {
+    test('--agent makes it private to that agent', () async {
+      final result = await asAgent(
+          'agent-a',
+          () => SaveInstructionCommand().execute({
+                'name': '私有',
+                'content': '只有 A 能用',
+                'agent': 'agent-a',
+              }));
+      expect(result['success'], true);
+      expect(result['owner_agent_id'], 'agent-a');
+      expect(result['visibility'], 'private');
+
+      final hidden = await asAgent(
+          'agent-b',
+          () => InstructionsNamespace.instance.commands['get']!
+              .execute({'name': '私有'}));
+      expect(hidden['error'], contains('not found'));
+
+      final visible = await asAgent(
+          'agent-a',
+          () => InstructionsNamespace.instance.commands['get']!
+              .execute({'name': '私有'}));
+      expect(visible['content'], '只有 A 能用');
+    });
+
+    test('save same name updates instead of creating', () async {
       await asAgent(
           'agent-a',
           () =>
@@ -89,11 +117,15 @@ void main() {
       expect(mine.first.content, 'v2');
     });
 
-    test('save same name by non-owner is denied', () async {
+    test('save same name on a private instruction by non-owner is denied',
+        () async {
       await asAgent(
           'agent-a',
-          () =>
-              SaveInstructionCommand().execute({'name': 'x', 'content': 'v1'}));
+          () => SaveInstructionCommand().execute({
+                'name': 'x',
+                'content': 'v1',
+                'agent': 'agent-a',
+              }));
       final result = await asAgent(
           'agent-b',
           () =>
@@ -118,8 +150,11 @@ void main() {
     test('owner can update', () async {
       await asAgent(
           'agent-a',
-          () =>
-              SaveInstructionCommand().execute({'name': 'x', 'content': 'v1'}));
+          () => SaveInstructionCommand().execute({
+                'name': 'x',
+                'content': 'v1',
+                'agent': 'agent-a',
+              }));
       final result = await asAgent(
           'agent-a',
           () => UpdateInstructionCommand()
@@ -132,8 +167,11 @@ void main() {
     test('She can update any instruction', () async {
       await asAgent(
           'agent-a',
-          () =>
-              SaveInstructionCommand().execute({'name': 'x', 'content': 'v1'}));
+          () => SaveInstructionCommand().execute({
+                'name': 'x',
+                'content': 'v1',
+                'agent': 'agent-a',
+              }));
       final result = await asAgent(
           SheService.sheId,
           () => UpdateInstructionCommand()
@@ -144,8 +182,11 @@ void main() {
     test('non-owner agent cannot update', () async {
       await asAgent(
           'agent-a',
-          () =>
-              SaveInstructionCommand().execute({'name': 'x', 'content': 'v1'}));
+          () => SaveInstructionCommand().execute({
+                'name': 'x',
+                'content': 'v1',
+                'agent': 'agent-a',
+              }));
       final result = await asAgent(
           'agent-b',
           () => UpdateInstructionCommand()
@@ -157,8 +198,11 @@ void main() {
     test('non-owner agent cannot delete', () async {
       await asAgent(
           'agent-a',
-          () =>
-              SaveInstructionCommand().execute({'name': 'x', 'content': 'v1'}));
+          () => SaveInstructionCommand().execute({
+                'name': 'x',
+                'content': 'v1',
+                'agent': 'agent-a',
+              }));
       final result = await asAgent(
           'agent-b', () => DeleteInstructionCommand().execute({'name': 'x'}));
       expect(result['error'], isNotNull);
@@ -169,8 +213,11 @@ void main() {
     test('owner can delete', () async {
       await asAgent(
           'agent-a',
-          () =>
-              SaveInstructionCommand().execute({'name': 'x', 'content': 'v1'}));
+          () => SaveInstructionCommand().execute({
+                'name': 'x',
+                'content': 'v1',
+                'agent': 'agent-a',
+              }));
       final result = await asAgent(
           'agent-a', () => DeleteInstructionCommand().execute({'name': 'x'}));
       expect(result['success'], true);
@@ -212,7 +259,7 @@ void main() {
   });
 
   group('instructions run', () {
-    test('returns content for direct execution when owner is caller', () async {
+    test('public instruction runs directly for the caller', () async {
       await asAgent(
           'agent-a',
           () => SaveInstructionCommand()
@@ -229,8 +276,11 @@ void main() {
     test('returns content for direct execution when owner is She', () async {
       await asAgent(
           SheService.sheId,
-          () => SaveInstructionCommand()
-              .execute({'name': 'task', 'content': 'do the thing'}));
+          () => SaveInstructionCommand().execute({
+                'name': 'task',
+                'content': 'do the thing',
+                'agent': SheService.sheId,
+              }));
       final result = await asAgent(SheService.sheId,
           () => RunInstructionCommand().execute({'name': 'task'}));
       expect(result['success'], true);

@@ -2,7 +2,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/models/instruction_set.dart';
 import 'package:shepaw/services/instruction_set_service.dart';
 import 'package:shepaw/services/local_database_service.dart';
-import 'package:shepaw/services/she_service.dart';
 
 import '../storage/test_harness.dart';
 
@@ -17,6 +16,7 @@ void main() {
     final db = LocalDatabaseService();
     final dbHandle = await db.database;
     await dbHandle.delete('instruction_sets');
+    InstructionSetService.instance.debugResetLegacyMigration();
   });
 
   group('InstructionSetService', () {
@@ -175,7 +175,8 @@ void main() {
       expect(system, hasLength(1));
       expect(system.single.content,
           InstructionSetService.systemInstructionContent);
-      expect(system.single.ownerAgentId, SheService.sheId);
+      expect(system.single.ownerAgentId, '');
+      expect(system.single.isPublic, isTrue);
       // 幂等：重复 list 不会产生重复系统指令。
       final again = await service.list();
       expect(

@@ -98,6 +98,7 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
       names[agent.id] = agent.name;
     }
     for (final item in items) {
+      if (item.ownerAgentId.trim().isEmpty) continue;
       if (item.ownerAgentName.isNotEmpty) {
         names[item.ownerAgentId] = item.ownerAgentName;
       } else if (!names.containsKey(item.ownerAgentId)) {
@@ -120,6 +121,7 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
   AppLocalizations get _l10n => AppLocalizations.of(context);
 
   String _ownerLabel(String ownerId) {
+    if (ownerId.trim().isEmpty) return _l10n.instructionSet_public;
     if (ownerId == SheService.sheId) return _l10n.she_name;
     return _ownerNames[ownerId] ?? ownerId;
   }
@@ -192,7 +194,8 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
     setState(() {
       final rest = _items?.where((e) => e.id != saved.id).toList() ?? [];
       _items = [saved, ...rest];
-      if (saved.ownerAgentName.isNotEmpty) {
+      if (saved.ownerAgentId.trim().isNotEmpty &&
+          saved.ownerAgentName.isNotEmpty) {
         _ownerNames[saved.ownerAgentId] = saved.ownerAgentName;
       }
       if (created) {
@@ -329,7 +332,12 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
     final visible = items.where(_matches).toList();
     final groups = <String, List<InstructionSet>>{};
     final owners = <String>[];
-    for (final item in visible) {
+    // 公共指令排在最前，其余按指定 Agent 分组。
+    final ordered = [
+      ...visible.where((item) => item.isPublic),
+      ...visible.where((item) => !item.isPublic),
+    ];
+    for (final item in ordered) {
       groups.putIfAbsent(item.ownerAgentId, () {
         owners.add(item.ownerAgentId);
         return [];
@@ -479,7 +487,8 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
     final l10n = _l10n;
     final chatService = getIt<ChatService>();
     const userId = LocalUserIdentity.id;
-    final ownerId = item.ownerAgentId;
+    // 公共指令没有指定 Agent：当前会话可直接执行，没有会话时交给惜宝。
+    final ownerId = item.isPublic ? SheService.sheId : item.ownerAgentId;
     // 内置「沉淀指令」的产出是一条指令，正文指向指令集。
     // 其余指令直接执行正文，不再另建玉简跟踪。
     final tracked = InstructionSetService.runPromptFor(item);

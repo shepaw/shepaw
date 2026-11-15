@@ -3723,15 +3723,19 @@
   "chat_instructionAdd": "新增指令",
   "chat_instructionCurrentAgent": "当前 Agent 的指令",
   "chat_instructionOthers": "其他指令",
+  "chat_instructionPublic": "公共指令",
   "storage_settingsEntrySub": "分区权限、用量、回收站与快照",
   "instructionSet_nameLabel": "指令名称",
   "instructionSet_descLabel": "指令描述（可选）",
   "instructionSet_contentLabel": "指令内容",
-  "instructionSet_ownerLabel": "所属 Agent",
+  "instructionSet_ownerLabel": "指定 Agent（可选）",
+  "instructionSet_ownerHint": "不指定 Agent 时为公共指令，所有 Agent 都能看到并执行；指定后只有该 Agent 可见。",
+  "instructionSet_public": "公共（所有 Agent）",
+  "instructionSet_publicShort": "公共",
   "instructionSet_updatedLabel": "更新于",
   "instructionSet_run": "执行",
-  "instructionSet_runHint": "将打开与所属 Agent 的会话，并预填指令内容。",
-  "instructionSet_createHint": "保存后，执行时会自动路由给所属 Agent。",
+  "instructionSet_runHint": "将打开与指定 Agent 的会话，并预填指令内容；公共指令在当前会话或惜宝处执行。",
+  "instructionSet_createHint": "不指定 Agent 时所有 Agent 都能使用；指定后只有该 Agent 可见。",
   "instructionSet_deleteTitle": "删除指令",
   "instructionSet_deleteBody": "确定删除「{name}」吗？删除后不可恢复。",
   "@instructionSet_deleteBody": {
@@ -3763,6 +3767,7 @@
   "instructionSet_noMatch": "没有匹配的指令",
   "instructionSet_fillCurrent": "填入当前对话",
   "instructionSet_fillCurrentHint": "这条指令属于 {owner}。在此对话中使用时，会发给当前会话。",
+  "instructionSet_fillCurrentPublicHint": "公共指令可在任意对话中使用，会发给当前会话。",
   "@instructionSet_fillCurrentHint": {
     "placeholders": {
       "owner": {

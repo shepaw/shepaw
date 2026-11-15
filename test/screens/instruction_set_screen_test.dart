@@ -33,6 +33,7 @@ void main() {
     final handle = await db.database;
     await handle.delete('instruction_sets');
     await handle.delete('agents');
+    InstructionSetService.instance.debugResetLegacyMigration();
     // 模拟真实环境：agents 表里已有 She 自身，再加一个可指派的 Agent。
     final now = DateTime.now().millisecondsSinceEpoch;
     await db.createRemoteAgent(RemoteAgent(

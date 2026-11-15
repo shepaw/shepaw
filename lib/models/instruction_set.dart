@@ -1,7 +1,8 @@
 /// 指令集条目——在对话中可复用的一项任务指令。
 ///
-/// [ownerAgentId] 记录生成该指令的 agent（指令所属 agent）；
-/// 执行时（`instructions run` / UI 一键执行）自动路由回该 agent 执行。
+/// [ownerAgentId] 是「指定 Agent」，同时决定可见性和执行路由：
+/// - 空字符串 = 公共指令，所有 Agent 都能看到和使用；
+/// - 非空 = 私有指令，只有该 Agent 能看到和使用（执行也路由回它）。
 class InstructionSet {
   const InstructionSet({
     required this.id,
@@ -20,10 +21,23 @@ class InstructionSet {
   final String content;
   final String ownerAgentId;
 
-  /// 生成时快照的 agent 显示名（用于 UI 展示；agent 改名后不回写）。
+  /// 指定 Agent 的显示名快照（用于 UI 展示；agent 改名后不回写）。
+  /// 公共指令为空字符串。
   final String ownerAgentName;
   final int createdAt;
   final int updatedAt;
+
+  /// 没有指定 Agent：所有 Agent 可见、可用。
+  bool get isPublic => ownerAgentId.trim().isEmpty;
+
+  /// [agentId] 能否看到并使用这条指令。
+  ///
+  /// 传空字符串表示「不按 Agent 过滤」（管理页 / 用户视角），此时全部可见。
+  bool visibleTo(String agentId) {
+    final viewer = agentId.trim();
+    if (viewer.isEmpty) return true;
+    return isPublic || ownerAgentId.trim() == viewer;
+  }
 
   /// 旧的近期列表路径。已配对时权威在 `instruction:<id>`，不在这条路径上。
   String get relPath => 'sets/$id.json';

@@ -8,9 +8,12 @@ import '../chat/chat_agent_scope.dart';
 
 /// `shepaw instructions run --name <name> [--channel <channel_id>]`
 ///
-/// 执行一条已保存的指令，自动路由给所属 agent：
-/// - 所属 agent 是当前执行者或 She → 直接返回指令内容，要求当前 agent 执行；
-/// - 所属 agent 是其他可派发 agent → 通过 dispatch 派发给它执行，结果回传当前频道。
+/// 执行一条已保存的指令：
+/// - 公共指令（未指定 Agent）→ 当前 Agent 直接执行；
+/// - 指定 Agent 是当前执行者或 She → 直接返回指令内容；
+/// - 指定 Agent 是其他可派发 agent → 通过 dispatch 派发给它执行。
+///
+/// 看不到的私有指令按“不存在”返回，不暴露给其他 Agent。
 class RunInstructionCommand extends CliCommand {
   final _service = InstructionSetService.instance;
 
@@ -32,7 +35,10 @@ class RunInstructionCommand extends CliCommand {
     if (name.isEmpty) {
       return {'error': 'Missing --name. Usage: $usage'};
     }
-    final item = await _service.getByName(name);
+    final item = await _service.getByName(
+      name,
+      viewerAgentId: ChatAgentScope.agentId,
+    );
     if (item == null) {
       return {'error': 'Instruction not found: $name'};
     }
@@ -48,17 +54,20 @@ class RunInstructionCommand extends CliCommand {
         ? InstructionSetService.systemInstructionRunPrompt(item.content)
         : item.content;
 
-    // 所属 agent 是当前执行者或 She → 就地执行。
-    if (ownerId == currentAgent || ownerId == SheService.sheId) {
+    // 公共指令，或指定 Agent 是当前执行者 / She → 就地执行。
+    if (item.isPublic ||
+        ownerId == currentAgent ||
+        ownerId == SheService.sheId) {
       return {
         'success': true,
         'instruction': item.name,
         'description': item.description ?? '',
         'content': tracked,
+        'visibility': item.isPublic ? 'public' : 'private',
         'owner_agent_id': ownerId,
         'owner_agent_name': item.ownerAgentName,
         'note': ownerId == SheService.sheId && ownerId != currentAgent
-            ? 'This instruction is owned by She. Perform the task described '
+            ? 'This instruction is assigned to She. Perform the task described '
                 'below yourself on behalf of your master.'
             : 'Execute this instruction content now as your current task. '
                 'Actually perform the task — do not just acknowledge it.',

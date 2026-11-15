@@ -28,6 +28,7 @@ Future<JadeSlipAgentPick?> showJadeSlipAgentPicker(
   required List<RemoteAgent> agents,
   String? currentAgentId,
   String? title,
+  bool includePublic = false,
 }) {
   return showDialog<JadeSlipAgentPick>(
     context: context,
@@ -35,6 +36,7 @@ Future<JadeSlipAgentPick?> showJadeSlipAgentPicker(
       agents: agents,
       currentAgentId: currentAgentId,
       title: title,
+      includePublic: includePublic,
     ),
   );
 }
@@ -44,11 +46,13 @@ class _JadeSlipAgentPickerDialog extends StatefulWidget {
     required this.agents,
     this.currentAgentId,
     this.title,
+    this.includePublic = false,
   });
 
   final List<RemoteAgent> agents;
   final String? currentAgentId;
   final String? title;
+  final bool includePublic;
 
   @override
   State<_JadeSlipAgentPickerDialog> createState() =>
@@ -68,6 +72,7 @@ class _JadeSlipAgentPickerDialogState
         child: JadeSlipAgentList(
           agents: widget.agents,
           currentAgentId: widget.currentAgentId,
+          includePublic: widget.includePublic,
           onPick: (pick) => Navigator.pop(context, pick),
         ),
       ),
@@ -88,10 +93,12 @@ class JadeSlipAgentList extends StatefulWidget {
     required this.agents,
     required this.onPick,
     this.currentAgentId,
+    this.includePublic = false,
   });
 
   final List<RemoteAgent> agents;
   final String? currentAgentId;
+  final bool includePublic;
   final ValueChanged<JadeSlipAgentPick> onPick;
 
   @override
@@ -119,6 +126,10 @@ class _JadeSlipAgentListState extends State<JadeSlipAgentList> {
       return device.toLowerCase().contains(q);
     }).toList();
     final sheMatches = q.isEmpty || l10n.she_name.toLowerCase().contains(q);
+    final publicMatches = widget.includePublic &&
+        (q.isEmpty ||
+            l10n.instructionSet_public.toLowerCase().contains(q) ||
+            l10n.instructionSet_publicShort.toLowerCase().contains(q));
     return Column(
       children: [
         TextField(
@@ -137,10 +148,22 @@ class _JadeSlipAgentListState extends State<JadeSlipAgentList> {
         ),
         const SizedBox(height: 8),
         Expanded(
-          child: agents.isEmpty && !sheMatches
+          child: agents.isEmpty && !sheMatches && !publicMatches
               ? Center(child: Text(l10n.jadeSlip_noAgentMatch(_query.text)))
               : ListView(
                   children: [
+                    if (publicMatches)
+                      _AgentOptionRow(
+                        avatar: '',
+                        name: l10n.instructionSet_public,
+                        icon: Icons.public,
+                        selected: (widget.currentAgentId ?? '').trim().isEmpty,
+                        onTap: () => widget.onPick(const JadeSlipAgentPick(
+                          id: '',
+                          name: '',
+                          avatar: '',
+                        )),
+                      ),
                     if (sheMatches)
                       _AgentOptionRow(
                         avatar: SheService.sheAvatar,
@@ -186,6 +209,7 @@ class _AgentOptionRow extends StatelessWidget {
     required this.onTap,
     this.deviceLabel,
     this.badge,
+    this.icon,
   });
 
   final String avatar;
@@ -194,6 +218,7 @@ class _AgentOptionRow extends StatelessWidget {
   final VoidCallback onTap;
   final String? deviceLabel;
   final Widget? badge;
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
@@ -211,7 +236,21 @@ class _AgentOptionRow extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
           child: Row(
             children: [
-              AgentListAvatar(avatar: avatar, name: name, size: 36),
+              if (icon != null)
+                SizedBox(
+                  width: 36,
+                  height: 36,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(icon,
+                        size: 20, color: scheme.onSurfaceVariant),
+                  ),
+                )
+              else
+                AgentListAvatar(avatar: avatar, name: name, size: 36),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(

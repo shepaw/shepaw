@@ -136,8 +136,7 @@ class ChatInputArea extends StatefulWidget {
   /// 为空则不显示指令入口。
   final VoidCallback? onCreateInstruction;
 
-  /// 指令下拉里选中一条时调用。由父级按指令集页「运行」的同一条路径落草稿，
-  /// 这样内置指令的包装提示词和气泡标题两处都一致。
+  /// 指令下拉里选中一条时调用。由父级直接发送，不再经过输入框。
   final ValueChanged<InstructionSet>? onInstructionPicked;
 
   const ChatInputArea({
@@ -292,6 +291,16 @@ class ChatInputAreaState extends State<ChatInputArea> {
   static const _addModelSentinel = '__add_model__';
   static const _addInstructionSentinel = '__add_instruction__';
 
+  /// 指令集摘要缓存。点开菜单时先用它出菜单，再后台刷新，
+  /// 避免每次点击都现扫储物袋导致明显卡顿。
+  List<InstructionSet>? _instructionSummaries;
+  String? _instructionCacheKey;
+  Future<List<InstructionSet>>? _instructionPrefetch;
+
+  /// 当前指令视图作用域：单聊按 Agent 过滤，群聊只看公共指令。
+  String get _instructionViewerKey =>
+      widget.isGroupMode ? 'group' : 'dm:${widget.agentId ?? ''}';
+
   String? get _effectiveFast => PeerModelsList(
         models: _peerModels,
         current: _currentPeerModel,
@@ -320,6 +329,9 @@ class ChatInputAreaState extends State<ChatInputArea> {
       }
     });
     unawaited(_loadAgentControls());
+    if (_instructionEntryAvailable) {
+      unawaited(_loadInstructionSummaries());
+    }
     _peerConnSub =
         PeerConnectionManager.instance.events.listen(_onPeerConnectionEvent);
     _metaSub =
@@ -404,6 +416,16 @@ class ChatInputAreaState extends State<ChatInputArea> {
       _modeBeforePlan = null;
       _modelPanel?.close();
       unawaited(_loadAgentControls());
+    }
+    if (oldWidget.isGroupMode != widget.isGroupMode ||
+        oldWidget.agentId != widget.agentId) {
+      // 可见范围变了，旧摘要不再适用。
+      _instructionSummaries = null;
+      _instructionCacheKey = null;
+      _instructionPrefetch = null;
+      if (_instructionEntryAvailable) {
+        unawaited(_loadInstructionSummaries());
+      }
     }
   }
 
@@ -922,11 +944,61 @@ class ChatInputAreaState extends State<ChatInputArea> {
     );
   }
 
-  /// 列出全部指令。当前 Agent 的排在前面，只是默认顺序，其余照样可选。
-  /// 选中后把正文填进输入框，由用户确认后再发。
+  /// 拉取当前视图可见的指令摘要（不含正文）。
+  ///
+  /// 菜单只依赖名称 / 描述 / 归属，正文留到选中时再按 id 取，一次点击
+  /// 不再需要为每条指令读一遍储物袋文件。
+  Future<List<InstructionSet>> _loadInstructionSummaries({
+    bool force = false,
+  }) async {
+    final key = _instructionViewerKey;
+    if (_instructionCacheKey != key) {
+      _instructionSummaries = null;
+      _instructionPrefetch = null;
+    }
+    final pending = _instructionPrefetch;
+    if (pending != null) return pending;
+    if (!force) {
+      final cached = _instructionSummaries;
+      if (cached != null) return cached;
+    }
+    final future = InstructionSetService.instance.listSummaries(
+      viewerAgentId: widget.isGroupMode ? null : widget.agentId,
+      publicOnly: widget.isGroupMode,
+    );
+    _instructionCacheKey = key;
+    _instructionPrefetch = future;
+    try {
+      final list = await future;
+      if (mounted && _instructionCacheKey == key) {
+        setState(() {
+          _instructionSummaries = list;
+        });
+      }
+      return list;
+    } catch (_) {
+      return _instructionSummaries ?? const [];
+    } finally {
+      if (identical(_instructionPrefetch, future)) {
+        _instructionPrefetch = null;
+      }
+    }
+  }
+
+  /// 列出当前 Agent 可见的指令：公共指令 + 指定给当前 Agent 的私有指令。
+  /// 群聊里只列公共指令。选中后把正文填进输入框，由用户确认后再发。
   Future<void> _showInstructionMenu() async {
-    final items = await InstructionSetService.instance.list();
+    // 有缓存先出菜单，同时在后台刷新；没有缓存才等一次拉取。
+    final cached = _instructionCacheKey == _instructionViewerKey
+        ? _instructionSummaries
+        : null;
+    if (cached == null) {
+      await _loadInstructionSummaries();
+    } else {
+      unawaited(_loadInstructionSummaries(force: true));
+    }
     if (!mounted) return;
+    final items = cached ?? _instructionSummaries ?? const <InstructionSet>[];
     final overlayBox =
         Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlayBox == null) return;
@@ -938,14 +1010,16 @@ class ChatInputAreaState extends State<ChatInputArea> {
         : Rect.fromLTWH(24, overlayBox.size.height - 240, 200, 0);
     final l10n = AppLocalizations.of(context);
     final colorScheme = Theme.of(context).colorScheme;
-    final agentId = widget.isGroupMode ? null : widget.agentId;
+    final rawAgentId = widget.agentId?.trim() ?? '';
+    final agentId =
+        widget.isGroupMode || rawAgentId.isEmpty ? null : rawAgentId;
     final mine = [
       for (final i in items)
         if (agentId != null && i.ownerAgentId == agentId) i,
     ];
-    final others = [
+    final publicItems = [
       for (final i in items)
-        if (agentId == null || i.ownerAgentId != agentId) i,
+        if (i.isPublic) i,
     ];
 
     PopupMenuItem<String> header(String text) => PopupMenuItem<String>(
@@ -967,7 +1041,9 @@ class ChatInputAreaState extends State<ChatInputArea> {
             title: i.name,
             subtitle: i.description?.isNotEmpty == true
                 ? i.description!
-                : i.ownerAgentName,
+                : i.isPublic
+                    ? l10n.instructionSet_public
+                    : i.ownerAgentName,
             selected: false,
             colorScheme: colorScheme,
           ),
@@ -982,9 +1058,9 @@ class ChatInputAreaState extends State<ChatInputArea> {
           header(l10n.chat_instructionCurrentAgent),
           for (final i in mine) row(i),
         ],
-        if (others.isNotEmpty) ...[
-          if (mine.isNotEmpty) header(l10n.chat_instructionOthers),
-          for (final i in others) row(i),
+        if (publicItems.isNotEmpty) ...[
+          header(l10n.chat_instructionPublic),
+          for (final i in publicItems) row(i),
         ],
         if (items.isNotEmpty) const PopupMenuDivider(),
         PopupMenuItem<String>(
@@ -1007,12 +1083,22 @@ class ChatInputAreaState extends State<ChatInputArea> {
     );
     if (!mounted || picked == null) return;
     if (picked == _addInstructionSentinel) {
+      // 新建/管理后内容可能变了，下次打开重新拉。
+      _instructionSummaries = null;
+      _instructionCacheKey = null;
       widget.onCreateInstruction?.call();
       return;
     }
     final id = picked.substring('inst:'.length);
     final chosen = items.where((i) => i.id == id).firstOrNull;
-    if (chosen != null) widget.onInstructionPicked?.call(chosen);
+    if (chosen == null) return;
+    // 摘要里没有正文，选中后再按 id 取一次。
+    final full = await InstructionSetService.instance.getById(
+      chosen.id,
+      viewerAgentId: widget.isGroupMode ? null : widget.agentId,
+    );
+    if (!mounted) return;
+    widget.onInstructionPicked?.call(full ?? chosen);
   }
 
   Widget _buildMainModelChip() {

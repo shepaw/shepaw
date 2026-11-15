@@ -1,5 +1,6 @@
 import '../../cli_base.dart';
 import '../../../services/instruction_set_service.dart';
+import '../chat/chat_agent_scope.dart';
 
 /// `shepaw instructions get --name <name>`
 class GetInstructionCommand extends CliCommand {
@@ -20,7 +21,10 @@ class GetInstructionCommand extends CliCommand {
     if (name.isEmpty) {
       return {'error': 'Missing --name. Usage: $usage'};
     }
-    final item = await _service.getByName(name);
+    final item = await _service.getByName(
+      name,
+      viewerAgentId: ChatAgentScope.agentId,
+    );
     if (item == null) {
       return {'error': 'Instruction not found: $name'};
     }
@@ -29,6 +33,7 @@ class GetInstructionCommand extends CliCommand {
       'name': item.name,
       'description': item.description ?? '',
       'content': item.content,
+      'visibility': item.isPublic ? 'public' : 'private',
       'owner_agent_id': item.ownerAgentId,
       'owner_agent_name': item.ownerAgentName,
       'created_at': item.createdAt,
