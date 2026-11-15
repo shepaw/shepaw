@@ -13,6 +13,7 @@ import '../models/jade_slip.dart';
 import '../models/remote_agent.dart';
 import '../models/store_attachment_ref.dart';
 import '../peer/services/hub_flow.dart';
+import '../peer/services/peer_agent_ids.dart';
 import '../services/chat_navigation_service.dart';
 import '../services/jade_slip_service.dart';
 import '../services/jade_slip_wake.dart';
@@ -114,6 +115,10 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
   DateTime? _flowSpecRetryAfter;
   List<String> _flowInputNames = const [];
   List<String> _flowRoles = const [];
+
+  /// 已经从模板定义里确认过「节点实际用到的角色」。没确认前表单仍用已保存的
+  /// 绑定键兜底；确认后空名单就不再画角色行。
+  bool _flowRolesResolved = false;
   String _untitledLabel = '';
   /// 一次附件导入里给临时文件编号，避免同名互相覆盖。
   int _tempSeq = 0;
@@ -299,6 +304,7 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
     // 换模板时先清掉上一份名字，别用旧模板的字段名画输入框。
     _flowInputNames = const [];
     _flowRoles = const [];
+    _flowRolesResolved = false;
     unawaited(() async {
       try {
         final hub = HubFlow(sendTimeout: const Duration(seconds: 3));
@@ -325,6 +331,8 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
               if (spec.name.trim().isNotEmpty) spec.name.trim(),
           ];
           // 群库流程由主机按群成员角色自动绑定，不需要在这里预设。
+          // form.roles 只含节点实际引用的角色；声明了但没人用的不画。
+          _flowRolesResolved = true;
           _flowRoles = binding.scope.startsWith('group:')
               ? const []
               : [
@@ -342,6 +350,50 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
         }
       }
     }());
+  }
+
+  /// 绑定里存的是 Hub id（老行要先从 `peeragent_` 剥出来）。选择器高亮用本机行 id。
+  String? _localAgentId(String? stored) {
+    final id = stored?.trim() ?? '';
+    if (id.isEmpty) return null;
+    for (final agent in _agents) {
+      if (agent.id == id || hubAgentIdOf(agent) == id) return agent.id;
+    }
+    return id;
+  }
+
+  String _bindingAgentId(String pickedId) {
+    final id = pickedId.trim();
+    if (id.isEmpty || id == SheService.sheId) return id;
+    for (final agent in _agents) {
+      if (agent.id == id) return hubAgentIdOf(agent);
+    }
+    return id;
+  }
+
+  String _flowRoleLabel(String agentId) {
+    if (agentId == SheService.sheId) {
+      return AppLocalizations.of(context).she_name;
+    }
+    for (final agent in _agents) {
+      if (agent.id == agentId || hubAgentIdOf(agent) == agentId) {
+        final name = agent.name.trim();
+        if (name.isNotEmpty) return name;
+      }
+    }
+    return agentId;
+  }
+
+  Future<String?> _pickFlowRole(String role, String? current) async {
+    final l10n = AppLocalizations.of(context);
+    final picked = await showJadeSlipAgentPicker(
+      context,
+      agents: _agents,
+      currentAgentId: _localAgentId(current),
+      title: '${l10n.jadeSlip_flowRole} · $role',
+    );
+    if (picked == null) return null;
+    return _bindingAgentId(picked.id);
   }
 
   Future<void> _persistFlowBinding(
@@ -517,6 +569,9 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
                 binding: binding,
                 inputNames: _flowInputNames,
                 roles: _flowRoles,
+                rolesResolved: _flowRolesResolved,
+                agentLabel: _flowRoleLabel,
+                onPickRole: _pickFlowRole,
                 onChanged: (updated) =>
                     unawaited(_persistFlowBinding(slip, updated)),
               ),

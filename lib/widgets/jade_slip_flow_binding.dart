@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -7,10 +8,13 @@ import '../models/jade_slip.dart';
 
 /// 玉简绑定工作流的编辑表单：预设输入 + 角色绑定。
 ///
-/// 模板自身的 `inputs` / `roles` 名字由调用方给（派发页拿得到定义）；拿不到时
-/// 用绑定里已有的键兜底，保证至少能改已经预填过的值。表单自己保存一份
-/// `_draft`：连续输入时每次都是基于「上一版的完整绑定」改，不依赖父页面
-/// 异步保存回来得够快，也不会被保存途中的旧快照抢回去。
+/// 模板自身的 `inputs` / 节点实际用到的 `roles` 由调用方给（派发页拿得到定义）；
+/// 定义还没取到时，用绑定里已有的键兜底，保证至少能改已经预填过的值。
+/// [rolesResolved] 为 true 表示名单已经是「节点用到的角色」：空名单就整段不画，
+/// 也不再把没人用的旧绑定键补回来。
+///
+/// 表单自己保存一份 `_draft`：连续输入时每次都是基于「上一版的完整绑定」改，
+/// 不依赖父页面异步保存回来得够快，也不会被保存途中的旧快照抢回去。
 class JadeSlipFlowBindingForm extends StatefulWidget {
   const JadeSlipFlowBindingForm({
     super.key,
@@ -18,11 +22,27 @@ class JadeSlipFlowBindingForm extends StatefulWidget {
     required this.onChanged,
     this.inputNames = const [],
     this.roles = const [],
+    this.rolesResolved = false,
+    this.onPickRole,
+    this.agentLabel,
   });
 
   final JadeSlipFlowBinding binding;
   final List<String> inputNames;
+
+  /// 要画出来的角色。调用方应只给节点真正引用的角色。
   final List<String> roles;
+
+  /// 见类注释。[roles] 为空且此值为 true 时，不显示角色绑定。
+  final bool rolesResolved;
+
+  /// 点角色行时选 Agent。返回 null 表示取消，返回空串表示清空。
+  final Future<String?> Function(String role, String? currentAgentId)?
+      onPickRole;
+
+  /// 把绑定里的 agent id 显示成名字。没有对应名字时表单退回显示 id。
+  final String Function(String agentId)? agentLabel;
+
   final ValueChanged<JadeSlipFlowBinding> onChanged;
 
   @override
@@ -42,7 +62,6 @@ class _JadeSlipFlowBindingFormState extends State<JadeSlipFlowBindingForm> {
   final Map<String, TextEditingController> _controllers = {};
 
   static const _inputPrefix = 'i:';
-  static const _rolePrefix = 'r:';
 
   @override
   void initState() {
@@ -59,8 +78,8 @@ class _JadeSlipFlowBindingFormState extends State<JadeSlipFlowBindingForm> {
     } else if (!_pending.contains(incoming)) {
       _adopt(widget.binding);
     }
-    // 模板的 inputs / roles 名字变了时补齐控制器；didUpdateWidget 之后本来就会
-    // 重建，不需要 setState。
+    // 模板的 input 名字变了时补齐控制器；didUpdateWidget 之后本来就会
+    // 重建，不需要 setState。角色行不走控制器。
     _syncControllers();
   }
 
@@ -102,12 +121,21 @@ class _JadeSlipFlowBindingFormState extends State<JadeSlipFlowBindingForm> {
     return result;
   }
 
+  /// 节点没用到的角色不画。定义还没取到时才用已保存的绑定键兜底。
+  List<String> _roleNames(JadeSlipFlowBinding binding) {
+    if (widget.rolesResolved) return _names(widget.roles, const <String>[]);
+    return _names(widget.roles, binding.bindings.keys);
+  }
+
+  String _roleLabel(String agentId) {
+    final label = widget.agentLabel?.call(agentId).trim() ?? '';
+    return label.isEmpty ? agentId : label;
+  }
+
   void _syncControllers() {
     final needed = <String, String>{
       for (final name in _names(widget.inputNames, _draft.inputs.keys))
         '$_inputPrefix$name': _draft.inputs[name] ?? '',
-      for (final role in _names(widget.roles, _draft.bindings.keys))
-        '$_rolePrefix$role': _draft.bindings[role] ?? '',
     };
     for (final key in _controllers.keys.toList()) {
       if (needed.containsKey(key)) continue;
@@ -152,6 +180,14 @@ class _JadeSlipFlowBindingFormState extends State<JadeSlipFlowBindingForm> {
     _emit(_draft.copyWith(bindings: bindings));
   }
 
+  Future<void> _pickRole(String role) async {
+    final pick = widget.onPickRole;
+    if (pick == null) return;
+    final next = await pick(role, _draft.bindings[role]);
+    if (!mounted || next == null) return;
+    _editRole(role, next.trim());
+  }
+
   void _emit(JadeSlipFlowBinding next) {
     _pending
       ..add(_signature(_draft))
@@ -175,7 +211,7 @@ class _JadeSlipFlowBindingFormState extends State<JadeSlipFlowBindingForm> {
       color: scheme.onSurfaceVariant,
     );
     final inputNames = _names(widget.inputNames, binding.inputs.keys);
-    final roles = _names(widget.roles, binding.bindings.keys);
+    final roles = _roleNames(binding);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -220,24 +256,56 @@ class _JadeSlipFlowBindingFormState extends State<JadeSlipFlowBindingForm> {
               onChanged: (value) => _editInput(name, value),
             ),
           ),
-        const SizedBox(height: 2),
-        Text(l10n.jadeSlip_flowRoleBindings, style: labelStyle),
-        const SizedBox(height: 6),
-        for (final role in roles)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: TextField(
-              key: ValueKey('slip-flow-role-$role'),
-              controller: _controller('$_rolePrefix$role'),
-              style: theme.textTheme.bodyMedium,
-              decoration: _fieldDecoration(
-                context,
-                '${l10n.jadeSlip_flowRole} · $role',
-              ),
-              onChanged: (value) => _editRole(role, value),
-            ),
-          ),
+        if (roles.isNotEmpty) ...[
+          const SizedBox(height: 2),
+          Text(l10n.jadeSlip_flowRoleBindings, style: labelStyle),
+          const SizedBox(height: 6),
+          for (final role in roles) _roleField(context, role),
+        ],
       ],
+    );
+  }
+
+  /// 角色行是 Agent 选择，不是文本框：点整行打开选择器，已选时可以清掉。
+  Widget _roleField(BuildContext context, String role) {
+    final l10n = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final agentId = (_draft.bindings[role] ?? '').trim();
+    final hasAgent = agentId.isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: InkWell(
+        key: ValueKey('slip-flow-role-$role'),
+        borderRadius: BorderRadius.circular(10),
+        onTap:
+            widget.onPickRole == null ? null : () => unawaited(_pickRole(role)),
+        child: InputDecorator(
+          decoration: _fieldDecoration(
+            context,
+            '${l10n.jadeSlip_flowRole} · $role',
+          ).copyWith(
+            suffixIcon: hasAgent
+                ? IconButton(
+                    key: ValueKey('slip-flow-role-clear-$role'),
+                    tooltip: l10n.common_clear,
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _editRole(role, ''),
+                    icon: Icon(Icons.close,
+                        size: 16, color: scheme.onSurfaceVariant),
+                  )
+                : Icon(Icons.expand_more,
+                    size: 18, color: scheme.onSurfaceVariant),
+            suffixIconConstraints:
+                const BoxConstraints(minWidth: 36, minHeight: 36),
+          ),
+          isEmpty: !hasAgent,
+          child: Text(
+            hasAgent ? _roleLabel(agentId) : '',
+            style: theme.textTheme.bodyMedium,
+          ),
+        ),
+      ),
     );
   }
 

@@ -172,13 +172,10 @@ void main() {
         '手写目标',
       );
       expect(
-        tester
-            .widget<TextField>(
-                find.byKey(const ValueKey('slip-flow-role-coder')))
-            .controller
-            ?.text,
-        'agent-7',
+        tester.widget(find.byKey(const ValueKey('slip-flow-role-coder'))),
+        isA<InkWell>(),
       );
+      expect(find.text('agent-7'), findsOneWidget);
       expect(find.text('版本 3'), findsWidgets);
     });
   });
