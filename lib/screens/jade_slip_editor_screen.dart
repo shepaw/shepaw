@@ -50,6 +50,12 @@ typedef JadeSlipFlowTemplatePicker = Future<JadeSlipFlowBinding?> Function(
 JadeSlipFlowTemplatePicker debugJadeSlipTemplatePicker =
     showJadeSlipFlowTemplatePicker;
 
+/// 读绑定模板定义的测试替身。不连主机。
+@visibleForTesting
+Future<({int revision, String yaml, List<String>? requiredRoles})?> Function(
+  JadeSlipFlowBinding binding,
+)? debugJadeSlipFlowSpecLoader;
+
 /// 玉简编辑：标题、清单勾选、备注、负责人、截止日期。
 class JadeSlipEditorScreen extends StatefulWidget {
   final String slipId;
@@ -119,6 +125,12 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
   /// 已经从模板定义里确认过「节点实际用到的角色」。没确认前表单仍用已保存的
   /// 绑定键兜底；确认后空名单就不再画角色行。
   bool _flowRolesResolved = false;
+
+  /// 最近一次成功画出来的模板。同一份「最新版」重新拉取时不要先把角色行清掉。
+  String _flowSpecShownKey = '';
+
+  /// 玉简页是否正在显示。桌面端切到工作流再回来时页面还在，要重新读定义。
+  bool _flowSpecVisible = false;
   String _untitledLabel = '';
   /// 一次附件导入里给临时文件编号，避免同名互相覆盖。
   int _tempSeq = 0;
@@ -166,6 +178,20 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _untitledLabel = AppLocalizations.of(context).jadeSlip_untitled;
+    // IndexedStack 用 Visibility 关掉没选中的主菜单，TickerMode 跟着变。
+    // 从工作流切回玉简时定义可能已经改过（节点刚启用了角色），要重读。
+    final visible = TickerMode.of(context);
+    final shownAgain = visible && !_flowSpecVisible;
+    _flowSpecVisible = visible;
+    if (shownAgain) _invalidateLatestFlowSpec();
+  }
+
+  /// 「取最新」的绑定不钉版本，库里的定义会变。钉住的那一版内容不变，不用重读。
+  void _invalidateLatestFlowSpec() {
+    final binding = _slip?.flowBinding;
+    if (binding == null || binding.revision != null) return;
+    _flowSpecKey = '';
+    _flowSpecRetryAfter = null;
   }
 
   /// 磁盘上仍是空白草稿，且输入框也没填：离开时删除，等同后悔新建。
@@ -301,21 +327,20 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
     _flowSpecRetryAfter = null;
     final gen = ++_flowSpecGen;
     _flowSpecKey = key;
-    // 换模板时先清掉上一份名字，别用旧模板的字段名画输入框。
-    _flowInputNames = const [];
-    _flowRoles = const [];
-    _flowRolesResolved = false;
+    // 换了另一份模板才清掉旧名字。同一份最新版重读时先留着，避免角色行闪一下。
+    final switching = _flowSpecShownKey.isNotEmpty && _flowSpecShownKey != key;
+    if (switching) {
+      _flowInputNames = const [];
+      _flowRoles = const [];
+      _flowRolesResolved = false;
+      _flowSpecShownKey = '';
+    }
     unawaited(() async {
       try {
-        final hub = HubFlow(sendTimeout: const Duration(seconds: 3));
-        final host = await hub.activeHost();
-        if (host.isEmpty) throw StateError('no active host');
-        final fetched = await hub.get(
-          host,
-          binding.name,
-          scope: binding.scope,
-          revision: binding.revision,
-        );
+        final loader = debugJadeSlipFlowSpecLoader;
+        final fetched = loader != null
+            ? await loader(binding)
+            : await _loadFlowSpecFromHost(binding);
         if (fetched == null || fetched.yaml.trim().isEmpty) {
           throw StateError('template not available');
         }
@@ -323,20 +348,25 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
           fetched.yaml,
           requiredRoles: fetched.requiredRoles,
         );
+        final used = slipBindingRoles(
+          fetched.yaml,
+          requiredRoles: fetched.requiredRoles,
+        );
         // 期间又换了模板：结果作废，由新那次请求负责。
         if (!mounted || gen != _flowSpecGen) return;
         setState(() {
+          _flowSpecShownKey = key;
           _flowInputNames = [
             for (final spec in form.inputs)
               if (spec.name.trim().isNotEmpty) spec.name.trim(),
           ];
           // 群库流程由主机按群成员角色自动绑定，不需要在这里预设。
-          // form.roles 只含节点实际引用的角色；声明了但没人用的不画。
+          // used 只含节点实际引用的角色；声明了但没人用的不画。
           _flowRolesResolved = true;
           _flowRoles = binding.scope.startsWith('group:')
               ? const []
               : [
-                  for (final role in form.roles)
+                  for (final role in used)
                     if (role.trim().isNotEmpty) role.trim(),
                 ];
         });
@@ -350,6 +380,19 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
         }
       }
     }());
+  }
+
+  Future<({int revision, String yaml, List<String>? requiredRoles})?>
+      _loadFlowSpecFromHost(JadeSlipFlowBinding binding) async {
+    final hub = HubFlow(sendTimeout: const Duration(seconds: 3));
+    final host = await hub.activeHost();
+    if (host.isEmpty) throw StateError('no active host');
+    return hub.get(
+      host,
+      binding.name,
+      scope: binding.scope,
+      revision: binding.revision,
+    );
   }
 
   /// 绑定里存的是 Hub id（老行要先从 `peeragent_` 剥出来）。选择器高亮用本机行 id。

@@ -51,6 +51,7 @@ void main() {
 
   tearDown(() async {
     debugJadeSlipTemplatePicker = defaultPicker;
+    debugJadeSlipFlowSpecLoader = null;
     JadeSlipService.instance.debugDocuments = null;
   });
 
@@ -125,6 +126,61 @@ void main() {
       expect(saved?.flowBinding?.name, '报告流程');
       expect(saved?.assigneeAgentId, 'agent-1');
       expect(saved?.assigneeAgentName, '惜宝');
+    });
+  });
+
+  testWidgets('切回玉简后重读定义：节点启用的角色会出现', (tester) async {
+    await tester.runAsync(() async {
+      const unused = '''
+flow: 报告流程
+roles:
+  coder: {desc: 写}
+steps:
+  - id: impl
+    task: {agent: claude-main, prompt: 写}
+''';
+      const used = '''
+flow: 报告流程
+roles:
+  coder: {desc: 写}
+steps:
+  - id: impl
+    task: {role: coder, prompt: 写}
+''';
+      var yaml = unused;
+      debugJadeSlipFlowSpecLoader = (_) async => (
+            revision: 1,
+            yaml: yaml,
+            // 主机给了空名单：节点上的 role 仍要靠本地扫描补出来。
+            requiredRoles: const <String>[],
+          );
+      final id = await seed(
+        kind: JadeSlipExecutorKind.flow,
+        flowBinding: const JadeSlipFlowBinding(
+          scope: 'lib',
+          name: '报告流程',
+        ),
+      );
+      final vis = GlobalKey<_SpecVisState>();
+      await tester.pumpWidget(app(_SpecVis(
+        key: vis,
+        child: editor(id),
+      )));
+      await settle(tester);
+      await settle(tester);
+      expect(find.byKey(const ValueKey('slip-flow-role-coder')), findsNothing);
+
+      yaml = used;
+      await tester.pump();
+      expect(find.byKey(const ValueKey('slip-flow-role-coder')), findsNothing);
+
+      vis.currentState!.hide();
+      await tester.pump();
+      vis.currentState!.show();
+      await settle(tester);
+      await settle(tester);
+      expect(
+          find.byKey(const ValueKey('slip-flow-role-coder')), findsOneWidget);
     });
   });
 
@@ -346,4 +402,26 @@ Future<void> _pumpRun(WidgetTester tester) async {
   for (var i = 0; i < 8; i++) {
     await tester.pump(const Duration(milliseconds: 30));
   }
+}
+
+/// 模拟桌面主菜单的 IndexedStack：藏起来再显示时 TickerMode 会关掉再打开。
+class _SpecVis extends StatefulWidget {
+  const _SpecVis({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<_SpecVis> createState() => _SpecVisState();
+}
+
+class _SpecVisState extends State<_SpecVis> {
+  bool _on = true;
+
+  void hide() => setState(() => _on = false);
+
+  void show() => setState(() => _on = true);
+
+  @override
+  Widget build(BuildContext context) =>
+      TickerMode(enabled: _on, child: widget.child);
 }

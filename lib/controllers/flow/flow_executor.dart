@@ -26,8 +26,10 @@ class FlowExecutor {
   static const unset = FlowExecutor._(FlowExecutorMode.unset, null);
   static const she = FlowExecutor._(FlowExecutorMode.she, null);
 
-  static FlowExecutor role(String name) => FlowExecutor._(FlowExecutorMode.role, name);
-  static FlowExecutor agent(String id) => FlowExecutor._(FlowExecutorMode.agent, id);
+  static FlowExecutor role(String name) =>
+      FlowExecutor._(FlowExecutorMode.role, name);
+  static FlowExecutor agent(String id) =>
+      FlowExecutor._(FlowExecutorMode.agent, id);
 
   static FlowExecutor of(Map<String, dynamic>? fields) {
     final task = fields?['task'];
@@ -118,6 +120,22 @@ class FlowRunFormData {
       roleDefaults: _peekRoleDefaults(doc),
     );
   }
+}
+
+/// 玉简预设里要问的角色。
+///
+/// 主机给了非空 [requiredRoles] 就用它。没给、或给了空名单时退回
+/// [peekUsedRoles]：节点上已经写了 `task.role` 时，不能被一份空的
+/// `required_roles` 把绑定行藏掉。
+List<String> slipBindingRoles(String yaml, {List<String>? requiredRoles}) {
+  final host = requiredRoles;
+  if (host != null && host.any((role) => role.trim().isNotEmpty)) {
+    return [
+      for (final role in host)
+        if (role.trim().isNotEmpty) role.trim()
+    ];
+  }
+  return peekUsedRoles(yaml);
 }
 
 /// 只读地看一眼定义里**可能要绑定 Agent** 的角色（老主机 / 离线兜底）。

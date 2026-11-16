@@ -33,7 +33,10 @@ void main() {
     });
 
     test('什么都没写就是未设置', () {
-      expect(FlowExecutor.of({'task': {'prompt': '写'}}).mode,
+      expect(
+          FlowExecutor.of({
+            'task': {'prompt': '写'}
+          }).mode,
           FlowExecutorMode.unset);
       expect(FlowExecutor.of(null).mode, FlowExecutorMode.unset);
     });
@@ -67,7 +70,8 @@ void main() {
 
   test('peekRoles 只读出角色名', () {
     expect(
-      peekRoles('flow: dev\nroles:\n  coder: {desc: 写代码}\n  reviewer: {desc: 审}\nsteps: []\n'),
+      peekRoles(
+          'flow: dev\nroles:\n  coder: {desc: 写代码}\n  reviewer: {desc: 审}\nsteps: []\n'),
       ['coder', 'reviewer'],
     );
     // 没有 roles、或者根本不是 YAML，都给空列表而不是抛。
@@ -76,7 +80,8 @@ void main() {
   });
 
   test('peekRoleDefaults 读出模板自带的兜底 Agent', () {
-    const yaml = 'flow: dev\nroles:\n  coder: {desc: 写}\n  reviewer: {desc: 审, default: codex-main}\n  owner: {default: "{{ inputs.agent }}"}\nsteps: []\n';
+    const yaml =
+        'flow: dev\nroles:\n  coder: {desc: 写}\n  reviewer: {desc: 审, default: codex-main}\n  owner: {default: "{{ inputs.agent }}"}\nsteps: []\n';
     expect(peekRoleDefaults(yaml), {'reviewer': 'codex-main'},
         reason: '模板值不是 Agent id，不能预填成绑定');
     expect(peekRoleDefaults('flow: dev\nsteps: []\n'), isEmpty);
@@ -97,8 +102,7 @@ steps:
     task: {agent: codex-main, prompt: 审}
 ''';
       expect(peekRoles(yaml), ['coder', 'reviewer']);
-      expect(peekUsedRoles(yaml), isEmpty,
-          reason: '节点已经绑好 Agent，开跑表单不该再挨个问角色');
+      expect(peekUsedRoles(yaml), isEmpty, reason: '节点已经绑好 Agent，开跑表单不该再挨个问角色');
     });
 
     test('嵌套容器里还在用 role 的节点照样要绑定', () {
@@ -189,7 +193,8 @@ steps:
     });
 
     test('节点手写了没在 roles 里声明的角色也要问一次绑定', () {
-      const yaml = 'flow: dev\nsteps:\n  - id: impl\n    task: {role: ghost, prompt: 写}\n';
+      const yaml =
+          'flow: dev\nsteps:\n  - id: impl\n    task: {role: ghost, prompt: 写}\n';
       expect(peekUsedRoles(yaml), ['ghost']);
     });
 
@@ -229,8 +234,29 @@ steps:
       expect(data.inputs.map((s) => s.name), ['goal']);
       expect(data.inputs.first.required, isTrue);
       expect(data.roleDefaults, {'coder': 'codex-main'});
-      expect(data.roles, isEmpty,
-          reason: '节点已改成 agent，声明过的角色不该再问绑定');
+      expect(data.roles, isEmpty, reason: '节点已改成 agent，声明过的角色不该再问绑定');
+    });
+
+    test('玉简：主机给了空名单时，节点上的 role 仍然要出现', () {
+      const used = '''
+flow: dev
+roles:
+  coder: {desc: 写}
+steps:
+  - id: impl
+    task: {role: coder, prompt: 写}
+''';
+      expect(
+        slipBindingRoles(used, requiredRoles: const []),
+        ['coder'],
+        reason: '空的 required_roles 不能把节点刚启用的角色藏掉',
+      );
+      expect(slipBindingRoles(yaml, requiredRoles: const []), isEmpty);
+      expect(
+        slipBindingRoles(yaml, requiredRoles: const ['ghost']),
+        ['ghost'],
+        reason: '主机给了非空名单时仍以主机为准',
+      );
     });
 
     test('主机给了 required_roles 就以主机为准，不再自己扫', () {
@@ -262,7 +288,8 @@ steps:
   });
 
   test('FlowHeaderPeek 读 description / limits / outputs', () {
-    const yaml = 'flow: dev\ndescription: 先设计再实现\nlimits: {max_tasks: 30, timeout: 2h}\noutputs:\n  report: "{{ summary.text }}"\nsteps: []\n';
+    const yaml =
+        'flow: dev\ndescription: 先设计再实现\nlimits: {max_tasks: 30, timeout: 2h}\noutputs:\n  report: "{{ summary.text }}"\nsteps: []\n';
     expect(FlowHeaderPeek.description(yaml), '先设计再实现');
     expect(FlowHeaderPeek.limits(yaml).maxTasks, 30);
     expect(FlowHeaderPeek.limits(yaml).timeout, '2h');
