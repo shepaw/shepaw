@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/l10n/app_localizations.dart';
 import 'package:shepaw/models/jade_slip.dart';
+import 'package:shepaw/widgets/agent_list_avatar.dart';
 import 'package:shepaw/widgets/jade_slip_flow_binding.dart';
 
 /// 预设表单的「回显」判断：保存途中的旧绑定不抢走输入，父页面确认之后
@@ -86,7 +87,13 @@ void main() {
     ));
 
     expect(find.text('角色绑定'), findsOneWidget);
+    expect(find.text('发布流程'), findsNothing);
     expect(find.text('agent-7'), findsOneWidget);
+    expect(
+      tester.widget<AgentListAvatar>(
+          find.byKey(const ValueKey('slip-flow-role-avatar-coder'))),
+      isA<AgentListAvatar>().having((avatar) => avatar.name, 'name', 'agent-7'),
+    );
     expect(find.byType(TextField), findsNothing);
 
     await tester.tap(find.byKey(const ValueKey('slip-flow-role-coder')));
@@ -104,13 +111,22 @@ void main() {
           binding: emitted!,
           roles: const ['coder'],
           rolesResolved: true,
-          agentLabel: (id) => id == 'agent-9' ? '审阅' : id,
+          agentFace: (id) => id == 'agent-9'
+              ? const JadeSlipFlowAgentFace(name: '审阅', avatar: 'face')
+              : JadeSlipFlowAgentFace(name: id),
           onPickRole: (role, current) async => 'should-not-pick',
           onChanged: (next) => emitted = next,
         ),
       ),
     ));
     expect(find.text('审阅'), findsOneWidget);
+    expect(
+      tester.widget<AgentListAvatar>(
+          find.byKey(const ValueKey('slip-flow-role-avatar-coder'))),
+      isA<AgentListAvatar>()
+          .having((avatar) => avatar.name, 'name', '审阅')
+          .having((avatar) => avatar.avatar, 'avatar', 'face'),
+    );
 
     await tester.tap(find.byKey(const ValueKey('slip-flow-role-clear-coder')));
     await tester.pump();

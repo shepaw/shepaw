@@ -5,6 +5,15 @@ import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
 import '../models/jade_slip.dart';
+import 'agent_list_avatar.dart';
+
+/// 角色绑定上要展示的 Agent：名字和头像一起给，选中后不是只写名字。
+class JadeSlipFlowAgentFace {
+  const JadeSlipFlowAgentFace({required this.name, this.avatar = ''});
+
+  final String name;
+  final String avatar;
+}
 
 /// 玉简绑定工作流的编辑表单：预设输入 + 角色绑定。
 ///
@@ -25,6 +34,7 @@ class JadeSlipFlowBindingForm extends StatefulWidget {
     this.rolesResolved = false,
     this.onPickRole,
     this.agentLabel,
+    this.agentFace,
   });
 
   final JadeSlipFlowBinding binding;
@@ -41,7 +51,11 @@ class JadeSlipFlowBindingForm extends StatefulWidget {
       onPickRole;
 
   /// 把绑定里的 agent id 显示成名字。没有对应名字时表单退回显示 id。
+  /// 有 [agentFace] 时以它为准（名字 + 头像）。
   final String Function(String agentId)? agentLabel;
+
+  /// 选中角色后要画出的头像和名称。
+  final JadeSlipFlowAgentFace? Function(String agentId)? agentFace;
 
   final ValueChanged<JadeSlipFlowBinding> onChanged;
 
@@ -127,9 +141,14 @@ class _JadeSlipFlowBindingFormState extends State<JadeSlipFlowBindingForm> {
     return _names(widget.roles, binding.bindings.keys);
   }
 
-  String _roleLabel(String agentId) {
-    final label = widget.agentLabel?.call(agentId).trim() ?? '';
-    return label.isEmpty ? agentId : label;
+  JadeSlipFlowAgentFace _roleFace(String agentId) {
+    final face = widget.agentFace?.call(agentId);
+    final faced = face?.name.trim() ?? '';
+    if (face != null && faced.isNotEmpty) {
+      return JadeSlipFlowAgentFace(name: faced, avatar: face.avatar);
+    }
+    final named = widget.agentLabel?.call(agentId).trim() ?? '';
+    return JadeSlipFlowAgentFace(name: named.isEmpty ? agentId : named);
   }
 
   void _syncControllers() {
@@ -207,9 +226,6 @@ class _JadeSlipFlowBindingFormState extends State<JadeSlipFlowBindingForm> {
       fontWeight: FontWeight.w600,
       color: scheme.onSurfaceVariant,
     );
-    final captionStyle = theme.textTheme.bodySmall?.copyWith(
-      color: scheme.onSurfaceVariant,
-    );
     final inputNames = _names(widget.inputNames, binding.inputs.keys);
     final roles = _roleNames(binding);
 
@@ -217,45 +233,24 @@ class _JadeSlipFlowBindingFormState extends State<JadeSlipFlowBindingForm> {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 4,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Icon(Icons.account_tree_outlined,
-                size: 15, color: scheme.onSurfaceVariant),
-            Text(
-              binding.name.isEmpty ? l10n.jadeSlip_flowNone : binding.name,
-              style: theme.textTheme.bodyMedium
-                  ?.copyWith(fontWeight: FontWeight.w600),
-            ),
-            if (binding.scope.isNotEmpty)
-              Text(binding.scope, style: captionStyle),
-            Text(
-              binding.revision == null
-                  ? l10n.jadeSlip_flowRevisionLatest
-                  : l10n.jadeSlip_flowVersion(binding.revision!),
-              style: captionStyle,
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Text(l10n.jadeSlip_flowPresetInputs, style: labelStyle),
-        const SizedBox(height: 6),
-        for (final name in inputNames)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: TextField(
-              key: ValueKey('slip-flow-input-$name'),
-              controller: _controller('$_inputPrefix$name'),
-              style: theme.textTheme.bodyMedium,
-              decoration: _fieldDecoration(
-                context,
-                '${l10n.jadeSlip_flowInput} · $name',
+        if (inputNames.isNotEmpty) ...[
+          Text(l10n.jadeSlip_flowPresetInputs, style: labelStyle),
+          const SizedBox(height: 6),
+          for (final name in inputNames)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: TextField(
+                key: ValueKey('slip-flow-input-$name'),
+                controller: _controller('$_inputPrefix$name'),
+                style: theme.textTheme.bodyMedium,
+                decoration: _fieldDecoration(
+                  context,
+                  '${l10n.jadeSlip_flowInput} · $name',
+                ),
+                onChanged: (value) => _editInput(name, value),
               ),
-              onChanged: (value) => _editInput(name, value),
             ),
-          ),
+        ],
         if (roles.isNotEmpty) ...[
           const SizedBox(height: 2),
           Text(l10n.jadeSlip_flowRoleBindings, style: labelStyle),
@@ -300,12 +295,35 @@ class _JadeSlipFlowBindingFormState extends State<JadeSlipFlowBindingForm> {
                 const BoxConstraints(minWidth: 36, minHeight: 36),
           ),
           isEmpty: !hasAgent,
+          child: hasAgent
+              ? _roleFaceRow(context, role, agentId)
+              : const SizedBox.shrink(),
+        ),
+      ),
+    );
+  }
+
+  Widget _roleFaceRow(BuildContext context, String role, String agentId) {
+    final theme = Theme.of(context);
+    final face = _roleFace(agentId);
+    return Row(
+      children: [
+        AgentListAvatar(
+          key: ValueKey('slip-flow-role-avatar-$role'),
+          avatar: face.avatar,
+          name: face.name,
+          size: 22,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
           child: Text(
-            hasAgent ? _roleLabel(agentId) : '',
+            face.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodyMedium,
           ),
         ),
-      ),
+      ],
     );
   }
 

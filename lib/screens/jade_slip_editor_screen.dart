@@ -180,7 +180,7 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
     _untitledLabel = AppLocalizations.of(context).jadeSlip_untitled;
     // IndexedStack 用 Visibility 关掉没选中的主菜单，TickerMode 跟着变。
     // 从工作流切回玉简时定义可能已经改过（节点刚启用了角色），要重读。
-    final visible = TickerMode.of(context);
+    final visible = TickerMode.valuesOf(context).enabled;
     final shownAgain = visible && !_flowSpecVisible;
     _flowSpecVisible = visible;
     if (shownAgain) _invalidateLatestFlowSpec();
@@ -414,17 +414,23 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
     return id;
   }
 
-  String _flowRoleLabel(String agentId) {
+  JadeSlipFlowAgentFace _flowRoleFace(String agentId) {
     if (agentId == SheService.sheId) {
-      return AppLocalizations.of(context).she_name;
+      return JadeSlipFlowAgentFace(
+        name: AppLocalizations.of(context).she_name,
+        avatar: SheService.sheAvatar,
+      );
     }
     for (final agent in _agents) {
       if (agent.id == agentId || hubAgentIdOf(agent) == agentId) {
         final name = agent.name.trim();
-        if (name.isNotEmpty) return name;
+        return JadeSlipFlowAgentFace(
+          name: name.isEmpty ? agentId : name,
+          avatar: agent.avatar,
+        );
       }
     }
-    return agentId;
+    return JadeSlipFlowAgentFace(name: agentId);
   }
 
   Future<String?> _pickFlowRole(String role, String? current) async {
@@ -613,7 +619,7 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
                 inputNames: _flowInputNames,
                 roles: _flowRoles,
                 rolesResolved: _flowRolesResolved,
-                agentLabel: _flowRoleLabel,
+                agentFace: _flowRoleFace,
                 onPickRole: _pickFlowRole,
                 onChanged: (updated) =>
                     unawaited(_persistFlowBinding(slip, updated)),

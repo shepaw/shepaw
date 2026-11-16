@@ -232,7 +232,7 @@ steps:
         isA<InkWell>(),
       );
       expect(find.text('agent-7'), findsOneWidget);
-      expect(find.text('版本 3'), findsWidgets);
+      expect(find.text('版本 3'), findsOneWidget);
     });
   });
 
