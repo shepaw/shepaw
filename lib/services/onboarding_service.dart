@@ -3,7 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../theme/app_theme.dart';
 
 /// 用户引导服务
-/// 
+///
 /// P1: 提供首次使用引导和功能帮助
 class OnboardingService {
   static final OnboardingService _instance = OnboardingService._internal();
@@ -40,8 +40,9 @@ class OnboardingService {
 
   /// 标记「首次设密后的首登」待引导。
   ///
-  /// 密码设置成功后置位；主界面首帧通过 [consumeFirstEntryPending] 消费，
-  /// 用于在首次进入时自动打开惜宝聊天页引导配置 AI 模型（一次性）。
+  /// 新流程在完成页点「进入惜宝」时置位（[SetupDoneScreen]），旧流程在密码
+  /// 设置成功后置位；主界面首帧通过 [consumeFirstEntryPending] 消费，用于
+  /// 自动打开惜宝聊天页引导配置 AI 模型（一次性）。
   Future<void> markFirstEntryPending() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyFirstEntryAfterSetup, true);
@@ -136,7 +137,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       icon: Icons.groups,
       iconColor: Colors.blue,
       title: '多 Agent 支持',
-      description: '支持接入 Knot Agent、A2A 协议 Agent 和 OpenClaw Agent，\n所有 Agent 都在一个地方管理。',
+      description:
+          '支持接入 Knot Agent、A2A 协议 Agent 和 OpenClaw Agent，\n所有 Agent 都在一个地方管理。',
     ),
     OnboardingPage(
       icon: Icons.chat_bubble_outline,
