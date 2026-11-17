@@ -763,16 +763,21 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     );
   }
 
-  /// 右栏：上面一条路径栏，下面是目录列表或「最近」。
+  /// 右栏：子目录（或「最近」）上面一条路径栏，下面是目录列表。
   Widget _buildContent(
     AppLocalizations l10n,
     PouchScope scope, {
     required bool wide,
   }) {
+    // 从私聊/群聊直接进某个 scope 时根目录上会叠两层导航条：标题栏已经是
+    // `scope.displayName`，下面路径栏又只有同一个名字和一个禁用的返回箭头。
+    // 根目录不画这第二层；进了子目录（面包屑要能回上级）、或「最近」视图
+    // （根那一段是回「全部文件」的入口）才保留。
+    final showPathBar = _path.isNotEmpty || _showRecent;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildPathBar(l10n, scope),
+        if (showPathBar) _buildPathBar(l10n, scope),
         Expanded(
           child: _showRecent
               ? _buildRecentView(l10n, scope)

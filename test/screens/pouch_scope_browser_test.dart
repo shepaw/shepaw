@@ -150,6 +150,32 @@ void main() {
     expect(find.text('会话 s_1'), findsNothing);
   });
 
+  testWidgets('从聊天直接进 scope 根：不再叠第二层导航条', (tester) async {
+    _setViewport(tester, w: 500, h: 1000);
+    final store = PouchScopeStore(
+      transport: _Transport(entries: <StoreEntry>[
+        StoreEntry(path: 'notes/a.md', size: 3, sha256: '', mtimeMs: 100),
+      ]),
+      pouchId: 'p1',
+    );
+    await tester.pumpWidget(
+      _screen(store, initialScope: PouchScope.agent('a1')),
+    );
+    await tester.pumpAndSettle();
+
+    // 标题栏一份 scope 名、一个返回键就够了；根目录的路径栏只是重复这两样。
+    expect(find.text('助手 a1'), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_back), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'notes'), findsOneWidget);
+
+    // 进了子目录面包屑和返回入口还在，能照旧回上级。
+    await tester.tap(find.widgetWithText(ListTile, 'notes'));
+    await tester.pumpAndSettle();
+    expect(find.text('助手 a1'), findsOneWidget);
+    expect(find.text('notes'), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_back), findsNWidgets(2));
+  });
+
   testWidgets('工作流组头显示模板 / 实例 / 运行数量', (tester) async {
     _setViewport(tester, w: 1200, h: 3000);
     final store = PouchScopeStore(
