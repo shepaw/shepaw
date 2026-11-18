@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import '../l10n/app_localizations.dart';
 import '../utils/layout_utils.dart';
 
 /// Data class for an image entry in the gallery.
@@ -121,12 +122,12 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
       children: [
         _buildNavButton(
           icon: Icons.chevron_left,
-          tooltip: 'Previous',
+          tooltip: AppLocalizations.of(context).image_previous,
           onPressed: canPrevious ? _goPrevious : null,
         ),
         _buildNavButton(
           icon: Icons.chevron_right,
-          tooltip: 'Next',
+          tooltip: AppLocalizations.of(context).image_next,
           onPressed: canNext ? _goNext : null,
         ),
         const SizedBox(width: 4),
@@ -197,15 +198,15 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
                 item.file,
                 fit: BoxFit.contain,
                 errorBuilder: (context, error, stackTrace) {
-                  return const Column(
+                  return Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(Icons.broken_image,
+                      const Icon(Icons.broken_image,
                           color: Colors.white54, size: 64),
-                      SizedBox(height: 16),
+                      const SizedBox(height: 16),
                       Text(
-                        'Failed to load image',
-                        style: TextStyle(color: Colors.white54),
+                        AppLocalizations.of(context).image_loadFailed,
+                        style: const TextStyle(color: Colors.white54),
                       ),
                     ],
                   );

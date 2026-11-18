@@ -253,8 +253,9 @@ class _UnlockScreenState extends State<UnlockScreen> {
     await Navigator.of(context).pushReplacementNamed('/home');
   }
 
+  /// 回到选主机的欢迎流程。`/welcome` 已在路由表里；不要再指向不存在的 `/hosts`。
   void _switchHost() {
-    Navigator.of(context).pushNamed('/hosts');
+    Navigator.of(context).pushReplacementNamed('/welcome');
   }
 }
 

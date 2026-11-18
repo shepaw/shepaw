@@ -155,6 +155,14 @@ class PeerConnectionManager {
     }
   }
 
+  /// 测试里模拟一条连接事件，让依赖 [events] 的页面走刷新路径。
+  @visibleForTesting
+  void debugEmitEvent(PeerConnectionEvent event) {
+    if (!_eventController.isClosed) {
+      _eventController.add(event);
+    }
+  }
+
   // ── 公开 API ─────────────────────────────────────────────────────────
 
   /// 启动管理器：加载所有已配对设备，尝试重连，监听入站连接

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../l10n/app_localizations.dart';
 import '../peer/services/hub_she_mind.dart';
 import '../service_locator.dart';
 import '../services/logger_service.dart';
@@ -38,11 +39,13 @@ class _SheMemoryScreenState extends State<SheMemoryScreen> {
         _loading = false;
       });
     } catch (error) {
-      LoggerService().warning('load she memory failed: $error', tag: 'SheMemory');
+      LoggerService()
+          .warning('load she memory failed: $error', tag: 'SheMemory');
       if (!mounted) return;
       setState(() => _loading = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('没有读到主机上的长期记忆')),
+        SnackBar(
+            content: Text(AppLocalizations.of(context).sheMemory_loadFailed)),
       );
     }
   }
@@ -53,12 +56,15 @@ class _SheMemoryScreenState extends State<SheMemoryScreen> {
       await getIt<HubSheMind>().saveLongTermMemory(_controller.text);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已保存到主机')),
+        SnackBar(content: Text(AppLocalizations.of(context).sheMemory_saved)),
       );
     } catch (error) {
+      LoggerService()
+          .warning('save she memory failed: $error', tag: 'SheMemory');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('保存失败：$error')),
+        SnackBar(
+            content: Text(AppLocalizations.of(context).sheMemory_saveFailed)),
       );
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -68,7 +74,7 @@ class _SheMemoryScreenState extends State<SheMemoryScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('惜宝的长期记忆')),
+      appBar: AppBar(title: Text(AppLocalizations.of(context).sheMemory_title)),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : Padding(
@@ -77,10 +83,10 @@ class _SheMemoryScreenState extends State<SheMemoryScreen> {
                 controller: _controller,
                 maxLines: null,
                 expands: true,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   alignLabelWithHint: true,
-                  labelText: '长期记忆',
-                  border: OutlineInputBorder(),
+                  labelText: AppLocalizations.of(context).sheMemory_label,
+                  border: const OutlineInputBorder(),
                 ),
               ),
             ),
@@ -89,7 +95,7 @@ class _SheMemoryScreenState extends State<SheMemoryScreen> {
           : FloatingActionButton.extended(
               onPressed: _saving ? null : _save,
               icon: const Icon(Icons.save),
-              label: const Text('保存'),
+              label: Text(AppLocalizations.of(context).common_save),
             ),
     );
   }

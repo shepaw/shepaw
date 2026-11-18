@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../l10n/app_localizations.dart';
 import '../models/message.dart';
 
 /// Permission audit message card widget.
@@ -11,11 +12,12 @@ class PermissionAuditBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final audit =
         message.metadata?['permission_audit'] as Map<String, dynamic>? ?? {};
     final approved = audit['approved'] == true;
-    final agentName = audit['agent_name'] as String? ?? 'Unknown Agent';
-    final action = audit['action'] as String? ?? 'unknown';
+    final agentName = audit['agent_name'] as String? ?? l10n.audit_unknownAgent;
+    final action = audit['action'] as String? ?? l10n.audit_unknownAction;
     final sessionId = audit['session_id'] as String?;
     final timestampStr = audit['timestamp'] as String?;
 
@@ -31,7 +33,7 @@ class PermissionAuditBubble extends StatelessWidget {
     }
 
     final borderColor = approved ? Colors.green : Colors.red;
-    final statusLabel = approved ? 'Approved' : 'Rejected';
+    final statusLabel = approved ? l10n.audit_approved : l10n.audit_rejected;
     final statusColor = approved ? Colors.green : Colors.red;
 
     return Padding(
@@ -64,10 +66,10 @@ class PermissionAuditBubble extends StatelessWidget {
                     children: [
                       Icon(Icons.security, size: 18, color: borderColor),
                       const SizedBox(width: 6),
-                      const Expanded(
+                      Expanded(
                         child: Text(
-                          'Permission Audit',
-                          style: TextStyle(
+                          l10n.audit_title,
+                          style: const TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w600,
                           ),
@@ -104,16 +106,16 @@ class PermissionAuditBubble extends StatelessWidget {
                   padding: const EdgeInsets.all(14),
                   child: Column(
                     children: [
-                      _buildDetailRow(context, 'Requester', agentName),
+                      _buildDetailRow(context, l10n.audit_requester, agentName),
                       const SizedBox(height: 6),
-                      _buildDetailRow(context, 'Action', action),
+                      _buildDetailRow(context, l10n.audit_action, action),
                       if (sessionId != null) ...[
                         const SizedBox(height: 6),
-                        _buildDetailRow(context, 'Session', sessionId),
+                        _buildDetailRow(context, l10n.audit_session, sessionId),
                       ],
                       if (timeDisplay.isNotEmpty) ...[
                         const SizedBox(height: 6),
-                        _buildDetailRow(context, 'Time', timeDisplay),
+                        _buildDetailRow(context, l10n.audit_time, timeDisplay),
                       ],
                     ],
                   ),

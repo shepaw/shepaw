@@ -22,6 +22,29 @@ const loginGateRoutes = <String>{
   '/phone-login',
 };
 
+/// `MaterialApp.routes` 里登记过的具名路由。
+///
+/// 和 `lib/main.dart` 的 `routes` 必须一致。单测会把源码里的
+/// `pushNamed` / `pushReplacementNamed` 字面量对到这张表上，
+/// 避免再出现指向未定义路由的入口。
+const appNamedRoutes = <String>{
+  '/setup',
+  '/login',
+  '/pouch',
+  '/welcome',
+  '/host-install',
+  '/create-password',
+  '/setup-done',
+  '/host-setup',
+  '/pouch-init',
+  '/pouch-unlock',
+  '/unlock',
+  '/app-locked',
+  '/remote-connect',
+  '/phone-login',
+  '/home',
+};
+
 /// 具名门页之外（聊天、主页等）不算门页。无名路由默认按登录后处理。
 bool isLoginGateRoute(String? routeName) {
   final name = routeName?.trim() ?? '';

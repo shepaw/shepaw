@@ -2,20 +2,16 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../l10n/app_localizations.dart';
 import '../../peer/models/flow_models.dart';
 import '../../services/store_open_service.dart';
 
 /// 产物所属的两层 scope。老主机没有 `instance_scope` 时 UI 会隐藏切换。
 enum FlowArtifactScope { run, instance }
 
-/// 删除运行 / 实例 / 产物目录时共用的一段明确警告。这里按当前 locale 给中英
-/// 文案，不为 M4 再动生成好的 l10n 目录。
+/// 删除运行 / 实例 / 产物目录时共用的一段明确警告。
 String flowArtifactDeletionWarning(BuildContext context) {
-  final language = Localizations.maybeLocaleOf(context)?.languageCode ?? 'zh';
-  return language.toLowerCase().startsWith('en')
-      ? 'Artifacts stored under this run or instance, including every version, '
-          'will be deleted too. This cannot be undone.'
-      : '该运行或实例下的产物（含所有版本）也会一起删除，无法恢复。';
+  return AppLocalizations.of(context).flowArtifact_deleteWarning;
 }
 
 /// 运行页的产物卡：按 `artifact_id` 分组，每个 `v<n>` 可展开看元数据；
@@ -107,6 +103,7 @@ class _FlowArtifactCardState extends State<FlowArtifactCard> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
     final artifacts = _visible;
     return Card(
       key: const ValueKey('flow-artifact-card'),
@@ -121,7 +118,8 @@ class _FlowArtifactCardState extends State<FlowArtifactCard> {
                 const Icon(Icons.folder_copy_outlined, size: 18),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text('工作流产物', style: theme.textTheme.titleSmall),
+                  child: Text(l10n.flowArtifact_title,
+                      style: theme.textTheme.titleSmall),
                 ),
                 if (artifacts.isNotEmpty)
                   Text('${artifacts.length}',
@@ -135,13 +133,13 @@ class _FlowArtifactCardState extends State<FlowArtifactCard> {
                 children: [
                   ChoiceChip(
                     key: const ValueKey('flow-artifact-tab-run'),
-                    label: const Text('本次运行'),
+                    label: Text(l10n.flowArtifact_thisRun),
                     selected: _scope == FlowArtifactScope.run,
                     onSelected: (_) => _select(FlowArtifactScope.run),
                   ),
                   ChoiceChip(
                     key: const ValueKey('flow-artifact-tab-instance'),
-                    label: const Text('本实例'),
+                    label: Text(l10n.flowArtifact_thisInstance),
                     selected: _scope == FlowArtifactScope.instance,
                     onSelected: (_) => _select(FlowArtifactScope.instance),
                   ),
@@ -162,25 +160,25 @@ class _FlowArtifactCardState extends State<FlowArtifactCard> {
                   children: [
                     const Icon(Icons.error_outline, size: 16),
                     const SizedBox(width: 8),
-                    const Expanded(child: Text('产物加载失败')),
+                    Expanded(child: Text(l10n.flowArtifact_loadFailed)),
                     if (widget.onRetry != null)
                       TextButton(
                         key: const ValueKey('flow-artifact-retry'),
                         onPressed: widget.onRetry,
-                        child: const Text('重试'),
+                        child: Text(l10n.common_retry),
                       ),
                   ],
                 ),
               ),
             if (artifacts.isEmpty && !widget.loading && !widget.failed)
-              const Padding(
-                key: ValueKey('flow-artifact-empty'),
-                padding: EdgeInsets.symmetric(vertical: 10),
+              Padding(
+                key: const ValueKey('flow-artifact-empty'),
+                padding: const EdgeInsets.symmetric(vertical: 10),
                 child: Row(
                   children: [
-                    Icon(Icons.inbox_outlined, size: 16),
-                    SizedBox(width: 8),
-                    Expanded(child: Text('还没有产物')),
+                    const Icon(Icons.inbox_outlined, size: 16),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(l10n.flowArtifact_empty)),
                   ],
                 ),
               ),
@@ -194,11 +192,12 @@ class _FlowArtifactCardState extends State<FlowArtifactCard> {
 
   List<Widget> _artifactRows(FlowArtifact artifact) {
     final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
     final title =
         artifact.title.isNotEmpty ? artifact.title : artifact.artifactId;
     final subtitle = <String>[
       if (artifact.kind.isNotEmpty) artifact.kind,
-      '最新 v${artifact.latestVersion}',
+      l10n.flowArtifact_latest('${artifact.latestVersion}'),
       if (artifact.scope.isNotEmpty) artifact.scope,
     ].join(' · ');
     return [
@@ -224,11 +223,15 @@ class _FlowArtifactCardState extends State<FlowArtifactCard> {
     FlowArtifact artifact,
     FlowArtifactVersion version,
   ) {
+    final l10n = AppLocalizations.of(context);
     final key = '${artifact.artifactId}|${version.version}|${version.filename}';
     final expanded = _expanded.contains(key);
     final created = _createdLabel(version.createdMs);
     final subtitle = <String>[
-      if (version.filename.isNotEmpty) version.filename else '未命名文件',
+      if (version.filename.isNotEmpty)
+        version.filename
+      else
+        l10n.flowArtifact_unnamed,
       StoreOpenService.formatBytes(version.size),
       created,
     ].join(' · ');
@@ -241,7 +244,8 @@ class _FlowArtifactCardState extends State<FlowArtifactCard> {
         subtitle: Text(subtitle),
         trailing: IconButton(
           key: ValueKey('flow-artifact-toggle-$key'),
-          tooltip: expanded ? '收起' : '展开',
+          tooltip:
+              expanded ? l10n.flowArtifact_collapse : l10n.flowArtifact_expand,
           icon: Icon(expanded ? Icons.expand_less : Icons.expand_more),
           onPressed: () => _toggle(key),
         ),
@@ -253,13 +257,19 @@ class _FlowArtifactCardState extends State<FlowArtifactCard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('版本：v${version.version} · 大小：'
-                  '${StoreOpenService.formatBytes(version.size)} · 创建：$created'),
-              if (version.filename.isNotEmpty) Text('文件名：${version.filename}'),
-              if (version.hash.isNotEmpty) Text('SHA256：${version.hash}'),
-              if (version.note.isNotEmpty) Text('备注：${version.note}'),
+              Text(l10n.flowArtifact_versionLine(
+                '${version.version}',
+                StoreOpenService.formatBytes(version.size),
+                created,
+              )),
+              if (version.filename.isNotEmpty)
+                Text(l10n.flowArtifact_filename(version.filename)),
+              if (version.hash.isNotEmpty)
+                Text(l10n.flowArtifact_sha(version.hash)),
+              if (version.note.isNotEmpty)
+                Text(l10n.flowArtifact_note(version.note)),
               if (version.uri.isNotEmpty)
-                SelectableText('地址：${version.uri}',
+                SelectableText(l10n.flowArtifact_uri(version.uri),
                     style: Theme.of(context).textTheme.bodySmall),
             ],
           ),
@@ -268,7 +278,9 @@ class _FlowArtifactCardState extends State<FlowArtifactCard> {
   }
 
   String _createdLabel(int createdMs) {
-    if (createdMs <= 0) return '时间未知';
+    if (createdMs <= 0) {
+      return AppLocalizations.of(context).flowArtifact_timeUnknown;
+    }
     final time = DateTime.fromMillisecondsSinceEpoch(createdMs).toLocal();
     final localizations = MaterialLocalizations.of(context);
     return '${localizations.formatShortDate(time)} '

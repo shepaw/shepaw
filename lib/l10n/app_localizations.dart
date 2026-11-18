@@ -11432,7 +11432,7 @@ abstract class AppLocalizations {
   /// No description provided for @storage_settingsEntrySub.
   ///
   /// In zh, this message translates to:
-  /// **'分区权限、用量、回收站与快照'**
+  /// **'用量、回收站、快照与恢复'**
   String get storage_settingsEntrySub;
 
   /// No description provided for @instructionSet_nameLabel.
@@ -15044,7 +15044,7 @@ abstract class AppLocalizations {
   /// No description provided for @settings_switchPouchConfirm.
   ///
   /// In zh, this message translates to:
-  /// **'要离开当前袋子，去选择另一只吗？和主机的连接会保持。'**
+  /// **'会断开当前主机，并清除这台设备上的登录凭据。当前会话会结束，未发送的草稿和待审批也会离开这一页，之后需要重新登录。'**
   String get settings_switchPouchConfirm;
 
   /// No description provided for @addAgent_title.
@@ -19288,6 +19288,570 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'惜宝观察'**
   String get agentProfile_sourceShe;
+
+  /// No description provided for @flow_startRoleNoPicker.
+  ///
+  /// In zh, this message translates to:
+  /// **'请先在流程设计器绑定执行角色'**
+  String get flow_startRoleNoPicker;
+
+  /// No description provided for @flow_startRoleBindInDesigner.
+  ///
+  /// In zh, this message translates to:
+  /// **'角色「{role}」还没绑定。请先在流程设计器里指定执行角色。'**
+  String flow_startRoleBindInDesigner(String role);
+
+  /// No description provided for @chat_groupFallback.
+  ///
+  /// In zh, this message translates to:
+  /// **'群聊'**
+  String get chat_groupFallback;
+
+  /// No description provided for @chat_groupMemberCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count, plural, other{{count} 个 Agent}}'**
+  String chat_groupMemberCount(int count);
+
+  /// No description provided for @chat_groupMembersMention.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count, plural, other{{count} 个 Agent · 仅 @ 提及}}'**
+  String chat_groupMembersMention(int count);
+
+  /// No description provided for @chat_groupMembersAll.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count, plural, other{{count} 个 Agent · 全体提及}}'**
+  String chat_groupMembersAll(int count);
+
+  /// No description provided for @chat_typingNamed.
+  ///
+  /// In zh, this message translates to:
+  /// **'{names} 正在输入…'**
+  String chat_typingNamed(String names);
+
+  /// No description provided for @search_prompt.
+  ///
+  /// In zh, this message translates to:
+  /// **'搜索 Agent、群和消息'**
+  String get search_prompt;
+
+  /// No description provided for @search_noResults.
+  ///
+  /// In zh, this message translates to:
+  /// **'没有找到结果'**
+  String get search_noResults;
+
+  /// No description provided for @search_sectionAgents.
+  ///
+  /// In zh, this message translates to:
+  /// **'Agent'**
+  String get search_sectionAgents;
+
+  /// No description provided for @search_sectionGroups.
+  ///
+  /// In zh, this message translates to:
+  /// **'群'**
+  String get search_sectionGroups;
+
+  /// No description provided for @search_sectionMessages.
+  ///
+  /// In zh, this message translates to:
+  /// **'聊天消息'**
+  String get search_sectionMessages;
+
+  /// No description provided for @search_sectionPeerMessages.
+  ///
+  /// In zh, this message translates to:
+  /// **'设备消息'**
+  String get search_sectionPeerMessages;
+
+  /// No description provided for @image_loadFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'图片加载失败'**
+  String get image_loadFailed;
+
+  /// No description provided for @group_rolePlaceholder.
+  ///
+  /// In zh, this message translates to:
+  /// **'设置群角色…'**
+  String get group_rolePlaceholder;
+
+  /// No description provided for @audit_unknownAgent.
+  ///
+  /// In zh, this message translates to:
+  /// **'未知 Agent'**
+  String get audit_unknownAgent;
+
+  /// No description provided for @audit_title.
+  ///
+  /// In zh, this message translates to:
+  /// **'权限审计'**
+  String get audit_title;
+
+  /// No description provided for @audit_approved.
+  ///
+  /// In zh, this message translates to:
+  /// **'已通过'**
+  String get audit_approved;
+
+  /// No description provided for @audit_rejected.
+  ///
+  /// In zh, this message translates to:
+  /// **'已拒绝'**
+  String get audit_rejected;
+
+  /// No description provided for @audit_unknownAction.
+  ///
+  /// In zh, this message translates to:
+  /// **'未知操作'**
+  String get audit_unknownAction;
+
+  /// No description provided for @audit_requester.
+  ///
+  /// In zh, this message translates to:
+  /// **'请求方'**
+  String get audit_requester;
+
+  /// No description provided for @audit_action.
+  ///
+  /// In zh, this message translates to:
+  /// **'操作'**
+  String get audit_action;
+
+  /// No description provided for @audit_session.
+  ///
+  /// In zh, this message translates to:
+  /// **'会话'**
+  String get audit_session;
+
+  /// No description provided for @audit_time.
+  ///
+  /// In zh, this message translates to:
+  /// **'时间'**
+  String get audit_time;
+
+  /// No description provided for @file_unknown.
+  ///
+  /// In zh, this message translates to:
+  /// **'未知文件'**
+  String get file_unknown;
+
+  /// No description provided for @file_tapSelect.
+  ///
+  /// In zh, this message translates to:
+  /// **'点此选择文件'**
+  String get file_tapSelect;
+
+  /// No description provided for @file_tapAdd.
+  ///
+  /// In zh, this message translates to:
+  /// **'点此添加更多文件'**
+  String get file_tapAdd;
+
+  /// No description provided for @file_maxReached.
+  ///
+  /// In zh, this message translates to:
+  /// **'已达到文件数量上限'**
+  String get file_maxReached;
+
+  /// No description provided for @file_accepted.
+  ///
+  /// In zh, this message translates to:
+  /// **'接受：{types}'**
+  String file_accepted(String types);
+
+  /// No description provided for @file_limits.
+  ///
+  /// In zh, this message translates to:
+  /// **'最多 {count} 个，每个 {size}MB'**
+  String file_limits(int count, int size);
+
+  /// No description provided for @file_tooLarge.
+  ///
+  /// In zh, this message translates to:
+  /// **'{name} 超过 {size}MB 限制'**
+  String file_tooLarge(String name, int size);
+
+  /// No description provided for @file_upload.
+  ///
+  /// In zh, this message translates to:
+  /// **'上传'**
+  String get file_upload;
+
+  /// No description provided for @file_uploadCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'上传（{count}）'**
+  String file_uploadCount(int count);
+
+  /// No description provided for @file_genericName.
+  ///
+  /// In zh, this message translates to:
+  /// **'文件'**
+  String get file_genericName;
+
+  /// No description provided for @multi_submit.
+  ///
+  /// In zh, this message translates to:
+  /// **'提交'**
+  String get multi_submit;
+
+  /// No description provided for @multi_submitCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'提交（已选 {count}）'**
+  String multi_submitCount(int count);
+
+  /// No description provided for @action_offlineHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'Agent 离线，点按后会先重连'**
+  String get action_offlineHint;
+
+  /// No description provided for @peerQr_serverUrl.
+  ///
+  /// In zh, this message translates to:
+  /// **'服务器地址'**
+  String get peerQr_serverUrl;
+
+  /// No description provided for @peerQr_channelId.
+  ///
+  /// In zh, this message translates to:
+  /// **'频道 ID'**
+  String get peerQr_channelId;
+
+  /// No description provided for @peerQr_secret.
+  ///
+  /// In zh, this message translates to:
+  /// **'密钥'**
+  String get peerQr_secret;
+
+  /// No description provided for @addAgent_noHost.
+  ///
+  /// In zh, this message translates to:
+  /// **'还没有可用的主机'**
+  String get addAgent_noHost;
+
+  /// No description provided for @addAgent_noHostHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'先连接或配对一台主机，才能在上面新建 Agent。'**
+  String get addAgent_noHostHint;
+
+  /// No description provided for @addAgent_hostOfflineNamed.
+  ///
+  /// In zh, this message translates to:
+  /// **'已配对的主机「{name}」现在离线'**
+  String addAgent_hostOfflineNamed(String name);
+
+  /// No description provided for @addAgent_hostOfflineHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'连接恢复后会自动刷新名单。'**
+  String get addAgent_hostOfflineHint;
+
+  /// No description provided for @addAgent_connectHost.
+  ///
+  /// In zh, this message translates to:
+  /// **'连接主机'**
+  String get addAgent_connectHost;
+
+  /// No description provided for @addAgent_goPair.
+  ///
+  /// In zh, this message translates to:
+  /// **'去配对'**
+  String get addAgent_goPair;
+
+  /// No description provided for @addAgent_hostRestored.
+  ///
+  /// In zh, this message translates to:
+  /// **'主机已恢复，名单已更新'**
+  String get addAgent_hostRestored;
+
+  /// No description provided for @sheMemory_title.
+  ///
+  /// In zh, this message translates to:
+  /// **'惜宝的长期记忆'**
+  String get sheMemory_title;
+
+  /// No description provided for @sheMemory_label.
+  ///
+  /// In zh, this message translates to:
+  /// **'长期记忆'**
+  String get sheMemory_label;
+
+  /// No description provided for @sheMemory_loadFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'没有读到主机上的长期记忆'**
+  String get sheMemory_loadFailed;
+
+  /// No description provided for @sheMemory_saved.
+  ///
+  /// In zh, this message translates to:
+  /// **'已保存到主机'**
+  String get sheMemory_saved;
+
+  /// No description provided for @sheMemory_saveFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'保存失败'**
+  String get sheMemory_saveFailed;
+
+  /// No description provided for @groupSession_hostDown.
+  ///
+  /// In zh, this message translates to:
+  /// **'没有连上主机'**
+  String get groupSession_hostDown;
+
+  /// No description provided for @groupSession_hostSilent.
+  ///
+  /// In zh, this message translates to:
+  /// **'主机没有回应'**
+  String get groupSession_hostSilent;
+
+  /// No description provided for @groupSession_createFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'新建失败'**
+  String get groupSession_createFailed;
+
+  /// No description provided for @groupSession_renameTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'重命名'**
+  String get groupSession_renameTitle;
+
+  /// No description provided for @groupSession_renameFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'改名失败'**
+  String get groupSession_renameFailed;
+
+  /// No description provided for @groupSession_archiveFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'归档失败'**
+  String get groupSession_archiveFailed;
+
+  /// No description provided for @groupSession_nameHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'会话名'**
+  String get groupSession_nameHint;
+
+  /// No description provided for @groupSession_title.
+  ///
+  /// In zh, this message translates to:
+  /// **'群会话'**
+  String get groupSession_title;
+
+  /// No description provided for @groupSession_subtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'切换只影响这一端之后的群回合'**
+  String get groupSession_subtitle;
+
+  /// No description provided for @groupSession_designFlow.
+  ///
+  /// In zh, this message translates to:
+  /// **'设计流程'**
+  String get groupSession_designFlow;
+
+  /// No description provided for @groupSession_empty.
+  ///
+  /// In zh, this message translates to:
+  /// **'还没有会话'**
+  String get groupSession_empty;
+
+  /// No description provided for @groupSession_archivedReadonly.
+  ///
+  /// In zh, this message translates to:
+  /// **'已归档（只读）'**
+  String get groupSession_archivedReadonly;
+
+  /// No description provided for @groupSession_files.
+  ///
+  /// In zh, this message translates to:
+  /// **'会话文件'**
+  String get groupSession_files;
+
+  /// No description provided for @flowArtifact_title.
+  ///
+  /// In zh, this message translates to:
+  /// **'工作流产物'**
+  String get flowArtifact_title;
+
+  /// No description provided for @flowArtifact_thisRun.
+  ///
+  /// In zh, this message translates to:
+  /// **'本次运行'**
+  String get flowArtifact_thisRun;
+
+  /// No description provided for @flowArtifact_thisInstance.
+  ///
+  /// In zh, this message translates to:
+  /// **'本实例'**
+  String get flowArtifact_thisInstance;
+
+  /// No description provided for @flowArtifact_loadFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'产物加载失败'**
+  String get flowArtifact_loadFailed;
+
+  /// No description provided for @flowArtifact_empty.
+  ///
+  /// In zh, this message translates to:
+  /// **'还没有产物'**
+  String get flowArtifact_empty;
+
+  /// No description provided for @flowArtifact_unnamed.
+  ///
+  /// In zh, this message translates to:
+  /// **'未命名文件'**
+  String get flowArtifact_unnamed;
+
+  /// No description provided for @flowArtifact_collapse.
+  ///
+  /// In zh, this message translates to:
+  /// **'收起'**
+  String get flowArtifact_collapse;
+
+  /// No description provided for @flowArtifact_expand.
+  ///
+  /// In zh, this message translates to:
+  /// **'展开'**
+  String get flowArtifact_expand;
+
+  /// No description provided for @flowArtifact_versionLine.
+  ///
+  /// In zh, this message translates to:
+  /// **'版本：v{version} · 大小：{size} · 创建：{created}'**
+  String flowArtifact_versionLine(String version, String size, String created);
+
+  /// No description provided for @flowArtifact_filename.
+  ///
+  /// In zh, this message translates to:
+  /// **'文件名：{name}'**
+  String flowArtifact_filename(String name);
+
+  /// No description provided for @flowArtifact_note.
+  ///
+  /// In zh, this message translates to:
+  /// **'备注：{note}'**
+  String flowArtifact_note(String note);
+
+  /// No description provided for @flowArtifact_uri.
+  ///
+  /// In zh, this message translates to:
+  /// **'地址：{uri}'**
+  String flowArtifact_uri(String uri);
+
+  /// No description provided for @flowArtifact_sha.
+  ///
+  /// In zh, this message translates to:
+  /// **'SHA256：{hash}'**
+  String flowArtifact_sha(String hash);
+
+  /// No description provided for @flowArtifact_timeUnknown.
+  ///
+  /// In zh, this message translates to:
+  /// **'时间未知'**
+  String get flowArtifact_timeUnknown;
+
+  /// No description provided for @flowArtifact_latest.
+  ///
+  /// In zh, this message translates to:
+  /// **'最新 v{version}'**
+  String flowArtifact_latest(String version);
+
+  /// No description provided for @flowArtifact_deleteWarning.
+  ///
+  /// In zh, this message translates to:
+  /// **'该运行或实例下的产物（含所有版本）也会一起删除，无法恢复。'**
+  String get flowArtifact_deleteWarning;
+
+  /// No description provided for @workspace_saved.
+  ///
+  /// In zh, this message translates to:
+  /// **'已保存工作区绑定'**
+  String get workspace_saved;
+
+  /// No description provided for @workspace_saveFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'保存失败'**
+  String get workspace_saveFailed;
+
+  /// No description provided for @workspace_title.
+  ///
+  /// In zh, this message translates to:
+  /// **'{name} · 工作区'**
+  String workspace_title(String name);
+
+  /// No description provided for @workspace_hint.
+  ///
+  /// In zh, this message translates to:
+  /// **'勾选要绑定到这个 Agent 或群的工作区。'**
+  String get workspace_hint;
+
+  /// No description provided for @workspace_advanced.
+  ///
+  /// In zh, this message translates to:
+  /// **'高级信息'**
+  String get workspace_advanced;
+
+  /// No description provided for @workspace_advancedBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'绑定写在 runtime/workspace.md，并更新 ContextBundle。地址形如 pouch://workspaces/…'**
+  String get workspace_advancedBody;
+
+  /// No description provided for @workspace_empty.
+  ///
+  /// In zh, this message translates to:
+  /// **'这台设备上还没有工作区。可以先在储物袋里创建，再回来绑定。'**
+  String get workspace_empty;
+
+  /// No description provided for @workspace_path.
+  ///
+  /// In zh, this message translates to:
+  /// **'workspaces/{id}'**
+  String workspace_path(String id);
+
+  /// No description provided for @group_defaultBio.
+  ///
+  /// In zh, this message translates to:
+  /// **'默认：{bio}'**
+  String group_defaultBio(String bio);
+
+  /// No description provided for @group_adminBadge.
+  ///
+  /// In zh, this message translates to:
+  /// **'管理员'**
+  String get group_adminBadge;
+
+  /// No description provided for @image_previous.
+  ///
+  /// In zh, this message translates to:
+  /// **'上一张'**
+  String get image_previous;
+
+  /// No description provided for @image_next.
+  ///
+  /// In zh, this message translates to:
+  /// **'下一张'**
+  String get image_next;
+
+  /// No description provided for @file_uploadedCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'已上传 {count} 个文件'**
+  String file_uploadedCount(int count);
 }
 
 class _AppLocalizationsDelegate

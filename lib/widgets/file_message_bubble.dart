@@ -40,8 +40,10 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
   /// One of 'pending', 'downloading', 'completed'.
   String _downloadStatus = 'completed';
   double _progress = 0.0;
+
   /// Cached path after download, so we don't rely on widget.message.metadata.
   String? _downloadedPath;
+
   /// Real size from the store, resolved lazily when metadata size is 0.
   int? _resolvedSize;
 
@@ -59,10 +61,12 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
   }
 
   /// `pouch://` 引用：显式 `pouch_uri`，或旧消息 `source_url` 里的 pouch://。
-  String? get _storeUri => AttachmentService.storeUriOf(widget.message.metadata);
+  String? get _storeUri =>
+      AttachmentService.storeUriOf(widget.message.metadata);
 
   String get _fileName =>
-      widget.message.metadata?['name'] as String? ?? 'Unknown file';
+      widget.message.metadata?['name'] as String? ??
+      AppLocalizations.of(context).file_unknown;
 
   int get _fileSize => (widget.message.metadata?['size'] as num?)?.toInt() ?? 0;
 
@@ -164,21 +168,24 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
         await OpenFile.open(fullPath);
         return;
       } catch (e) {
-        LoggerService().error('open downloaded file failed', tag: 'FileBubble', error: e);
+        LoggerService()
+            .error('open downloaded file failed', tag: 'FileBubble', error: e);
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(AppLocalizations.of(context).chat_openFileFailed)),
+            SnackBar(
+                content:
+                    Text(AppLocalizations.of(context).chat_openFileFailed)),
           );
         }
         return;
       }
     }
-    final file =
-        await AttachmentService.resolveFile(widget.message.metadata);
+    final file = await AttachmentService.resolveFile(widget.message.metadata);
     if (file == null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AppLocalizations.of(context).chat_fileNotFound)),
+          SnackBar(
+              content: Text(AppLocalizations.of(context).chat_fileNotFound)),
         );
       }
       return;
@@ -189,7 +196,8 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
       LoggerService().error('open file failed', tag: 'FileBubble', error: e);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AppLocalizations.of(context).chat_openFileFailed)),
+          SnackBar(
+              content: Text(AppLocalizations.of(context).chat_openFileFailed)),
         );
       }
     }
@@ -198,7 +206,8 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
   Future<void> _startDownload() async {
     final url = widget.message.metadata?['source_url'] as String?;
     final fileId = widget.message.metadata?['file_id'] as String?;
-    if ((url == null || url.isEmpty) && (fileId == null || fileId.isEmpty)) return;
+    if ((url == null || url.isEmpty) && (fileId == null || fileId.isEmpty))
+      return;
 
     // pouch:// 引用已在本机储物袋中，无需下载，直接打开/预览。
     if (_storeUri != null) {
@@ -269,14 +278,16 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
         });
       }
     } catch (e) {
-      LoggerService().error('file download failed', tag: 'FileBubble', error: e);
+      LoggerService()
+          .error('file download failed', tag: 'FileBubble', error: e);
       if (mounted) {
         setState(() {
           _downloadStatus = 'pending';
           _progress = 0.0;
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AppLocalizations.of(context).chat_downloadFailed)),
+          SnackBar(
+              content: Text(AppLocalizations.of(context).chat_downloadFailed)),
         );
       }
     }
@@ -326,9 +337,8 @@ class _FileMessageBubbleState extends State<FileMessageBubble> {
     final bgColor = widget.isMyMessage
         ? colorScheme.surface
         : colorScheme.onSurface.withValues(alpha: 0.08);
-    final textColor = widget.isMyMessage
-        ? colorScheme.onSurface
-        : colorScheme.onSurface;
+    final textColor =
+        widget.isMyMessage ? colorScheme.onSurface : colorScheme.onSurface;
     final subtitleColor = colorScheme.onSurfaceVariant;
     final trailingColor =
         widget.isMyMessage ? AppColors.primary : Colors.blueGrey;

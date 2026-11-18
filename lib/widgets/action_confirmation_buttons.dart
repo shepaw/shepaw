@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../l10n/app_localizations.dart';
 import 'form_field_shape.dart';
 import 'interaction_closed_hint.dart';
 
@@ -14,7 +15,9 @@ import 'interaction_closed_hint.dart';
 /// just UX so the user knows there will be a brief delay after tapping.
 class ActionConfirmationButtons extends StatelessWidget {
   final Map<String, dynamic> actionData;
-  final void Function(String confirmationId, String actionId, String actionLabel)? onActionSelected;
+  final void Function(
+          String confirmationId, String actionId, String actionLabel)?
+      onActionSelected;
   final bool isAgentOffline;
 
   const ActionConfirmationButtons({
@@ -90,10 +93,11 @@ class ActionConfirmationButtons extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.cloud_off_outlined, size: 12, color: Colors.orange[700]),
+                Icon(Icons.cloud_off_outlined,
+                    size: 12, color: Colors.orange[700]),
                 const SizedBox(width: 4),
                 Text(
-                  'Agent offline — tap will reconnect first',
+                  AppLocalizations.of(context).action_offlineHint,
                   style: TextStyle(
                     fontSize: 11,
                     color: Colors.orange[700],
@@ -154,7 +158,8 @@ class ActionConfirmationButtons extends StatelessWidget {
         icon: const Icon(Icons.check, size: 16),
         label: Text(label),
         style: ElevatedButton.styleFrom(
-          disabledBackgroundColor: Theme.of(context).primaryColor.withOpacity(0.8),
+          disabledBackgroundColor:
+              Theme.of(context).primaryColor.withOpacity(0.8),
           disabledForegroundColor: Colors.white,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
@@ -190,8 +195,10 @@ class ActionConfirmationButtons extends StatelessWidget {
             backgroundColor: Theme.of(context).primaryColor,
             foregroundColor: Colors.white,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            textStyle:
+                const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
           ),
           child: Text(label),
         );
@@ -202,8 +209,10 @@ class ActionConfirmationButtons extends StatelessWidget {
             backgroundColor: Colors.red,
             foregroundColor: Colors.white,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            textStyle:
+                const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
           ),
           child: Text(label),
         );
@@ -214,7 +223,8 @@ class ActionConfirmationButtons extends StatelessWidget {
             foregroundColor: Theme.of(context).primaryColor,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             textStyle: const TextStyle(fontSize: 13),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
             side: BorderSide(color: Theme.of(context).primaryColor),
           ),
           child: Text(label),

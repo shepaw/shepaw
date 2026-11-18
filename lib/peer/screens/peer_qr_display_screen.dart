@@ -125,7 +125,9 @@ class _PeerQrDisplayScreenState extends State<PeerQrDisplayScreen> {
       setState(() => _tunnelStatus = status);
 
       // 当状态从非 connected 变为 connected 时，重新生成 QR
-      if (!wasConnected && status == TunnelStatus.connected && _channelEnabled) {
+      if (!wasConnected &&
+          status == TunnelStatus.connected &&
+          _channelEnabled) {
         _startPairing();
       }
     });
@@ -379,8 +381,8 @@ class _PeerQrDisplayScreenState extends State<PeerQrDisplayScreen> {
             Text(
               l10n.peerQr_codeLabel,
               style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-              ),
+                    color: colorScheme.onSurfaceVariant,
+                  ),
             ),
             const SizedBox(height: 8),
             GestureDetector(
@@ -391,7 +393,8 @@ class _PeerQrDisplayScreenState extends State<PeerQrDisplayScreen> {
                 );
               },
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
                 decoration: BoxDecoration(
                   color: colorScheme.primaryContainer,
                   borderRadius: BorderRadius.circular(8),
@@ -399,11 +402,11 @@ class _PeerQrDisplayScreenState extends State<PeerQrDisplayScreen> {
                 child: Text(
                   _pairingCode!,
                   style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                    fontFamily: 'monospace',
-                    letterSpacing: 4,
-                    fontWeight: FontWeight.bold,
-                    color: colorScheme.onPrimaryContainer,
-                  ),
+                        fontFamily: 'monospace',
+                        letterSpacing: 4,
+                        fontWeight: FontWeight.bold,
+                        color: colorScheme.onPrimaryContainer,
+                      ),
                 ),
               ),
             ),
@@ -455,8 +458,8 @@ class _PeerQrDisplayScreenState extends State<PeerQrDisplayScreen> {
           Text(
             l10n.peerQr_validFiveMin,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-            ),
+                  color: colorScheme.onSurfaceVariant,
+                ),
           ),
         ],
       ),
@@ -488,15 +491,17 @@ class _PeerQrDisplayScreenState extends State<PeerQrDisplayScreen> {
               Icon(
                 Icons.language,
                 size: 20,
-                color: _channelEnabled ? colorScheme.primary : colorScheme.onSurfaceVariant,
+                color: _channelEnabled
+                    ? colorScheme.primary
+                    : colorScheme.onSurfaceVariant,
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   l10n.peerQr_wanConnect,
                   style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
+                        fontWeight: FontWeight.w600,
+                      ),
                 ),
               ),
               Switch(
@@ -513,8 +518,8 @@ class _PeerQrDisplayScreenState extends State<PeerQrDisplayScreen> {
             Text(
               l10n.peerQr_wanConnectHint,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-              ),
+                    color: colorScheme.onSurfaceVariant,
+                  ),
             ),
           ] else ...[
             // 开启状态：根据情况显示不同内容
@@ -542,7 +547,8 @@ class _PeerQrDisplayScreenState extends State<PeerQrDisplayScreen> {
         // 获取当前 channel 端点用于展示
         String? endpoint;
         if (_channelConfig != null) {
-          endpoint = ChannelTunnelService.instance.getPublicEndpoint(_channelConfig!);
+          endpoint =
+              ChannelTunnelService.instance.getPublicEndpoint(_channelConfig!);
           endpoint = endpoint?.replaceFirst('/acp/ws', '/peer/ws');
         }
         return Column(
@@ -578,9 +584,9 @@ class _PeerQrDisplayScreenState extends State<PeerQrDisplayScreen> {
               Text(
                 endpoint,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                  fontSize: 11,
-                ),
+                      color: colorScheme.onSurfaceVariant,
+                      fontSize: 11,
+                    ),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -657,7 +663,8 @@ class _PeerQrDisplayScreenState extends State<PeerQrDisplayScreen> {
                   child: OutlinedButton.icon(
                     onPressed: () async {
                       if (_channelConfig != null) {
-                        await ChannelTunnelService.instance.startWithConfig(_channelConfig!);
+                        await ChannelTunnelService.instance
+                            .startWithConfig(_channelConfig!);
                       }
                     },
                     icon: const Icon(Icons.refresh, size: 16),
@@ -720,18 +727,19 @@ class _PeerQrDisplayScreenState extends State<PeerQrDisplayScreen> {
         Text(
           l10n.peerQr_configureChannel,
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: colorScheme.onSurfaceVariant,
-          ),
+                color: colorScheme.onSurfaceVariant,
+              ),
         ),
         const SizedBox(height: 12),
         TextField(
           controller: _serverUrlController,
-          decoration: const InputDecoration(
-            labelText: 'Server URL',
+          decoration: InputDecoration(
+            labelText: l10n.peerQr_serverUrl,
             hintText: 'https://channel.example.com',
-            border: OutlineInputBorder(),
+            border: const OutlineInputBorder(),
             isDense: true,
-            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           ),
           style: const TextStyle(fontSize: 14),
         ),
@@ -739,7 +747,7 @@ class _PeerQrDisplayScreenState extends State<PeerQrDisplayScreen> {
         TextField(
           controller: _channelIdController,
           decoration: InputDecoration(
-            labelText: 'Channel ID',
+            labelText: l10n.peerQr_channelId,
             hintText: l10n.peerQr_channelIdHint,
             border: const OutlineInputBorder(),
             isDense: true,
@@ -752,7 +760,7 @@ class _PeerQrDisplayScreenState extends State<PeerQrDisplayScreen> {
         TextField(
           controller: _secretController,
           decoration: InputDecoration(
-            labelText: 'Secret',
+            labelText: l10n.peerQr_secret,
             hintText: l10n.peerQr_signingKeyHint,
             border: const OutlineInputBorder(),
             isDense: true,

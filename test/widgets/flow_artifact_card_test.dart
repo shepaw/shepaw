@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shepaw/l10n/app_localizations.dart';
 import 'package:shepaw/peer/models/flow_models.dart';
 import 'package:shepaw/widgets/flow/flow_artifact_card.dart';
 
@@ -62,8 +63,11 @@ List<FlowArtifact> _instanceArtifacts() => FlowArtifact.listFromResponse({
       ],
     });
 
-Widget _app(FlowArtifactCard card) => MaterialApp(
-      locale: const Locale('en'),
+Widget _app(FlowArtifactCard card, {Locale locale = const Locale('en')}) =>
+    MaterialApp(
+      locale: locale,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
         body: SingleChildScrollView(child: card),
       ),
@@ -84,7 +88,8 @@ void main() {
 
     expect(find.byKey(const ValueKey('flow-artifact-card')), findsOneWidget);
     expect(find.byKey(const ValueKey('flow-artifact-empty')), findsOneWidget);
-    expect(find.text('还没有产物'), findsOneWidget);
+    expect(find.text('No artifacts yet'), findsOneWidget);
+    expect(find.text('还没有产物'), findsNothing);
     expect(
         find.byKey(const ValueKey('flow-artifact-tab-instance')), findsNothing);
   });
@@ -119,8 +124,8 @@ void main() {
     await tester.tap(
         find.byKey(const ValueKey('flow-artifact-toggle-art_1|2|final.md')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('SHA256：h2'), findsOneWidget);
-    expect(find.textContaining('备注：终稿'), findsOneWidget);
+    expect(find.textContaining('SHA256: h2'), findsOneWidget);
+    expect(find.textContaining('Note: 终稿'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('flow-artifact-tab-instance')));
     await tester.pumpAndSettle();
@@ -131,14 +136,13 @@ void main() {
 
   testWidgets('失败态保留已有产物并给重试入口', (tester) async {
     var retries = 0;
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: FlowArtifactCard(
-          artifacts: _runArtifacts(),
-          failed: true,
-          onRetry: () => retries++,
-        ),
+    await tester.pumpWidget(_app(
+      FlowArtifactCard(
+        artifacts: _runArtifacts(),
+        failed: true,
+        onRetry: () => retries++,
       ),
+      locale: const Locale('zh'),
     ));
     await tester.pumpAndSettle();
     expect(find.text('设计报告'), findsOneWidget);

@@ -3724,7 +3724,7 @@
   "chat_instructionCurrentAgent": "当前 Agent 的指令",
   "chat_instructionOthers": "其他指令",
   "chat_instructionPublic": "公共指令",
-  "storage_settingsEntrySub": "分区权限、用量、回收站与快照",
+  "storage_settingsEntrySub": "用量、回收站、快照与恢复",
   "instructionSet_nameLabel": "指令名称",
   "instructionSet_descLabel": "指令描述（可选）",
   "instructionSet_contentLabel": "指令内容",
@@ -5082,7 +5082,7 @@
     }
   },
   "settings_switchPouchConfirmTitle": "切换储物袋",
-  "settings_switchPouchConfirm": "要离开当前袋子，去选择另一只吗？和主机的连接会保持。",
+  "settings_switchPouchConfirm": "会断开当前主机，并清除这台设备上的登录凭据。当前会话会结束，未发送的草稿和待审批也会离开这一页，之后需要重新登录。",
   "addAgent_title": "添加 Agent 实例",
   "addAgent_device": "设备",
   "addAgent_engine": "引擎",
@@ -6320,5 +6320,208 @@
   "agentProfile_evidence": "证据",
   "agentProfile_sourceUser": "用户",
   "agentProfile_sourceSelf": "自报",
-  "agentProfile_sourceShe": "惜宝观察"
+  "agentProfile_sourceShe": "惜宝观察",
+"flow_startRoleNoPicker": "请先在流程设计器绑定执行角色",
+  "flow_startRoleBindInDesigner": "角色「{role}」还没绑定。请先在流程设计器里指定执行角色。",
+  "@flow_startRoleBindInDesigner": {
+    "placeholders": {
+      "role": {"type": "String"}
+    }
+  },
+  "chat_groupFallback": "群聊",
+  "chat_groupMemberCount": "{count, plural, other{{count} 个 Agent}}",
+  "@chat_groupMemberCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "chat_groupMembersMention": "{count, plural, other{{count} 个 Agent · 仅 @ 提及}}",
+  "@chat_groupMembersMention": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "chat_groupMembersAll": "{count, plural, other{{count} 个 Agent · 全体提及}}",
+  "@chat_groupMembersAll": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "chat_typingNamed": "{names} 正在输入…",
+  "@chat_typingNamed": {
+    "placeholders": {
+      "names": {"type": "String"}
+    }
+  },
+  "search_prompt": "搜索 Agent、群和消息",
+  "search_noResults": "没有找到结果",
+  "search_sectionAgents": "Agent",
+  "search_sectionGroups": "群",
+  "search_sectionMessages": "聊天消息",
+  "search_sectionPeerMessages": "设备消息",
+  "image_loadFailed": "图片加载失败",
+  "group_rolePlaceholder": "设置群角色…",
+  "audit_unknownAgent": "未知 Agent",
+  "audit_title": "权限审计",
+  "audit_approved": "已通过",
+  "audit_rejected": "已拒绝",
+  "audit_unknownAction": "未知操作",
+  "audit_requester": "请求方",
+  "audit_action": "操作",
+  "audit_session": "会话",
+  "audit_time": "时间",
+  "file_unknown": "未知文件",
+  "file_tapSelect": "点此选择文件",
+  "file_tapAdd": "点此添加更多文件",
+  "file_maxReached": "已达到文件数量上限",
+  "file_accepted": "接受：{types}",
+  "@file_accepted": {
+    "placeholders": {
+      "types": {"type": "String"}
+    }
+  },
+  "file_limits": "最多 {count} 个，每个 {size}MB",
+  "@file_limits": {
+    "placeholders": {
+      "count": {"type": "int"},
+      "size": {"type": "int"}
+    }
+  },
+  "file_tooLarge": "{name} 超过 {size}MB 限制",
+  "@file_tooLarge": {
+    "placeholders": {
+      "name": {"type": "String"},
+      "size": {"type": "int"}
+    }
+  },
+  "file_upload": "上传",
+  "file_uploadCount": "上传（{count}）",
+  "@file_uploadCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "file_genericName": "文件",
+  "multi_submit": "提交",
+  "multi_submitCount": "提交（已选 {count}）",
+  "@multi_submitCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "action_offlineHint": "Agent 离线，点按后会先重连",
+  "peerQr_serverUrl": "服务器地址",
+  "peerQr_channelId": "频道 ID",
+  "peerQr_secret": "密钥",
+  "addAgent_noHost": "还没有可用的主机",
+  "addAgent_noHostHint": "先连接或配对一台主机，才能在上面新建 Agent。",
+  "addAgent_hostOfflineNamed": "已配对的主机「{name}」现在离线",
+  "@addAgent_hostOfflineNamed": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
+  "addAgent_hostOfflineHint": "连接恢复后会自动刷新名单。",
+  "addAgent_connectHost": "连接主机",
+  "addAgent_goPair": "去配对",
+  "addAgent_hostRestored": "主机已恢复，名单已更新",
+  "sheMemory_title": "惜宝的长期记忆",
+  "sheMemory_label": "长期记忆",
+  "sheMemory_loadFailed": "没有读到主机上的长期记忆",
+  "sheMemory_saved": "已保存到主机",
+  "sheMemory_saveFailed": "保存失败",
+  "groupSession_hostDown": "没有连上主机",
+  "groupSession_hostSilent": "主机没有回应",
+  "groupSession_createFailed": "新建失败",
+  "groupSession_renameTitle": "重命名",
+  "groupSession_renameFailed": "改名失败",
+  "groupSession_archiveFailed": "归档失败",
+  "groupSession_nameHint": "会话名",
+  "groupSession_title": "群会话",
+  "groupSession_subtitle": "切换只影响这一端之后的群回合",
+  "groupSession_designFlow": "设计流程",
+  "groupSession_empty": "还没有会话",
+  "groupSession_archivedReadonly": "已归档（只读）",
+  "groupSession_files": "会话文件",
+  "flowArtifact_title": "工作流产物",
+  "flowArtifact_thisRun": "本次运行",
+  "flowArtifact_thisInstance": "本实例",
+  "flowArtifact_loadFailed": "产物加载失败",
+  "flowArtifact_empty": "还没有产物",
+  "flowArtifact_unnamed": "未命名文件",
+  "flowArtifact_collapse": "收起",
+  "flowArtifact_expand": "展开",
+  "flowArtifact_versionLine": "版本：v{version} · 大小：{size} · 创建：{created}",
+  "@flowArtifact_versionLine": {
+    "placeholders": {
+      "version": {"type": "String"},
+      "size": {"type": "String"},
+      "created": {"type": "String"}
+    }
+  },
+  "flowArtifact_filename": "文件名：{name}",
+  "@flowArtifact_filename": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
+  "flowArtifact_note": "备注：{note}",
+  "@flowArtifact_note": {
+    "placeholders": {
+      "note": {"type": "String"}
+    }
+  },
+  "flowArtifact_uri": "地址：{uri}",
+  "@flowArtifact_uri": {
+    "placeholders": {
+      "uri": {"type": "String"}
+    }
+  },
+  "flowArtifact_sha": "SHA256：{hash}",
+  "@flowArtifact_sha": {
+    "placeholders": {
+      "hash": {"type": "String"}
+    }
+  },
+  "flowArtifact_timeUnknown": "时间未知",
+  "flowArtifact_latest": "最新 v{version}",
+  "@flowArtifact_latest": {
+    "placeholders": {
+      "version": {"type": "String"}
+    }
+  },
+  "flowArtifact_deleteWarning": "该运行或实例下的产物（含所有版本）也会一起删除，无法恢复。",
+  "workspace_saved": "已保存工作区绑定",
+  "workspace_saveFailed": "保存失败",
+  "workspace_title": "{name} · 工作区",
+  "@workspace_title": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
+  "workspace_hint": "勾选要绑定到这个 Agent 或群的工作区。",
+  "workspace_advanced": "高级信息",
+  "workspace_advancedBody": "绑定写在 runtime/workspace.md，并更新 ContextBundle。地址形如 pouch://workspaces/…",
+  "workspace_empty": "这台设备上还没有工作区。可以先在储物袋里创建，再回来绑定。",
+  "workspace_path": "workspaces/{id}",
+  "@workspace_path": {
+    "placeholders": {
+      "id": {"type": "String"}
+    }
+  },
+"group_defaultBio": "默认：{bio}",
+  "@group_defaultBio": {
+    "placeholders": {
+      "bio": {"type": "String"}
+    }
+  },
+  "group_adminBadge": "管理员",
+"image_previous": "上一张",
+  "image_next": "下一张",
+  "file_uploadedCount": "已上传 {count} 个文件",
+  "@file_uploadedCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  }
 }

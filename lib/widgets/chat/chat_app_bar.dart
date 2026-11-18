@@ -165,16 +165,17 @@ class ChatGroupAppBarTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final groupName = groupChannel?.name ?? 'Group';
+    final l10n = AppLocalizations.of(context);
+    final groupName = groupChannel?.name ?? l10n.chat_groupFallback;
     final memberCount = groupAgents.length;
     final isDesktop = LayoutUtils.isDesktopLayout(context);
     final metrics = _ChatAppBarMetrics.of(isDesktop);
 
     final membersLabel = mentionOnlyMode
-        ? '$memberCount agents · @mention mode'
+        ? l10n.chat_groupMembersMention(memberCount)
         : groupChannel?.isAllMembersMentionMode == true
-            ? '$memberCount agents · all-mention mode'
-            : '$memberCount agents';
+            ? l10n.chat_groupMembersAll(memberCount)
+            : l10n.chat_groupMemberCount(memberCount);
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -219,8 +220,9 @@ class ChatGroupAppBarTitle extends StatelessWidget {
                   if (isProcessing)
                     _TypingMeta(
                       label: respondingAgentNames.isNotEmpty
-                          ? '${respondingAgentNames.join(', ')} typing...'
-                          : 'typing...',
+                          ? l10n
+                              .chat_typingNamed(respondingAgentNames.join(', '))
+                          : l10n.widget_typing,
                       color: Theme.of(context).primaryColor,
                     )
                   else

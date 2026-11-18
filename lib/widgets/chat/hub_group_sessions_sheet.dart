@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../l10n/app_localizations.dart';
 import '../../peer/services/hub_group_sessions.dart';
 import '../../screens/flow_workspace_screen.dart';
 import '../../screens/pouch_scope_browser_screen.dart';
@@ -52,7 +53,7 @@ class _HubGroupSessionsSheetState extends State<HubGroupSessionsSheet> {
     if (host.isEmpty) {
       setState(() {
         _loading = false;
-        _error = '没有连上主机';
+        _error = AppLocalizations.of(context).groupSession_hostDown;
       });
       return;
     }
@@ -62,7 +63,9 @@ class _HubGroupSessionsSheetState extends State<HubGroupSessionsSheet> {
       _host = host;
       _listed = listed;
       _loading = false;
-      _error = listed == null ? '主机没有回应' : null;
+      _error = listed == null
+          ? AppLocalizations.of(context).groupSession_hostSilent
+          : null;
     });
   }
 
@@ -73,12 +76,13 @@ class _HubGroupSessionsSheetState extends State<HubGroupSessionsSheet> {
   }
 
   Future<void> _create() async {
-    final title = await _askTitle('新建会话');
+    final l10n = AppLocalizations.of(context);
+    final title = await _askTitle(l10n.chat_newSession);
     if (title == null) return;
     final created = await _sessions.create(_host, widget.groupId, title: title);
     if (!mounted) return;
     if (created == null) {
-      _toast('新建失败');
+      _toast(l10n.groupSession_createFailed);
       return;
     }
     GroupSessionSelection.select(widget.groupId, created.id);
@@ -86,7 +90,9 @@ class _HubGroupSessionsSheetState extends State<HubGroupSessionsSheet> {
   }
 
   Future<void> _rename(GroupSessionInfo session) async {
-    final title = await _askTitle('重命名', initial: session.title);
+    final l10n = AppLocalizations.of(context);
+    final title =
+        await _askTitle(l10n.groupSession_renameTitle, initial: session.title);
     if (title == null || title.isEmpty) return;
     final ok = await _sessions.rename(
       _host,
@@ -96,7 +102,7 @@ class _HubGroupSessionsSheetState extends State<HubGroupSessionsSheet> {
     );
     if (!mounted) return;
     if (!ok) {
-      _toast('改名失败');
+      _toast(AppLocalizations.of(context).groupSession_renameFailed);
       return;
     }
     await _load();
@@ -106,7 +112,7 @@ class _HubGroupSessionsSheetState extends State<HubGroupSessionsSheet> {
     final ok = await _sessions.archive(_host, widget.groupId, session.id);
     if (!mounted) return;
     if (!ok) {
-      _toast('归档失败');
+      _toast(AppLocalizations.of(context).groupSession_archiveFailed);
       return;
     }
     if (_selected == session.id) {
@@ -119,24 +125,28 @@ class _HubGroupSessionsSheetState extends State<HubGroupSessionsSheet> {
     final controller = TextEditingController(text: initial);
     final result = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: '会话名'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('取消'),
+      builder: (context) {
+        final l10n = AppLocalizations.of(context);
+        return AlertDialog(
+          title: Text(title),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: InputDecoration(hintText: l10n.groupSession_nameHint),
           ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(l10n.common_cancel),
+            ),
+            TextButton(
+              onPressed: () =>
+                  Navigator.of(context).pop(controller.text.trim()),
+              child: Text(l10n.common_save),
+            ),
+          ],
+        );
+      },
     );
     controller.dispose();
     return result;
@@ -150,14 +160,15 @@ class _HubGroupSessionsSheetState extends State<HubGroupSessionsSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return SafeArea(
       child: SizedBox(
         height: MediaQuery.of(context).size.height * 0.6,
         child: Column(
           children: [
             ListTile(
-              title: const Text('群会话'),
-              subtitle: const Text('切换只影响这一端之后的群回合'),
+              title: Text(l10n.groupSession_title),
+              subtitle: Text(l10n.groupSession_subtitle),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -165,12 +176,12 @@ class _HubGroupSessionsSheetState extends State<HubGroupSessionsSheet> {
                   // 说一句话让群主改。`group:` scope 就是群主对话的目标。
                   IconButton(
                     key: const ValueKey('group-flow-design'),
-                    tooltip: '设计流程',
+                    tooltip: l10n.groupSession_designFlow,
                     onPressed: _host.isEmpty ? null : _openFlowDesign,
                     icon: const Icon(Icons.account_tree_outlined),
                   ),
                   IconButton(
-                    tooltip: '新建会话',
+                    tooltip: l10n.chat_newSession,
                     onPressed: _loading || _host.isEmpty ? null : _create,
                     icon: const Icon(Icons.add),
                   ),
@@ -205,14 +216,18 @@ class _HubGroupSessionsSheetState extends State<HubGroupSessionsSheet> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(error),
-            TextButton(onPressed: _load, child: const Text('重试')),
+            TextButton(
+              onPressed: _load,
+              child: Text(AppLocalizations.of(context).common_retry),
+            ),
           ],
         ),
       );
     }
     final sessions = _listed?.sessions ?? const <GroupSessionInfo>[];
     if (sessions.isEmpty) {
-      return const Center(child: Text('还没有会话'));
+      return Center(
+          child: Text(AppLocalizations.of(context).groupSession_empty));
     }
     final selected = _selected;
     return ListView.builder(
@@ -227,7 +242,7 @@ class _HubGroupSessionsSheetState extends State<HubGroupSessionsSheet> {
           title: Text(session.title.isEmpty ? session.id : session.title),
           subtitle: Text(
             session.isArchived
-                ? '已归档（只读）'
+                ? AppLocalizations.of(context).groupSession_archivedReadonly
                 : '${session.id} · ${_day(session.createdAt)}',
           ),
           onTap: session.isArchived
@@ -242,12 +257,20 @@ class _HubGroupSessionsSheetState extends State<HubGroupSessionsSheet> {
               if (value == 'archive') _archive(session);
               if (value == 'files') _openSessionFiles(session);
             },
-            itemBuilder: (context) => [
-              const PopupMenuItem(value: 'rename', child: Text('改名')),
-              const PopupMenuItem(value: 'archive', child: Text('归档')),
-              if (!session.isArchived)
-                const PopupMenuItem(value: 'files', child: Text('会话文件')),
-            ],
+            itemBuilder: (context) {
+              final menuL10n = AppLocalizations.of(context);
+              return [
+                PopupMenuItem(
+                    value: 'rename', child: Text(menuL10n.flow_renameAction)),
+                PopupMenuItem(
+                    value: 'archive', child: Text(menuL10n.flow_archive)),
+                if (!session.isArchived)
+                  PopupMenuItem(
+                    value: 'files',
+                    child: Text(menuL10n.groupSession_files),
+                  ),
+              ];
+            },
           ),
         );
       },

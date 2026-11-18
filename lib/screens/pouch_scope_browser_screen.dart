@@ -19,6 +19,9 @@ import '../storage/store_file_visual.dart';
 import '../storage/store_protocol.dart';
 import '../storage/store_service.dart';
 import '../widgets/flow/flow_artifact_card.dart';
+import 'storage_shared.dart';
+import 'storage_snapshots_screen.dart';
+import 'storage_space_settings_screen.dart';
 
 /// 最小可用的 scope 浏览器（G4 / B 4.5）。
 ///
@@ -674,6 +677,83 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  /// 袋子级入口：用量、回收站、快照与恢复。和旧数据浏览页同一组页面。
+  void _openBagMenu(String id) {
+    final Widget screen = switch (id) {
+      StorageBagMenu.recycle => const StorageSpaceSettingsScreen(
+          section: StorageSpaceSettingsSection.recycle,
+        ),
+      StorageBagMenu.snapshots => const StorageSnapshotsScreen(),
+      _ => const StorageSpaceSettingsScreen(
+          section: StorageSpaceSettingsSection.usage,
+        ),
+    };
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => screen),
+    );
+  }
+
+  List<Widget> _bagMenuButton(AppLocalizations l10n) {
+    if (widget.pickForAttachment) return const [];
+    return [
+      PopupMenuButton<String>(
+        key: const ValueKey('pouch-bag-menu'),
+        tooltip: l10n.storage_categoryManage,
+        icon: const Icon(Icons.more_horiz),
+        onSelected: _openBagMenu,
+        itemBuilder: (context) => [
+          PopupMenuItem(
+            value: StorageBagMenu.usage,
+            child: Text(l10n.storage_usageTitle),
+          ),
+          PopupMenuItem(
+            value: StorageBagMenu.recycle,
+            child: Text(l10n.storage_recycleSection),
+          ),
+          PopupMenuItem(
+            value: StorageBagMenu.snapshots,
+            child: Text(l10n.storage_entrySnapshots),
+          ),
+        ],
+      ),
+    ];
+  }
+
+  List<Widget> _manageEntries(AppLocalizations l10n) {
+    if (widget.pickForAttachment) return const [];
+    return [
+      const Divider(height: 24),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+        child: Text(
+          l10n.storage_categoryManage,
+          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: Theme.of(context).colorScheme.primary,
+              ),
+        ),
+      ),
+      ListTile(
+        key: const ValueKey('pouch-menu-usage'),
+        leading: const Icon(Icons.pie_chart_outline),
+        title: Text(l10n.storage_usageTitle),
+        onTap: () => _openBagMenu(StorageBagMenu.usage),
+      ),
+      ListTile(
+        key: const ValueKey('pouch-menu-recycle'),
+        leading: const Icon(Icons.restore_from_trash_outlined),
+        title: Text(l10n.storage_recycleSection),
+        onTap: () => _openBagMenu(StorageBagMenu.recycle),
+      ),
+      ListTile(
+        key: const ValueKey('pouch-menu-snapshots'),
+        leading: const Icon(Icons.backup_outlined),
+        title: Text(l10n.storage_entrySnapshots),
+        subtitle: Text(l10n.storage_entrySnapshotsSub),
+        onTap: () => _openBagMenu(StorageBagMenu.snapshots),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -714,18 +794,20 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
                         ),
                       ),
                     ]
-                  : scope == null
-                      ? null
-                      : (_batchMode
-                          ? _buildBatchActions(l10n, scope)
-                          : <Widget>[
-                              IconButton(
-                                icon: const Icon(Icons.checklist_outlined),
-                                tooltip: l10n.storage_batchActions,
-                                onPressed: () =>
-                                    setState(() => _batchMode = true),
-                              ),
-                            ]),
+                  : <Widget>[
+                      ..._bagMenuButton(l10n),
+                      if (scope != null)
+                        ...(_batchMode
+                            ? _buildBatchActions(l10n, scope)
+                            : <Widget>[
+                                IconButton(
+                                  icon: const Icon(Icons.checklist_outlined),
+                                  tooltip: l10n.storage_batchActions,
+                                  onPressed: () =>
+                                      setState(() => _batchMode = true),
+                                ),
+                              ]),
+                    ],
             ),
             body: wide
                 ? Row(
@@ -1000,6 +1082,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
               onTap: () => _openFolder(folder),
             ),
         ],
+        ..._manageEntries(l10n),
         if (widget.onOpenLegacy != null) ...[
           const Divider(height: 24),
           ListTile(
@@ -1102,6 +1185,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
               ),
             ),
         ],
+        ..._manageEntries(l10n),
         if (widget.onOpenLegacy != null) ...[
           const Divider(height: 24),
           ListTile(

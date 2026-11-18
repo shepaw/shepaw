@@ -102,7 +102,7 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
             Icon(Icons.search, size: 64, color: Colors.grey[400]),
             const SizedBox(height: 16),
             Text(
-              'Search agents, groups, and messages',
+              AppLocalizations.of(context).search_prompt,
               style: TextStyle(fontSize: 16, color: Colors.grey[600]),
             ),
           ],
@@ -136,10 +136,10 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
         final hasAgents = agentResults.isNotEmpty;
         final hasChannels = channelResults.isNotEmpty;
         final hasMessages = messageResults.isNotEmpty;
-        final hasPeerMessages =
-            ProductFeatures.deviceChatUiEnabled &&
-                peerMessageResults.isNotEmpty;
+        final hasPeerMessages = ProductFeatures.deviceChatUiEnabled &&
+            peerMessageResults.isNotEmpty;
 
+        final l10n = AppLocalizations.of(context);
         if (!hasAgents && !hasChannels && !hasMessages && !hasPeerMessages) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
@@ -151,7 +151,7 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
                 Icon(Icons.search_off, size: 64, color: Colors.grey[400]),
                 const SizedBox(height: 16),
                 Text(
-                  'No results found',
+                  l10n.search_noResults,
                   style: TextStyle(fontSize: 16, color: Colors.grey[600]),
                 ),
               ],
@@ -161,27 +161,26 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
 
         return ListView(
           children: [
-            // Agent results section
             if (hasAgents) ...[
-              _buildSectionHeader(context, 'Agents', agentResults.length),
+              _buildSectionHeader(
+                  context, l10n.search_sectionAgents, agentResults.length),
               ...agentResults.map((agent) => _buildAgentTile(context, agent)),
             ],
-            // Channel/group results section
             if (hasChannels) ...[
-              _buildSectionHeader(context, 'Groups', channelResults.length),
+              _buildSectionHeader(
+                  context, l10n.search_sectionGroups, channelResults.length),
               ...channelResults
                   .map((channel) => _buildChannelTile(context, channel)),
             ],
-            // Message results section
             if (hasMessages) ...[
               _buildSectionHeader(
-                  context, 'Chat Messages', messageResults.length),
+                  context, l10n.search_sectionMessages, messageResults.length),
               ...messageResults
                   .map((result) => _buildMessageTile(context, result)),
             ],
             if (hasPeerMessages) ...[
-              _buildSectionHeader(
-                  context, 'Peer Messages', peerMessageResults.length),
+              _buildSectionHeader(context, l10n.search_sectionPeerMessages,
+                  peerMessageResults.length),
               ...peerMessageResults
                   .map((result) => _buildPeerMessageTile(context, result)),
             ],
@@ -274,7 +273,8 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
         ),
       ),
       title: Text(agent.name),
-      subtitle: Text(agent.description ?? agent.type ?? l10n.chat_agentFallbackName),
+      subtitle:
+          Text(agent.description ?? agent.type ?? l10n.chat_agentFallbackName),
       onTap: () {
         popShepawSearch(context, agent);
         onResultSelected?.call(SearchSelection(agent: agent));
@@ -457,9 +457,9 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
 
   Widget _buildHighlightedContent(BuildContext context, String content) {
     final baseStyle = TextStyle(
-        color: Theme.of(context).colorScheme.onSurfaceVariant,
-        fontSize: 13,
-      );
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+      fontSize: 13,
+    );
     if (query.isEmpty) {
       return Text(content,
           maxLines: 2, overflow: TextOverflow.ellipsis, style: baseStyle);

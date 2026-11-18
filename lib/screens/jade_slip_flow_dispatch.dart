@@ -3,11 +3,14 @@ import 'package:flutter/material.dart';
 import '../controllers/flow/flow_executor.dart';
 import '../l10n/app_localizations.dart';
 import '../models/jade_slip.dart';
+import '../models/remote_agent.dart';
 import '../peer/services/hub_flow.dart';
+import '../peer/services/peer_agent_ids.dart';
 import '../services/jade_slip_service.dart';
 import '../services/local_database_service.dart';
 import 'flow_run_screen.dart';
 import 'flow_start_screen.dart';
+import 'jade_slip_agent_picker.dart';
 
 /// 玉简上最多保留多少条工作流运行记录（按开跑时间取最近 N 条）。
 const int kMaxJadeSlipFlowRuns = 20;
@@ -160,6 +163,32 @@ Future<JadeSlipFlowBinding?> showJadeSlipFlowTemplatePicker(
   );
 }
 
+/// 给开跑表单选一个执行角色。返回 Hub 侧 agent id。
+///
+/// 只列当前主机上的 peer agent，和流程库工作台的选择器同一套 id 归一化，
+/// 否则主机会收到一个它不认识的本机行 id。
+Future<String?> _pickFlowAgent(BuildContext context, String host) async {
+  if (!context.mounted || host.isEmpty) return null;
+  List<RemoteAgent> agents;
+  try {
+    final all = await LocalDatabaseService().getAllRemoteAgents();
+    agents = all
+        .where((agent) => agent.isPeerAgent && agent.sourcePeerId == host)
+        .toList();
+  } catch (_) {
+    agents = const [];
+  }
+  if (!context.mounted) return null;
+  final picked = await showJadeSlipAgentPicker(
+    context,
+    agents: agents,
+    title: AppLocalizations.of(context).flow_executorPickAgent,
+  );
+  if (picked == null || picked.id.isEmpty) return null;
+  final agent = agents.where((item) => item.id == picked.id).firstOrNull;
+  return agent == null ? picked.id : hubAgentIdOf(agent);
+}
+
 /// 派发一条「执行者 = 工作流」的玉简。返回是否已经开跑。
 ///
 /// 与 Agent 路径完全分开：不挑 Agent、不选会话、不写 `sourceChannelId`。
@@ -255,12 +284,10 @@ Future<bool> dispatchJadeSlipFlow(
 
   // 清单文本：单项入口只带那一项，顶栏入口带整份清单。附件地址优先用
   // 袋子里的 v3 形式，拼不出来就退回模型上的 v2 地址。
-  final scopedItems = focusItem != null
-      ? <JadeSlipItem>[focusItem]
-      : slip.items;
+  final scopedItems =
+      focusItem != null ? <JadeSlipItem>[focusItem] : slip.items;
   final checklistText = <String>[
-    for (final item in scopedItems)
-      '- [${item.state.mark}] ${item.text}',
+    for (final item in scopedItems) '- [${item.state.mark}] ${item.text}',
   ].join('\n');
   final attachmentLines = <String>[];
   for (final attachment in slip.attachments) {
@@ -320,8 +347,7 @@ Future<bool> dispatchJadeSlipFlow(
       ? <String, String>{}
       : <String, String>{
           for (final entry in initialBindings.entries)
-            if (entry.value.trim().isNotEmpty)
-              entry.key: entry.value.trim(),
+            if (entry.value.trim().isNotEmpty) entry.key: entry.value.trim(),
         };
   final complete = missingInputs.isEmpty && missingRoles.isEmpty;
   if (!complete || !confirmed) {
@@ -338,6 +364,8 @@ Future<bool> dispatchJadeSlipFlow(
       revision: fetched.revision,
       initialInputs: initialInputs,
       initialBindings: initialBindings,
+      // 群库由主机按成员角色绑定，不把选择器盖上去。
+      onPickAgent: rolesAutoBound ? null : () => _pickFlowAgent(context, host),
     );
     if (plan == null) return false;
     inputs = mergeJadeSlipFormInputs(initialInputs, plan.inputs);
@@ -417,9 +445,8 @@ Future<bool> dispatchJadeSlipFlow(
         status: alreadyFinished ? null : JadeSlipStatus.inProgress,
         // 主机确认会回写终态时才挂「进行中」锁：终态会换成待验收 / 受阻，
         // 取消时主机放开。旧主机不回写，挂了锁就永远解不开，所以只按清单派生。
-        flowStatus: alreadyFinished
-            ? null
-            : (result.originAck ? 'in_progress' : ''),
+        flowStatus:
+            alreadyFinished ? null : (result.originAck ? 'in_progress' : ''),
       ),
     );
   } catch (_) {
@@ -715,7 +742,8 @@ class _JadeSlipFlowTemplatePickerState
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (entry.scope != 'lib') Text('${l10n.jadeSlip_flowLibraryGroup} · ${entry.scope}'),
+          if (entry.scope != 'lib')
+            Text('${l10n.jadeSlip_flowLibraryGroup} · ${entry.scope}'),
           if (entry.description.isNotEmpty) Text(entry.description),
           Text(revision, style: theme.textTheme.bodySmall),
           FutureBuilder<List<String>>(

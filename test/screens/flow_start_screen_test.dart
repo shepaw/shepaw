@@ -120,8 +120,7 @@ steps:
     await tester.pumpAndSettle();
 
     expect(plan, isNotNull);
-    expect(plan!.inputs['goal'], '第一行\n第二行',
-        reason: '两端空白去掉，中间的换行要留下');
+    expect(plan!.inputs['goal'], '第一行\n第二行', reason: '两端空白去掉，中间的换行要留下');
     expect(plan!.bindings, {'coder': 'claude-main'});
     expect(plan!.saveFirst, isFalse);
     // 页面已经退掉，回到启动页。
@@ -172,6 +171,54 @@ steps:
     await tester.tap(find.byKey(const ValueKey('start-go')));
     await tester.pumpAndSettle();
     expect(plan?.bindings, {'coder': 'codex-main'});
+  });
+
+  testWidgets('lib scope 没有默认绑定时能选角色并提交', (tester) async {
+    FlowStartPlan? plan;
+    await pumpLauncher(
+      tester,
+      onResult: (p) => plan = p,
+      scope: 'lib',
+      onPickAgent: () async => 'agent-lib',
+    );
+    final tile = tester.widget<ListTile>(
+      find.byKey(const ValueKey('start-role-coder')),
+    );
+    expect(tile.onTap, isNotNull);
+    expect(find.byIcon(Icons.chevron_right), findsOneWidget);
+
+    await tester.enterText(
+        find.byKey(const ValueKey('start-input-goal')), '目标');
+    await tester.tap(find.byKey(const ValueKey('start-go')));
+    await tester.pump();
+    expect(find.text('角色「coder」还没选 Agent'), findsOneWidget);
+    expect(plan, isNull);
+
+    await tester.tap(find.byKey(const ValueKey('start-role-coder')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('start-go')));
+    await tester.pumpAndSettle();
+    expect(plan?.bindings, {'coder': 'agent-lib'});
+  });
+
+  testWidgets('没有选择器时角色行不可点，提交指向设计器', (tester) async {
+    await pumpLauncher(tester, onResult: (_) {}, scope: 'lib');
+    final tile = tester.widget<ListTile>(
+      find.byKey(const ValueKey('start-role-coder')),
+    );
+    expect(tile.onTap, isNull);
+    expect(tile.trailing, isNull);
+    expect(find.text('请先在流程设计器绑定执行角色'), findsOneWidget);
+    expect(find.byIcon(Icons.chevron_right), findsNothing);
+
+    await tester.enterText(
+        find.byKey(const ValueKey('start-input-goal')), '目标');
+    await tester.tap(find.byKey(const ValueKey('start-go')));
+    await tester.pump();
+    expect(
+      find.text('角色「coder」还没绑定。请先在流程设计器里指定执行角色。'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('群库流程：角色只读显示，开跑不带 bindings', (tester) async {
@@ -229,8 +276,7 @@ steps:
       roleDefaults: const {'coder': 'codex-main'},
     );
 
-    expect(find.text('开跑用的是库里保存的第 3 版，不是你正在改的草稿'),
-        findsOneWidget);
+    expect(find.text('开跑用的是库里保存的第 3 版，不是你正在改的草稿'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('save-first')));
     await tester.enterText(
         find.byKey(const ValueKey('start-input-goal')), '目标');
@@ -248,8 +294,7 @@ steps:
     await tester.enterText(
         find.byKey(const ValueKey('start-input-goal')), '补上了');
     await tester.pump();
-    expect(find.text('「goal」是必填的'), findsNothing,
-        reason: '修好之后不能还挂着红字');
+    expect(find.text('「goal」是必填的'), findsNothing, reason: '修好之后不能还挂着红字');
   });
 
   testWidgets('重开表单带回上一轮填过的 inputs / bindings', (tester) async {

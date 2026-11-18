@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../l10n/app_localizations.dart';
 import '../utils/interaction_payload.dart';
 import 'interaction_closed_hint.dart';
 
@@ -10,7 +11,8 @@ import 'interaction_closed_hint.dart';
 /// unselected are greyed out, and all are disabled.
 class MultiSelectBubble extends StatefulWidget {
   final Map<String, dynamic> selectData;
-  final void Function(String selectId, List<String> optionIds, String summary)? onSelectSubmitted;
+  final void Function(String selectId, List<String> optionIds, String summary)?
+      onSelectSubmitted;
 
   const MultiSelectBubble({
     Key? key,
@@ -30,9 +32,11 @@ class _MultiSelectBubbleState extends State<MultiSelectBubble> {
     final prompt = widget.selectData['prompt'] as String?;
     final options = interactionOptions(widget.selectData['options']);
     final selectId = interactionSelectId(widget.selectData);
-    final confirmedIds = widget.selectData['selected_option_ids'] as List<dynamic>?;
+    final confirmedIds =
+        widget.selectData['selected_option_ids'] as List<dynamic>?;
     final isConfirmed = confirmedIds != null;
-    final confirmedIdSet = isConfirmed ? confirmedIds.cast<String>().toSet() : <String>{};
+    final confirmedIdSet =
+        isConfirmed ? confirmedIds.cast<String>().toSet() : <String>{};
     final minSelect = widget.selectData['min_select'] as int? ?? 0;
     final maxSelect = widget.selectData['max_select'] as int?;
     // 主机不再等这张卡了。答过的优先：作答和作废是两条会先后脚到的消息。
@@ -66,7 +70,8 @@ class _MultiSelectBubbleState extends State<MultiSelectBubble> {
           final isSelected = isConfirmed
               ? confirmedIdSet.contains(id)
               : (!isClosed && _tempSelectedIds.contains(id));
-          final isDisabled = isClosed || (isConfirmed && !confirmedIdSet.contains(id));
+          final isDisabled =
+              isClosed || (isConfirmed && !confirmedIdSet.contains(id));
 
           return _buildOptionRow(
             context,
@@ -96,7 +101,9 @@ class _MultiSelectBubbleState extends State<MultiSelectBubble> {
     required bool isConfirmed,
     int? maxSelect,
   }) {
-    final atMax = maxSelect != null && _tempSelectedIds.length >= maxSelect && !_tempSelectedIds.contains(id);
+    final atMax = maxSelect != null &&
+        _tempSelectedIds.length >= maxSelect &&
+        !_tempSelectedIds.contains(id);
 
     return GestureDetector(
       onTap: (isConfirmed || isDisabled || (atMax && !isSelected))
@@ -128,13 +135,17 @@ class _MultiSelectBubbleState extends State<MultiSelectBubble> {
         child: Row(
           children: [
             if (isConfirmed && isSelected)
-              Icon(Icons.check_box, size: 20, color: Theme.of(context).primaryColor)
+              Icon(Icons.check_box,
+                  size: 20, color: Theme.of(context).primaryColor)
             else if (isConfirmed && isDisabled)
-              Icon(Icons.check_box_outline_blank, size: 20, color: Colors.grey[300])
+              Icon(Icons.check_box_outline_blank,
+                  size: 20, color: Colors.grey[300])
             else if (isSelected)
-              Icon(Icons.check_box, size: 20, color: Theme.of(context).primaryColor)
+              Icon(Icons.check_box,
+                  size: 20, color: Theme.of(context).primaryColor)
             else
-              Icon(Icons.check_box_outline_blank, size: 20, color: Colors.grey[400]),
+              Icon(Icons.check_box_outline_blank,
+                  size: 20, color: Colors.grey[400]),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
@@ -189,7 +200,9 @@ class _MultiSelectBubbleState extends State<MultiSelectBubble> {
           textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         ),
-        child: Text(count > 0 ? 'Submit ($count selected)' : 'Submit'),
+        child: Text(count > 0
+            ? AppLocalizations.of(context).multi_submitCount(count)
+            : AppLocalizations.of(context).multi_submit),
       ),
     );
   }

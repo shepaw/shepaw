@@ -9,10 +9,12 @@ import '../../screens/chat_screen.dart';
 import '../../service_locator.dart';
 import '../../services/contacts_directory.dart';
 import '../../storage/pouch_session.dart';
+import '../../utils/platform_utils.dart';
 import '../../widgets/host_directory_picker.dart';
 import '../add_agent_instance_logic.dart';
 import '../models/paired_peer.dart';
 import 'engine_setup_screen.dart';
+import 'peer_pairing_screen.dart';
 import '../services/peer_agent_client_service.dart';
 import '../services/peer_connection.dart'
     show PeerConnectionEvent, PeerConnectionEventType;
@@ -69,6 +71,10 @@ class AddAgentInstanceScreen extends StatefulWidget {
   @visibleForTesting
   static Future<List<PairedPeer>> Function()? debugLoadPeersOverride;
 
+  /// 测试里不要真的去连主机。
+  @visibleForTesting
+  static bool debugSkipConnect = false;
+
   @override
   State<AddAgentInstanceScreen> createState() => _AddAgentInstanceScreenState();
 }
@@ -86,6 +92,9 @@ class _AddAgentInstanceScreenState extends State<AddAgentInstanceScreen> {
   List<String> _history = const [];
   List<String> _instanceCwds = const [];
   String _error = '';
+  String? _pairedHostId;
+  String? _pairedHostName;
+  bool _connectingHost = false;
   bool _loading = true;
   bool _submitting = false;
   bool _submitted = false;
@@ -121,14 +130,18 @@ class _AddAgentInstanceScreenState extends State<AddAgentInstanceScreen> {
           !_loading &&
           !_submitting) {
         final current = _target;
-        if (_targets.isEmpty) {
-          unawaited(_loadDevices());
+        final wasUnavailable = _targets.isEmpty || _peerId == null;
+        if (wasUnavailable) {
+          unawaited(_refreshAfterReconnect());
           return;
         }
         if (current != null &&
             current.peerId == event.peerId &&
-            _engines.isEmpty) {
-          unawaited(_selectTarget(current.key, restoreDraft: true));
+            (_engines.isEmpty || !_hostOnline)) {
+          unawaited(() async {
+            await _selectTarget(current.key, restoreDraft: true);
+            _announceHostRestored();
+          }());
           return;
         }
       }
@@ -224,6 +237,10 @@ class _AddAgentInstanceScreenState extends State<AddAgentInstanceScreen> {
       unawaited(_appendProbedTargets(others));
     }
     if (!mounted) return;
+    final recorded = hostId == null ? null : byId[hostId];
+    final pairedId =
+        recorded?.id ?? ((hostId != null && hostId.isNotEmpty) ? hostId : null);
+    final pairedName = recorded?.deviceName;
     final draft = AddAgentInstanceScreen.draft;
     final presetNode = widget.presetNodeId;
     final preferred = presetNode != null && hostId != null
@@ -232,7 +249,11 @@ class _AddAgentInstanceScreenState extends State<AddAgentInstanceScreen> {
     final selected = targets.any((target) => target.key == preferred)
         ? preferred
         : (targets.isEmpty ? null : targets.first.key);
-    setState(() => _targets = targets);
+    setState(() {
+      _targets = targets;
+      _pairedHostId = pairedId;
+      _pairedHostName = pairedName;
+    });
     if (host != null) _watchWorkers(host.id);
     if (selected != null) {
       await _selectTarget(selected, restoreDraft: draft?.targetKey == selected);
@@ -398,6 +419,12 @@ class _AddAgentInstanceScreenState extends State<AddAgentInstanceScreen> {
     });
     final service = PeerAgentClientService.instance;
     if (!service.isPeerConnected(peerId)) {
+      if (AddAgentInstanceScreen.debugSkipConnect) {
+        if (mounted && epoch == _selectEpoch) {
+          setState(() => _loading = false);
+        }
+        return;
+      }
       final loadPeers = AddAgentInstanceScreen.debugLoadPeersOverride;
       final peer = loadPeers != null
           ? (await loadPeers()).where((p) => p.id == peerId).firstOrNull
@@ -733,10 +760,10 @@ class _AddAgentInstanceScreenState extends State<AddAgentInstanceScreen> {
                     style: Theme.of(context).textTheme.titleSmall),
                 const SizedBox(height: 8),
                 _deviceField(l10n),
-                if (_peerId == null) ...[
+                if (_targets.isNotEmpty && !_hostOnline) ...[
                   const SizedBox(height: 12),
-                  Text(l10n.pouch_hostOffline),
-                ] else ...[
+                  _unavailableCard(l10n),
+                ] else if (_hostOnline) ...[
                   const SizedBox(height: 20),
                   if (!anyAvailable && _error.isEmpty)
                     Padding(
@@ -871,7 +898,7 @@ class _AddAgentInstanceScreenState extends State<AddAgentInstanceScreen> {
                         : Text(l10n.addAgent_submit),
                   ),
                 ],
-                if (_error.isNotEmpty) ...[
+                if (_error.isNotEmpty && _hostOnline) ...[
                   const SizedBox(height: 12),
                   Text(
                     _error,
@@ -884,8 +911,116 @@ class _AddAgentInstanceScreenState extends State<AddAgentInstanceScreen> {
     );
   }
 
+  Future<void> _refreshAfterReconnect() async {
+    await _loadDevices();
+    _announceHostRestored();
+  }
+
+  void _announceHostRestored() {
+    if (!mounted || !_hostOnline) return;
+    if (_targets.isEmpty || _peerId == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+          content: Text(AppLocalizations.of(context).addAgent_hostRestored)),
+    );
+  }
+
+  Future<void> _connectOrRetry() async {
+    if (_connectingHost) return;
+    setState(() {
+      _connectingHost = true;
+      _error = '';
+    });
+    final id = _pairedHostId ?? _peerId;
+    try {
+      if (id != null &&
+          id.isNotEmpty &&
+          !PeerAgentClientService.instance.isPeerConnected(id)) {
+        final loadPeers = AddAgentInstanceScreen.debugLoadPeersOverride ??
+            PeerStorageService().loadAllPeers;
+        final peers = await loadPeers();
+        final peer = peers.where((item) => item.id == id).firstOrNull;
+        if (peer != null) {
+          await PeerConnectionManager.instance
+              .connectToPeer(peer)
+              .timeout(const Duration(seconds: 8));
+        }
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error =
+              AppLocalizations.of(context).addAgent_operationFailed('$error');
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _connectingHost = false);
+    }
+    if (mounted) await _loadDevices();
+  }
+
+  Future<void> _goPair() async {
+    final peer = await PeerPairingScreen.show(
+      context,
+      initialTab: isDesktopPlatform
+          ? PeerPairingTab.beConnected
+          : PeerPairingTab.connect,
+    );
+    if (!mounted || peer == null) return;
+    await _loadDevices();
+  }
+
+  Widget _unavailableCard(AppLocalizations l10n) {
+    final paired = _pairedHostId?.trim().isNotEmpty ?? false;
+    final name = (_pairedHostName?.trim().isNotEmpty ?? false)
+        ? _pairedHostName!.trim()
+        : (_pairedHostId?.trim() ?? '');
+    return Card(
+      key: const ValueKey('add-agent-host-cta'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              paired && name.isNotEmpty
+                  ? l10n.addAgent_hostOfflineNamed(name)
+                  : l10n.addAgent_noHost,
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              paired ? l10n.addAgent_hostOfflineHint : l10n.addAgent_noHostHint,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            if (_error.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
+            const SizedBox(height: 12),
+            FilledButton(
+              key: const ValueKey('add-agent-connect'),
+              onPressed: _connectingHost ? null : _connectOrRetry,
+              child: Text(
+                paired ? l10n.addAgent_connectHost : l10n.gate_retry,
+              ),
+            ),
+            TextButton(
+              key: const ValueKey('add-agent-pair'),
+              onPressed: _connectingHost ? null : _goPair,
+              child: Text(l10n.addAgent_goPair),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _deviceField(AppLocalizations l10n) {
-    if (_targets.isEmpty) return Text(l10n.pouch_hostOffline);
+    if (_targets.isEmpty) return _unavailableCard(l10n);
     return Column(
       children: [
         for (final target in _targets)

@@ -24,7 +24,8 @@ Future<AppLocalizations> pumpUnlock(
       home: Builder(
         builder: (context) {
           l10n = AppLocalizations.of(context);
-          return UnlockScreen(key: ValueKey<Object>(args), args: args, deps: fake.build());
+          return UnlockScreen(
+              key: ValueKey<Object>(args), args: args, deps: fake.build());
         },
       ),
     ),
@@ -149,5 +150,33 @@ void main() {
       ].any((found) => found);
       expect(present, entry.value, reason: '${entry.key}');
     }
+  });
+
+  testWidgets('换一台主机进入已登记的欢迎流程', (tester) async {
+    late AppLocalizations l10n;
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        routes: {
+          '/welcome': (_) => const Scaffold(body: Text('welcome-ok')),
+        },
+        home: Builder(
+          builder: (context) {
+            l10n = AppLocalizations.of(context);
+            return UnlockScreen(
+              args: const UnlockArgs(hostPeerId: 'peer-1'),
+              deps: Harness(current: shared.session()).build(),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text(l10n.unlock_switchHost));
+    await tester.pumpAndSettle();
+    expect(find.text('welcome-ok'), findsOneWidget);
+    expect(find.text('换一台主机'), findsNothing);
   });
 }

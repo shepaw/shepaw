@@ -254,6 +254,11 @@ void main() {
     ));
     await tester.pumpAndSettle();
     final legacy = find.text('旧数据（space 目录）');
+    await tester.scrollUntilVisible(
+      legacy,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(legacy, findsOneWidget);
     await tester.tap(legacy);
     expect(opened, 1);
@@ -746,5 +751,28 @@ void main() {
 
     // hub 返回不了 scope 名单，也不能把入口指定的私有区弄丢。
     expect(find.text('助手 a1'), findsAtLeastNWidgets(1));
+  });
+
+  testWidgets('顶层 1 跳能看到用量、回收站和快照，菜单里也能进', (tester) async {
+    tester.view.physicalSize = const Size(900, 2600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final store = PouchScopeStore(
+      transport: _Transport(scopeIds: const <String>[]),
+      pouchId: 'p1',
+    );
+    await tester.pumpWidget(_screen(store));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('pouch-menu-usage')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pouch-menu-recycle')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pouch-menu-snapshots')), findsOneWidget);
+    expect(find.text('旧数据'), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('pouch-bag-menu')));
+    await tester.pumpAndSettle();
+    expect(find.text('用量'), findsWidgets);
+    expect(find.text('回收站'), findsWidgets);
+    expect(find.text('备份与恢复'), findsWidgets);
   });
 }

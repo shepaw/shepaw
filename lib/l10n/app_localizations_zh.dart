@@ -6255,7 +6255,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chat_instructionPublic => '公共指令';
 
   @override
-  String get storage_settingsEntrySub => '分区权限、用量、回收站与快照';
+  String get storage_settingsEntrySub => '用量、回收站、快照与恢复';
 
   @override
   String get instructionSet_nameLabel => '指令名称';
@@ -8292,7 +8292,8 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settings_switchPouchConfirmTitle => '切换储物袋';
 
   @override
-  String get settings_switchPouchConfirm => '要离开当前袋子，去选择另一只吗？和主机的连接会保持。';
+  String get settings_switchPouchConfirm =>
+      '会断开当前主机，并清除这台设备上的登录凭据。当前会话会结束，未发送的草稿和待审批也会离开这一页，之后需要重新登录。';
 
   @override
   String get addAgent_title => '添加 Agent 实例';
@@ -10599,4 +10600,344 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get agentProfile_sourceShe => '惜宝观察';
+
+  @override
+  String get flow_startRoleNoPicker => '请先在流程设计器绑定执行角色';
+
+  @override
+  String flow_startRoleBindInDesigner(String role) {
+    return '角色「$role」还没绑定。请先在流程设计器里指定执行角色。';
+  }
+
+  @override
+  String get chat_groupFallback => '群聊';
+
+  @override
+  String chat_groupMemberCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 个 Agent',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String chat_groupMembersMention(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 个 Agent · 仅 @ 提及',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String chat_groupMembersAll(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 个 Agent · 全体提及',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String chat_typingNamed(String names) {
+    return '$names 正在输入…';
+  }
+
+  @override
+  String get search_prompt => '搜索 Agent、群和消息';
+
+  @override
+  String get search_noResults => '没有找到结果';
+
+  @override
+  String get search_sectionAgents => 'Agent';
+
+  @override
+  String get search_sectionGroups => '群';
+
+  @override
+  String get search_sectionMessages => '聊天消息';
+
+  @override
+  String get search_sectionPeerMessages => '设备消息';
+
+  @override
+  String get image_loadFailed => '图片加载失败';
+
+  @override
+  String get group_rolePlaceholder => '设置群角色…';
+
+  @override
+  String get audit_unknownAgent => '未知 Agent';
+
+  @override
+  String get audit_title => '权限审计';
+
+  @override
+  String get audit_approved => '已通过';
+
+  @override
+  String get audit_rejected => '已拒绝';
+
+  @override
+  String get audit_unknownAction => '未知操作';
+
+  @override
+  String get audit_requester => '请求方';
+
+  @override
+  String get audit_action => '操作';
+
+  @override
+  String get audit_session => '会话';
+
+  @override
+  String get audit_time => '时间';
+
+  @override
+  String get file_unknown => '未知文件';
+
+  @override
+  String get file_tapSelect => '点此选择文件';
+
+  @override
+  String get file_tapAdd => '点此添加更多文件';
+
+  @override
+  String get file_maxReached => '已达到文件数量上限';
+
+  @override
+  String file_accepted(String types) {
+    return '接受：$types';
+  }
+
+  @override
+  String file_limits(int count, int size) {
+    return '最多 $count 个，每个 ${size}MB';
+  }
+
+  @override
+  String file_tooLarge(String name, int size) {
+    return '$name 超过 ${size}MB 限制';
+  }
+
+  @override
+  String get file_upload => '上传';
+
+  @override
+  String file_uploadCount(int count) {
+    return '上传（$count）';
+  }
+
+  @override
+  String get file_genericName => '文件';
+
+  @override
+  String get multi_submit => '提交';
+
+  @override
+  String multi_submitCount(int count) {
+    return '提交（已选 $count）';
+  }
+
+  @override
+  String get action_offlineHint => 'Agent 离线，点按后会先重连';
+
+  @override
+  String get peerQr_serverUrl => '服务器地址';
+
+  @override
+  String get peerQr_channelId => '频道 ID';
+
+  @override
+  String get peerQr_secret => '密钥';
+
+  @override
+  String get addAgent_noHost => '还没有可用的主机';
+
+  @override
+  String get addAgent_noHostHint => '先连接或配对一台主机，才能在上面新建 Agent。';
+
+  @override
+  String addAgent_hostOfflineNamed(String name) {
+    return '已配对的主机「$name」现在离线';
+  }
+
+  @override
+  String get addAgent_hostOfflineHint => '连接恢复后会自动刷新名单。';
+
+  @override
+  String get addAgent_connectHost => '连接主机';
+
+  @override
+  String get addAgent_goPair => '去配对';
+
+  @override
+  String get addAgent_hostRestored => '主机已恢复，名单已更新';
+
+  @override
+  String get sheMemory_title => '惜宝的长期记忆';
+
+  @override
+  String get sheMemory_label => '长期记忆';
+
+  @override
+  String get sheMemory_loadFailed => '没有读到主机上的长期记忆';
+
+  @override
+  String get sheMemory_saved => '已保存到主机';
+
+  @override
+  String get sheMemory_saveFailed => '保存失败';
+
+  @override
+  String get groupSession_hostDown => '没有连上主机';
+
+  @override
+  String get groupSession_hostSilent => '主机没有回应';
+
+  @override
+  String get groupSession_createFailed => '新建失败';
+
+  @override
+  String get groupSession_renameTitle => '重命名';
+
+  @override
+  String get groupSession_renameFailed => '改名失败';
+
+  @override
+  String get groupSession_archiveFailed => '归档失败';
+
+  @override
+  String get groupSession_nameHint => '会话名';
+
+  @override
+  String get groupSession_title => '群会话';
+
+  @override
+  String get groupSession_subtitle => '切换只影响这一端之后的群回合';
+
+  @override
+  String get groupSession_designFlow => '设计流程';
+
+  @override
+  String get groupSession_empty => '还没有会话';
+
+  @override
+  String get groupSession_archivedReadonly => '已归档（只读）';
+
+  @override
+  String get groupSession_files => '会话文件';
+
+  @override
+  String get flowArtifact_title => '工作流产物';
+
+  @override
+  String get flowArtifact_thisRun => '本次运行';
+
+  @override
+  String get flowArtifact_thisInstance => '本实例';
+
+  @override
+  String get flowArtifact_loadFailed => '产物加载失败';
+
+  @override
+  String get flowArtifact_empty => '还没有产物';
+
+  @override
+  String get flowArtifact_unnamed => '未命名文件';
+
+  @override
+  String get flowArtifact_collapse => '收起';
+
+  @override
+  String get flowArtifact_expand => '展开';
+
+  @override
+  String flowArtifact_versionLine(String version, String size, String created) {
+    return '版本：v$version · 大小：$size · 创建：$created';
+  }
+
+  @override
+  String flowArtifact_filename(String name) {
+    return '文件名：$name';
+  }
+
+  @override
+  String flowArtifact_note(String note) {
+    return '备注：$note';
+  }
+
+  @override
+  String flowArtifact_uri(String uri) {
+    return '地址：$uri';
+  }
+
+  @override
+  String flowArtifact_sha(String hash) {
+    return 'SHA256：$hash';
+  }
+
+  @override
+  String get flowArtifact_timeUnknown => '时间未知';
+
+  @override
+  String flowArtifact_latest(String version) {
+    return '最新 v$version';
+  }
+
+  @override
+  String get flowArtifact_deleteWarning => '该运行或实例下的产物（含所有版本）也会一起删除，无法恢复。';
+
+  @override
+  String get workspace_saved => '已保存工作区绑定';
+
+  @override
+  String get workspace_saveFailed => '保存失败';
+
+  @override
+  String workspace_title(String name) {
+    return '$name · 工作区';
+  }
+
+  @override
+  String get workspace_hint => '勾选要绑定到这个 Agent 或群的工作区。';
+
+  @override
+  String get workspace_advanced => '高级信息';
+
+  @override
+  String get workspace_advancedBody =>
+      '绑定写在 runtime/workspace.md，并更新 ContextBundle。地址形如 pouch://workspaces/…';
+
+  @override
+  String get workspace_empty => '这台设备上还没有工作区。可以先在储物袋里创建，再回来绑定。';
+
+  @override
+  String workspace_path(String id) {
+    return 'workspaces/$id';
+  }
+
+  @override
+  String group_defaultBio(String bio) {
+    return '默认：$bio';
+  }
+
+  @override
+  String get group_adminBadge => '管理员';
+
+  @override
+  String get image_previous => '上一张';
+
+  @override
+  String get image_next => '下一张';
+
+  @override
+  String file_uploadedCount(int count) {
+    return '已上传 $count 个文件';
+  }
 }

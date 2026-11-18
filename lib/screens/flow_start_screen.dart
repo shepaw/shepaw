@@ -176,7 +176,9 @@ class _FlowStartScreenState extends State<FlowStartScreen> {
     if (!widget.rolesAutoBound) {
       for (final role in widget.roles) {
         if (_agents[role]?.isNotEmpty != true) {
-          setState(() => _error = l10n.flow_startRoleUnbound(role));
+          setState(() => _error = widget.onPickAgent == null
+              ? l10n.flow_startRoleBindInDesigner(role)
+              : l10n.flow_startRoleUnbound(role));
           return;
         }
       }
@@ -210,6 +212,18 @@ class _FlowStartScreenState extends State<FlowStartScreen> {
     Navigator.of(context).pop();
   }
 
+  /// 群流程由主机绑定；没有选择器时不要做成可点的空行。
+  bool get _canPickRole =>
+      !widget.rolesAutoBound && !widget.preview && widget.onPickAgent != null;
+
+  String _roleSubtitle(AppLocalizations l10n, String role) {
+    if (widget.rolesAutoBound) return l10n.flow_startRolesAutoBound;
+    final bound = _agents[role];
+    if (bound != null && bound.isNotEmpty) return bound;
+    if (widget.onPickAgent == null) return l10n.flow_startRoleNoPicker;
+    return l10n.flow_executorPickAgent;
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -217,8 +231,7 @@ class _FlowStartScreenState extends State<FlowStartScreen> {
     final scheme = theme.colorScheme;
     return Scaffold(
       appBar: AppBar(
-        automaticallyImplyLeading:
-            !widget.embedded && widget.onDismiss == null,
+        automaticallyImplyLeading: !widget.embedded && widget.onDismiss == null,
         leading: widget.embedded || widget.onDismiss == null
             ? null
             : BackButton(onPressed: _dismiss),
@@ -244,23 +257,23 @@ class _FlowStartScreenState extends State<FlowStartScreen> {
                   ),
                 )
               else
-              Card(
-                key: const ValueKey('start-confirm-banner'),
-                color: scheme.tertiaryContainer,
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(l10n.flow_startConfirmTitle,
-                          style: theme.textTheme.titleSmall),
-                      const SizedBox(height: 6),
-                      Text(l10n.flow_startRealCallHint,
-                          style: theme.textTheme.bodySmall),
-                    ],
+                Card(
+                  key: const ValueKey('start-confirm-banner'),
+                  color: scheme.tertiaryContainer,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(l10n.flow_startConfirmTitle,
+                            style: theme.textTheme.titleSmall),
+                        const SizedBox(height: 6),
+                        Text(l10n.flow_startRealCallHint,
+                            style: theme.textTheme.bodySmall),
+                      ],
+                    ),
                   ),
                 ),
-              ),
               const SizedBox(height: 16),
               if (widget.dirty && !widget.preview) ...[
                 Card(
@@ -302,8 +315,7 @@ class _FlowStartScreenState extends State<FlowStartScreen> {
                     minLines: 1,
                     maxLines: spec.type == 'int' ? 1 : null,
                     decoration: InputDecoration(
-                      labelText:
-                          spec.required ? '${spec.name} *' : spec.name,
+                      labelText: spec.required ? '${spec.name} *' : spec.name,
                       alignLabelWithHint: true,
                       border: const OutlineInputBorder(),
                     ),
@@ -332,26 +344,23 @@ class _FlowStartScreenState extends State<FlowStartScreen> {
                     leading: const Icon(Icons.person_outline),
                     title: Text(role),
                     subtitle: Text(
-                      widget.rolesAutoBound
-                          ? l10n.flow_startRolesAutoBound
-                          : (_agents[role] ?? l10n.flow_executorPickAgent),
+                      _roleSubtitle(l10n, role),
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
-                    trailing: widget.rolesAutoBound
-                        ? null
-                        : const Icon(Icons.chevron_right),
-                    onTap: widget.rolesAutoBound || widget.preview
-                        ? null
-                        : () async {
+                    trailing:
+                        _canPickRole ? const Icon(Icons.chevron_right) : null,
+                    onTap: _canPickRole
+                        ? () async {
                             final picked = await widget.onPickAgent?.call();
                             if (picked == null || !mounted) return;
                             setState(() {
                               _agents[role] = picked;
                               _error = null;
                             });
-                          },
+                          }
+                        : null,
                   ),
                 ),
             ],

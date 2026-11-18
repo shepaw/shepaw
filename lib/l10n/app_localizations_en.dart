@@ -6510,7 +6510,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get storage_settingsEntrySub =>
-      'Space permissions, usage, recycle bin and snapshots';
+      'Usage, recycle bin, snapshots and restore';
 
   @override
   String get instructionSet_nameLabel => 'Name';
@@ -8623,7 +8623,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settings_switchPouchConfirm =>
-      'Leave this pouch and choose another? The connection to the host stays up.';
+      'This disconnects the current host and clears the login credential on this device. The current session ends, and unsent drafts and pending approvals leave this screen. You will need to sign in again.';
 
   @override
   String get addAgent_title => 'Add agent instance';
@@ -11017,4 +11017,363 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get agentProfile_sourceShe => 'She observed';
+
+  @override
+  String get flow_startRoleNoPicker =>
+      'Bind the executor in the flow designer first';
+
+  @override
+  String flow_startRoleBindInDesigner(String role) {
+    return 'Role \"$role\" is not bound. Choose an executor in the flow designer first.';
+  }
+
+  @override
+  String get chat_groupFallback => 'Group';
+
+  @override
+  String chat_groupMemberCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count agents',
+      one: '$count agent',
+      zero: 'No agents',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String chat_groupMembersMention(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count agents · @mention mode',
+      one: '$count agent · @mention mode',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String chat_groupMembersAll(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count agents · all-mention mode',
+      one: '$count agent · all-mention mode',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String chat_typingNamed(String names) {
+    return '$names typing…';
+  }
+
+  @override
+  String get search_prompt => 'Search agents, groups, and messages';
+
+  @override
+  String get search_noResults => 'No results found';
+
+  @override
+  String get search_sectionAgents => 'Agents';
+
+  @override
+  String get search_sectionGroups => 'Groups';
+
+  @override
+  String get search_sectionMessages => 'Chat messages';
+
+  @override
+  String get search_sectionPeerMessages => 'Device messages';
+
+  @override
+  String get image_loadFailed => 'Failed to load image';
+
+  @override
+  String get group_rolePlaceholder => 'Set group role…';
+
+  @override
+  String get audit_unknownAgent => 'Unknown agent';
+
+  @override
+  String get audit_title => 'Permission audit';
+
+  @override
+  String get audit_approved => 'Approved';
+
+  @override
+  String get audit_rejected => 'Rejected';
+
+  @override
+  String get audit_unknownAction => 'Unknown action';
+
+  @override
+  String get audit_requester => 'Requester';
+
+  @override
+  String get audit_action => 'Action';
+
+  @override
+  String get audit_session => 'Session';
+
+  @override
+  String get audit_time => 'Time';
+
+  @override
+  String get file_unknown => 'Unknown file';
+
+  @override
+  String get file_tapSelect => 'Tap to select files';
+
+  @override
+  String get file_tapAdd => 'Tap to add more files';
+
+  @override
+  String get file_maxReached => 'Maximum files reached';
+
+  @override
+  String file_accepted(String types) {
+    return 'Accepted: $types';
+  }
+
+  @override
+  String file_limits(int count, int size) {
+    return 'Up to $count files, ${size}MB each';
+  }
+
+  @override
+  String file_tooLarge(String name, int size) {
+    return '$name exceeds the ${size}MB limit';
+  }
+
+  @override
+  String get file_upload => 'Upload';
+
+  @override
+  String file_uploadCount(int count) {
+    return 'Upload ($count)';
+  }
+
+  @override
+  String get file_genericName => 'File';
+
+  @override
+  String get multi_submit => 'Submit';
+
+  @override
+  String multi_submitCount(int count) {
+    return 'Submit ($count selected)';
+  }
+
+  @override
+  String get action_offlineHint => 'Agent offline — tap will reconnect first';
+
+  @override
+  String get peerQr_serverUrl => 'Server URL';
+
+  @override
+  String get peerQr_channelId => 'Channel ID';
+
+  @override
+  String get peerQr_secret => 'Secret';
+
+  @override
+  String get addAgent_noHost => 'No host is available yet';
+
+  @override
+  String get addAgent_noHostHint =>
+      'Connect or pair a host before you can add an agent on it.';
+
+  @override
+  String addAgent_hostOfflineNamed(String name) {
+    return 'Paired host \"$name\" is offline';
+  }
+
+  @override
+  String get addAgent_hostOfflineHint =>
+      'The list refreshes automatically once the host is back.';
+
+  @override
+  String get addAgent_connectHost => 'Connect host';
+
+  @override
+  String get addAgent_goPair => 'Pair a device';
+
+  @override
+  String get addAgent_hostRestored =>
+      'Host is back. The list has been refreshed.';
+
+  @override
+  String get sheMemory_title => 'She\'s long-term memory';
+
+  @override
+  String get sheMemory_label => 'Long-term memory';
+
+  @override
+  String get sheMemory_loadFailed =>
+      'Couldn\'t read long-term memory from the host';
+
+  @override
+  String get sheMemory_saved => 'Saved on the host';
+
+  @override
+  String get sheMemory_saveFailed => 'Couldn\'t save';
+
+  @override
+  String get groupSession_hostDown => 'Not connected to the host';
+
+  @override
+  String get groupSession_hostSilent => 'The host didn\'t respond';
+
+  @override
+  String get groupSession_createFailed => 'Couldn\'t create the session';
+
+  @override
+  String get groupSession_renameTitle => 'Rename';
+
+  @override
+  String get groupSession_renameFailed => 'Couldn\'t rename';
+
+  @override
+  String get groupSession_archiveFailed => 'Couldn\'t archive';
+
+  @override
+  String get groupSession_nameHint => 'Session name';
+
+  @override
+  String get groupSession_title => 'Group sessions';
+
+  @override
+  String get groupSession_subtitle =>
+      'Switching only affects later turns on this device';
+
+  @override
+  String get groupSession_designFlow => 'Design flows';
+
+  @override
+  String get groupSession_empty => 'No sessions yet';
+
+  @override
+  String get groupSession_archivedReadonly => 'Archived (read-only)';
+
+  @override
+  String get groupSession_files => 'Session files';
+
+  @override
+  String get flowArtifact_title => 'Workflow artifacts';
+
+  @override
+  String get flowArtifact_thisRun => 'This run';
+
+  @override
+  String get flowArtifact_thisInstance => 'This instance';
+
+  @override
+  String get flowArtifact_loadFailed => 'Couldn\'t load artifacts';
+
+  @override
+  String get flowArtifact_empty => 'No artifacts yet';
+
+  @override
+  String get flowArtifact_unnamed => 'Untitled file';
+
+  @override
+  String get flowArtifact_collapse => 'Collapse';
+
+  @override
+  String get flowArtifact_expand => 'Expand';
+
+  @override
+  String flowArtifact_versionLine(String version, String size, String created) {
+    return 'Version: v$version · Size: $size · Created: $created';
+  }
+
+  @override
+  String flowArtifact_filename(String name) {
+    return 'Filename: $name';
+  }
+
+  @override
+  String flowArtifact_note(String note) {
+    return 'Note: $note';
+  }
+
+  @override
+  String flowArtifact_uri(String uri) {
+    return 'Address: $uri';
+  }
+
+  @override
+  String flowArtifact_sha(String hash) {
+    return 'SHA256: $hash';
+  }
+
+  @override
+  String get flowArtifact_timeUnknown => 'Unknown time';
+
+  @override
+  String flowArtifact_latest(String version) {
+    return 'Latest v$version';
+  }
+
+  @override
+  String get flowArtifact_deleteWarning =>
+      'Artifacts stored under this run or instance, including every version, will be deleted too. This cannot be undone.';
+
+  @override
+  String get workspace_saved => 'Workspace bindings saved';
+
+  @override
+  String get workspace_saveFailed => 'Couldn\'t save';
+
+  @override
+  String workspace_title(String name) {
+    return '$name · Workspaces';
+  }
+
+  @override
+  String get workspace_hint =>
+      'Choose the workspaces to bind to this agent or group.';
+
+  @override
+  String get workspace_advanced => 'Advanced';
+
+  @override
+  String get workspace_advancedBody =>
+      'Bindings are stored in runtime/workspace.md and update ContextBundle. Addresses look like pouch://workspaces/…';
+
+  @override
+  String get workspace_empty =>
+      'This device has no workspaces yet. Create one in the pouch, then come back to bind it.';
+
+  @override
+  String workspace_path(String id) {
+    return 'workspaces/$id';
+  }
+
+  @override
+  String group_defaultBio(String bio) {
+    return 'Default: $bio';
+  }
+
+  @override
+  String get group_adminBadge => 'Admin';
+
+  @override
+  String get image_previous => 'Previous';
+
+  @override
+  String get image_next => 'Next';
+
+  @override
+  String file_uploadedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count files uploaded',
+      one: '$count file uploaded',
+    );
+    return '$_temp0';
+  }
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../l10n/app_localizations.dart';
 import '../storage/workspace_binding_service.dart';
 
 /// 绑定 / 解绑 workspaces/<id> 到 runtime/<owner>/workspace.md。
@@ -23,9 +24,6 @@ class _WorkspaceBindingScreenState extends State<WorkspaceBindingScreen> {
   List<String> _available = const [];
   final Set<String> _selected = {};
   String? _error;
-
-  bool get _zh =>
-      Localizations.localeOf(context).languageCode.startsWith('zh');
 
   @override
   void initState() {
@@ -68,14 +66,15 @@ class _WorkspaceBindingScreenState extends State<WorkspaceBindingScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(_zh ? '已保存工作区绑定' : 'Workspace bindings saved'),
+          content: Text(AppLocalizations.of(context).workspace_saved),
         ),
       );
       Navigator.of(context).pop(true);
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${_zh ? "保存失败" : "Save failed"}: $e')),
+        SnackBar(
+            content: Text(AppLocalizations.of(context).workspace_saveFailed)),
       );
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -84,12 +83,11 @@ class _WorkspaceBindingScreenState extends State<WorkspaceBindingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final colorScheme = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
-        title: Text(_zh
-            ? '${widget.displayName} · 工作区'
-            : '${widget.displayName} · Workspaces'),
+        title: Text(l10n.workspace_title(widget.displayName)),
         actions: [
           TextButton(
             onPressed: _saving || _loading ? null : _save,
@@ -99,7 +97,7 @@ class _WorkspaceBindingScreenState extends State<WorkspaceBindingScreen> {
                     height: 16,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : Text(_zh ? '保存' : 'Save'),
+                : Text(l10n.common_save),
           ),
         ],
       ),
@@ -111,20 +109,33 @@ class _WorkspaceBindingScreenState extends State<WorkspaceBindingScreen> {
                   padding: const EdgeInsets.all(16),
                   children: [
                     Text(
-                      _zh
-                          ? '勾选要绑定到此 Agent/群的工作区（pouch://workspaces/…）。绑定写入 runtime/workspace.md，并更新 ContextBundle。'
-                          : 'Select workspaces to bind (pouch://workspaces/…). Saved to runtime/workspace.md and ContextBundle.',
+                      l10n.workspace_hint,
                       style: TextStyle(
                         color: colorScheme.onSurfaceVariant,
                         fontSize: 13,
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 8),
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      title: Text(l10n.workspace_advanced),
+                      children: [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            l10n.workspace_advancedBody,
+                            style: TextStyle(
+                              color: colorScheme.onSurfaceVariant,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
                     if (_available.isEmpty)
                       Text(
-                        _zh
-                            ? '本机尚无 workspaces/ 目录。可用储物袋写入后再绑定。'
-                            : 'No local workspaces yet. Write into the pouch first.',
+                        l10n.workspace_empty,
                         style: TextStyle(color: colorScheme.onSurfaceVariant),
                       )
                     else
@@ -133,7 +144,7 @@ class _WorkspaceBindingScreenState extends State<WorkspaceBindingScreen> {
                         return CheckboxListTile(
                           value: checked,
                           title: Text(id),
-                          subtitle: Text('workspaces/$id'),
+                          subtitle: Text(l10n.workspace_path(id)),
                           onChanged: (v) {
                             setState(() {
                               if (v == true) {
