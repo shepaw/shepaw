@@ -11,6 +11,7 @@ import 'message_context_menu.dart';
 class MessageLongPressHandler extends StatefulWidget {
   final Message message;
   final bool isGroupMode;
+  final String? channelId;
   final bool hasSelectableText;
   final Widget Function({
     required bool textSelectionEnabled,
@@ -26,6 +27,7 @@ class MessageLongPressHandler extends StatefulWidget {
     super.key,
     required this.message,
     required this.isGroupMode,
+    this.channelId,
     required this.hasSelectableText,
     required this.builder,
     required this.onReply,
@@ -193,6 +195,7 @@ class _MessageLongPressHandlerState extends State<MessageLongPressHandler> {
       message: widget.message,
       anchorRect: rect,
       isGroupMode: widget.isGroupMode,
+      channelId: widget.channelId,
       onReply: widget.onReply,
       onViewTrace: widget.onViewTrace,
       onDismiss: _onMenuDismissed,

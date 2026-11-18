@@ -12,6 +12,8 @@ import 'settings_model.dart';
 import '../../providers/locale_provider.dart';
 import '../../providers/theme_provider.dart';
 import '../../services/model_registry.dart';
+import '../../services/diagnostic_bundle_service.dart';
+import '../../services/diagnostic_scan_service.dart';
 import '../../services/skill_registry.dart';
 import '../../utils/layout_utils.dart';
 import '../../widgets/model_icon.dart';
@@ -320,6 +322,106 @@ class SettingsSections {
             title: l10n.settings_systemLog,
             builder: (context) => const LogViewerScreen(embedded: true),
           );
+        },
+      ),
+      const Divider(),
+      ListTile(
+        leading: const Icon(Icons.medical_information_outlined),
+        title: Text(l10n.settings_diagBundle),
+        subtitle: Text(l10n.settings_diagBundleSub),
+        trailing: const Icon(Icons.ios_share),
+        onTap: () async {
+          // 一键打包：用户主动触发，不常驻、不自动上传，由系统分享面板决定发给谁。
+          final messenger = ScaffoldMessenger.of(context);
+          messenger.showSnackBar(
+            SnackBar(content: Text(l10n.diag_bundleWorking)),
+          );
+          try {
+            final result =
+                await DiagnosticBundleService.instance.createAndShare();
+            if (!context.mounted) return;
+            messenger.showSnackBar(
+              SnackBar(content: Text('${l10n.diag_bundleDone} (${result.partCount})')),
+            );
+          } catch (err) {
+            if (!context.mounted) return;
+            messenger.showSnackBar(
+              SnackBar(content: Text('${l10n.diag_bundleFailed}: $err')),
+            );
+          }
+        },
+      ),
+      const Divider(),
+      ListTile(
+        leading: const Icon(Icons.radar_outlined),
+        title: Text(l10n.settings_diagScan),
+        subtitle: Text(l10n.settings_diagScanSub),
+        trailing: const Icon(Icons.play_arrow),
+        onTap: () async {
+          // 一次性巡检：不常驻、不轮询，只在用户点这里时扫一遍。
+          final messenger = ScaffoldMessenger.of(context);
+          messenger.showSnackBar(
+            SnackBar(content: Text(l10n.diag_scanWorking)),
+          );
+          try {
+            final report = await DiagnosticScanService.instance.scan();
+            if (!context.mounted) return;
+            final mutable = List<DiagnosticFinding>.from(report.findings);
+            await showDialog<void>(
+              context: context,
+              builder: (dialogContext) => StatefulBuilder(
+                builder: (dialogContext, setDialogState) => AlertDialog(
+                  title: Text(report.findings.isEmpty
+                      ? l10n.diag_scanEmpty
+                      : '${l10n.diag_scanDone} (${mutable.length})'),
+                  content: SingleChildScrollView(
+                    child: mutable.isEmpty
+                        ? Text(l10n.diag_scanEmpty)
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: mutable
+                                .map((f) => ListTile(
+                                      dense: true,
+                                      contentPadding: EdgeInsets.zero,
+                                      title: Text(
+                                        '[${f.severity}] ${f.signature} ×${f.count}',
+                                        style: const TextStyle(fontSize: 13),
+                                      ),
+                                      subtitle: Text(
+                                        f.suggestedNextStep,
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
+                                      trailing: TextButton(
+                                        onPressed: () async {
+                                          await DiagnosticScanService.instance
+                                              .ack(f.signature,
+                                                  reason:
+                                                      'dismissed from settings');
+                                          setDialogState(() =>
+                                              mutable.removeWhere((x) =>
+                                                  x.signature == f.signature));
+                                        },
+                                        child: Text(l10n.diag_ack),
+                                      ),
+                                    ))
+                                .toList(),
+                          ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialogContext),
+                      child: Text(l10n.common_ok),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          } catch (err) {
+            if (!context.mounted) return;
+            messenger.showSnackBar(
+              SnackBar(content: Text('${l10n.diag_scanFailed}: $err')),
+            );
+          }
         },
       ),
     ];

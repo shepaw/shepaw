@@ -26,6 +26,7 @@ import '../../models/agent_memory_entry.dart';
 import '../../models/acp_protocol.dart';
 import '../../services/task/acp_task_contract.dart';
 import '../../utils/progress_content_utils.dart';
+import '../../services/diagnostic_config.dart';
 import '../../services/chat_service.dart';
 import '../../services/app_lifecycle_service.dart';
 import '../../services/local_database_service.dart';
@@ -2210,6 +2211,7 @@ class PeerAgentClientService {
   /// 卡片有效性查询（request_id → 回包）与卡片提交回执（approval_id → ack）。
   /// 回执让 submitForm / submitApproval 不再把「帧写进 socket」当成功。
   final Map<String, Completer<List<CardStatusEntry>>> _cardStatusWaiters = {};
+  final Map<String, Completer<Map<String, dynamic>?>> _diagSnapshotWaiters = {};
   // 同一张卡可能被双击 / 快速重试重复提交；按 approval_id 挂一组等待位，
   // 回执到达时一起完成，finally 只摘自己那一个。
   final Map<String, Set<Completer<CardRespAck>>> _cardAckWaiters = {};
@@ -2584,6 +2586,10 @@ class PeerAgentClientService {
     }
     _cardAckWaiters.clear();
     _cardStatusWaiters.clear();
+    for (final waiter in _diagSnapshotWaiters.values) {
+      if (!waiter.isCompleted) waiter.complete(null);
+    }
+    _diagSnapshotWaiters.clear();
     _deferredForms.clear();
     _cancelledWhileSuspended.clear();
     _reconcileNeeded.clear();
@@ -3830,6 +3836,9 @@ class PeerAgentClientService {
         break;
       case 'agent_card_status_resp':
         _onCardStatusResp(event.data);
+        break;
+      case 'diag_snapshot_resp':
+        _onDiagSnapshotResp(event.data);
         break;
       case 'agent_card_resp_ack':
         _onCardRespAck(event.data);
@@ -9280,6 +9289,62 @@ class PeerAgentClientService {
     } finally {
       _cardStatusWaiters.remove(requestId);
     }
+  }
+
+  /// 手机端向配对主机索取一份脱敏的诊断现场快照。
+  ///
+  /// 老主机没有这条帧时会静默超时返回 null —— 出包流程据此标
+  /// `host_part: unavailable`，绝不能因为一次网络抖动拖住用户。
+  Future<Map<String, dynamic>?> requestDiagnosticSnapshot({
+    required String peerId,
+    String channelId = '',
+    int sinceMins = 1440,
+    Duration? timeout,
+  }) async {
+    final requestId = const Uuid().v4();
+    final waiter = Completer<Map<String, dynamic>?>();
+    _diagSnapshotWaiters[requestId] = waiter;
+    final budget = timeout ?? DiagnosticConfig.scanSnapshotTimeout;
+    try {
+      final send =
+          debugSendControlOverride ?? PeerConnectionManager.instance.sendControl;
+      // sendControl 内部可能等重连（默认 5 秒），所以整体仍有 4 秒预算：
+      // 超时由外层 createBundle 的 15 秒兜底，这里优先保证异常不漏出去。
+      final sent = await send(peerId, {
+        'type': 'diag_snapshot_req',
+        'request_id': requestId,
+        if (channelId.isNotEmpty) 'channel_id': channelId,
+        'since_mins': sinceMins,
+        'max_bytes': DiagnosticConfig.scanSnapshotMaxBytes,
+      });
+      if (!sent) return null;
+      return await waiter.future.timeout(
+        budget,
+        onTimeout: () => null,
+      );
+    } catch (_) {
+      // send 抛异常时也要让调用方立刻拿到 null，而不是抛出打断出包。
+      return null;
+    } finally {
+      // 无论 send 抛异常、超时还是正常返回，都不能把等待位留在表里。
+      _diagSnapshotWaiters.remove(requestId);
+    }
+  }
+
+  /// Test seam: number of in-flight `diag_snapshot_req` waiters.
+  @visibleForTesting
+  int get diagSnapshotWaiterCountForTest => _diagSnapshotWaiters.length;
+
+  void _onDiagSnapshotResp(Map<String, dynamic> data) {
+    final waiter =
+        _diagSnapshotWaiters.remove(data['request_id']?.toString() ?? '');
+    if (waiter == null || waiter.isCompleted) return;
+    if (data['ok'] != true) {
+      waiter.complete(null);
+      return;
+    }
+    final parts = data['parts'];
+    waiter.complete(parts is Map ? Map<String, dynamic>.from(parts) : null);
   }
 
   void _onCardStatusResp(Map<String, dynamic> data) {

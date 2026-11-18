@@ -4,6 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'app_paths.dart';
 import 'package:intl/intl.dart';
+import 'diagnostic_config.dart';
+import 'diagnostic_event.dart';
+import 'diagnostic_log_service.dart';
 import 'log_file_parser.dart';
 
 /// 日志级别
@@ -47,6 +50,11 @@ class LoggerService extends ChangeNotifier {
   static const int _maxDiskEntries = 2000;
 
   Timer? _notifyTimer;
+  Timer? _writeTimer;
+  final List<String> _pendingLines = <String>[];
+  bool _writing = false;
+  Future<void>? _flushInFlight;
+  int _pendingGeneration = 0;
   List<LogEntry>? _diskCache;
   DateTime? _diskCacheTime;
 
@@ -80,6 +88,8 @@ class LoggerService extends ChangeNotifier {
       }
 
       _initialized = true;
+      // 有效期清理：启动只跑一次，绝不在写路径上扫目录。
+      await clearOldLogs();
       info('LoggerService initialized', tag: 'Logger');
     } catch (e) {
       // Logger itself failed — fall back to print as last resort
@@ -141,23 +151,116 @@ class LoggerService extends ChangeNotifier {
       print(logMessage);
     }
 
-    // 写入文件
-    if (_initialized && _logFile != null) {
-      try {
-        // 首次写入时确保日志目录存在（防止沙盒路径变化或目录被清理）
-        if (!_logDirVerified) {
-          final logDir = _logFile!.parent;
-          if (!await logDir.exists()) {
-            await logDir.create(recursive: true);
-          }
-          _logDirVerified = true;
-        }
-        await _logFile!.writeAsString('$logMessage\n', mode: FileMode.append);
-      } catch (e) {
-        if (kDebugMode) print('Failed to write log to file: $e');
+    // warn/error 同时进结构化诊断流：只入内存队列，不做文件 I/O。
+    if (level == LogLevel.warning || level == LogLevel.error) {
+      DiagnosticLogService.instance.record(
+        level: level == LogLevel.error
+            ? DiagLevel.error
+            : DiagLevel.warn,
+        event: _diagnosticEventName(level, tag),
+        message: message,
+        tag: tag,
+        error: error,
+        stack: stackTrace,
+      );
+    }
+
+    // 文本日志改批量写：调用方不再每条 open/append/close。
+    _enqueueLine(logMessage);
+  }
+
+  String _diagnosticEventName(LogLevel level, String? tag) {
+    final suffix = (tag ?? 'general')
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+    return 'app.${level == LogLevel.error ? 'error' : 'warn'}.$suffix';
+  }
+
+  void _enqueueLine(String line) {
+    _pendingLines.add(line);
+    if (!DiagnosticConfig.delayedFlushEnabled) {
+      // widget test 里既不注册 Timer 也不排微任务：避免 pending Timer 断言，
+      // 也避免额外的异步 I/O 改变用例时序。读取 / 导出 / 出包前会显式 flush()。
+      return;
+    }
+    if (_pendingLines.length >= DiagnosticConfig.flushBatchSize) {
+      _writeTimer?.cancel();
+      _writeTimer = null;
+      Timer.run(() => unawaited(_flushLines()));
+    } else {
+      _writeTimer ??= Timer(DiagnosticConfig.flushInterval, () {
+        _writeTimer = null;
+        unawaited(_flushLines());
+      });
+    }
+  }
+
+  /// 真正的写盘入口，并发调用共用同一个 future。所有定时器路径都调这里，
+  /// 这样 `await flush()` 一定会等到正在进行的写盘结束。
+  Future<void> _flushLines() {
+    final running = _flushInFlight;
+    if (running != null) return running;
+    final future = _flushLinesOnce();
+    _flushInFlight = future;
+    return future.whenComplete(() {
+      if (identical(_flushInFlight, future)) _flushInFlight = null;
+    });
+  }
+
+  Future<void> _flushLinesOnce() async {
+    _writeTimer?.cancel();
+    _writeTimer = null;
+    if (_writing || _pendingLines.isEmpty) return;
+    final file = _logFile;
+    if (!_initialized || file == null) {
+      // 未就绪：保留队列并重排定时器，否则取消后这批可能永远不落盘。
+      // 测试环境不注册定时器，避免 widget test 的 pending Timer 断言。
+      if (DiagnosticConfig.delayedFlushEnabled) {
+        _writeTimer ??= Timer(DiagnosticConfig.flushInterval, () {
+          _writeTimer = null;
+          unawaited(_flushLines());
+        });
+      }
+      return;
+    }
+
+    _writing = true;
+    try {
+      if (!_logDirVerified) {
+        final logDir = file.parent;
+        if (!await logDir.exists()) await logDir.create(recursive: true);
+        _logDirVerified = true;
+      }
+      final batch = List<String>.from(_pendingLines);
+      final generation = _pendingGeneration;
+      await file.writeAsString('${batch.join('\n')}\n', mode: FileMode.append);
+      // 只在写成功后移除；await 期间新进的行留在队列里，下一批再写。
+      // clearAllLogs / resetForTesting 会换代，换代后队列里已全是新行，
+      // 不能再按 batch.length 把新行误删。
+      if (_pendingGeneration == generation && _pendingLines.length >= batch.length) {
+        _pendingLines.removeRange(0, batch.length);
+      }
+      if (await file.length() > _maxLogFileSizeMB * 1024 * 1024) {
+        await _rotateLogFile();
+      }
+    } catch (e) {
+      if (kDebugMode) print('Failed to write log to file: $e');
+    } finally {
+      _writing = false;
+      // 写盘期间新进的行 / 写失败留下的行必须再排一轮：进来时定时器已被
+      // 取消，若不重排，最后几条日志会永远停在内存里。
+      if (_pendingLines.isNotEmpty &&
+          DiagnosticConfig.delayedFlushEnabled) {
+        _writeTimer ??= Timer(DiagnosticConfig.flushInterval, () {
+          _writeTimer = null;
+          unawaited(_flushLines());
+        });
       }
     }
   }
+
+  /// 读取 / 导出 / 出包前调用，保证看到最新一批日志。
+  Future<void> flush() => _flushLines();
 
   void _scheduleNotify() {
     _notifyTimer?.cancel();
@@ -198,6 +301,7 @@ class LoggerService extends ChangeNotifier {
 
   /// 读取磁盘日志（含子窗口场景：内存为空时仍能看到主进程写入的文件）。
   Future<List<LogEntry>> readPersistedLogs({int maxEntries = _maxDiskEntries}) async {
+    await flush();
     final cached = _diskCache;
     final cachedAt = _diskCacheTime;
     if (cached != null &&
@@ -273,34 +377,79 @@ class LoggerService extends ChangeNotifier {
       ..sort();
   }
 
+  /// 测试用：清掉定时器与进程内状态，让每个用例从干净的目录开始。
+  Future<void> resetForTesting() async {
+    _pendingGeneration++;
+    _writeTimer?.cancel();
+    _writeTimer = null;
+    _notifyTimer?.cancel();
+    _notifyTimer = null;
+    _pendingLines.clear();
+    _memoryLogs.clear();
+    _diskCache = null;
+    _diskCacheTime = null;
+    _writing = false;
+    _flushInFlight = null;
+    _initialized = false;
+    _logFile = null;
+    _logDirVerified = false;
+  }
+
   /// 获取日志文件路径
   String? getLogFilePath() => _logFile?.path;
 
-  /// 清除旧日志
-  Future<void> clearOldLogs({int daysToKeep = 7}) async {
-    if (_logFile == null) return;
-
-    try {
-      final logDir = _logFile!.parent;
-      final files = await logDir.list().toList();
-      final cutoffDate = DateTime.now().subtract(Duration(days: daysToKeep));
-
-      for (final entity in files) {
-        if (entity is File && entity.path.endsWith('.log')) {
-          final stat = await entity.stat();
-          if (stat.modified.isBefore(cutoffDate)) {
-            await entity.delete();
-            info('Deleted old log file: ${entity.path}', tag: 'Logger');
-          }
-        }
-      }
-    } catch (e) {
-      error('Failed to clear old logs', tag: 'Logger', error: e);
+  /// 清除超过有效期的文本日志，并按目录总量上限从最旧开始删。
+  ///
+  /// 只在 LoggerService.initialize 与用户主动出包时调用，绝不在写路径上扫目录。
+  Future<RetentionResult> clearOldLogs({
+    int daysToKeep = DiagnosticConfig.textLogRetentionDays,
+    bool dryRun = false,
+  }) async {
+    final dir = await _resolveLogDir();
+    if (dir == null || !await dir.exists()) {
+      return const RetentionResult(deleted: [], deletedBytes: 0, kept: []);
     }
+    final active = _logFile?.uri.pathSegments.last ?? '';
+    return DiagnosticRetention.apply(
+      dir: dir,
+      groups: [RetentionGroup(RegExp(r'^app_.*\.log'), daysToKeep)],
+      maxTotalBytes: DiagnosticConfig.maxTextLogDirBytes,
+      protectedNames: active.isEmpty ? const {} : {active},
+      now: DateTime.now().toUtc(),
+      dryRun: dryRun,
+    );
+  }
+
+  /// 出包用：有效期内的文本日志文件（新→旧）。
+  Future<List<File>> logFilesForBundle({
+    int days = DiagnosticConfig.textLogRetentionDays,
+  }) async {
+    await flush();
+    final dir = await _resolveLogDir();
+    if (dir == null || !await dir.exists()) return const [];
+    final now = DateTime.now().toUtc();
+    final cutoffDay = DateTime.utc(now.year, now.month, now.day)
+        .subtract(Duration(days: days));
+    final out = <File>[];
+    await for (final entity in dir.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.last;
+      if (!RegExp(r'^app_.*\.log').hasMatch(name)) continue;
+      final day = DiagnosticRetention.dayFromName(name);
+      if (day == null || day.isBefore(cutoffDay)) continue;
+      out.add(entity);
+    }
+    out.sort((a, b) => b.path.compareTo(a.path));
+    return out;
   }
 
   /// 清空内存日志与当前日志文件，供查看器「清除」使用。
   Future<void> clearAllLogs() async {
+    await flush();
+    _pendingGeneration++;
+    _writeTimer?.cancel();
+    _writeTimer = null;
+    _pendingLines.clear();
     _memoryLogs.clear();
     _diskCache = null;
     _diskCacheTime = null;
@@ -329,6 +478,7 @@ class LoggerService extends ChangeNotifier {
 
   /// 导出日志
   Future<String?> exportLogs() async {
+    await flush();
     if (_logFile == null) return null;
 
     try {

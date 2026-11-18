@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show SelectedContent;
 import 'package:flutter/services.dart';
@@ -5,6 +7,9 @@ import '../../models/message.dart';
 import '../../services/group/group_task_status.dart';
 import '../../l10n/app_localizations.dart';
 import '../../services/error_handler_service.dart';
+import '../../services/diagnostic_context.dart';
+import '../../services/diagnostic_bundle_service.dart';
+import '../../services/diagnostic_log_service.dart';
 
 /// A single action in the message floating context menu.
 class MessageMenuAction {
@@ -40,6 +45,7 @@ OverlayEntry showMessageContextMenu(
   required Message message,
   required Rect anchorRect,
   required bool isGroupMode,
+  String? channelId,
   required void Function(String? selectedText) onReply,
   VoidCallback? onViewTrace,
   VoidCallback? onDismiss,
@@ -81,6 +87,43 @@ OverlayEntry showMessageContextMenu(
     );
   }
 
+  void copyDiagnostics() {
+    // 只带 ID 与构建号，不带聊天正文：用户把这段贴给 Agent 即可定位回合。
+    final text = DiagnosticContext.fromMessage(message, channelId: channelId)
+        .toCopyText(DiagnosticLogService.instance.identity);
+    Clipboard.setData(ClipboardData(text: text));
+    showTopToast(
+      context,
+      menuL10n.diag_copied,
+      icon: Icons.check_circle,
+      color: Colors.green,
+    );
+  }
+
+  Future<void> packageDiagnostics() async {
+    // 直接从有问题的那条消息出包，context.json 自动带上会话与消息 ID，
+    // 用户不必再描述「是哪个对话」。
+    final ctx = DiagnosticContext.fromMessage(message, channelId: channelId);
+    showTopToast(
+      context,
+      menuL10n.diag_bundleWorking,
+      icon: Icons.upload_file,
+      color: Colors.blue,
+    );
+    try {
+      await DiagnosticBundleService.instance.createAndShare(context: ctx);
+    } catch (_) {
+      // 出包可能耗时数秒，期间气泡所在 widget 可能已经销毁。
+      if (!context.mounted) return;
+      showTopToast(
+        context,
+        menuL10n.diag_bundleFailed,
+        icon: Icons.error_outline,
+        color: Colors.red,
+      );
+    }
+  }
+
   final actions = <MessageMenuAction>[
     if (onViewTrace != null)
       MessageMenuAction(
@@ -90,6 +133,16 @@ OverlayEntry showMessageContextMenu(
     MessageMenuAction(
       label: menuL10n.common_copy,
       onTap: () => closeMenu(afterClose: copyText),
+    ),
+    MessageMenuAction(
+      label: menuL10n.chat_copyDiagnostics,
+      onTap: () => closeMenu(afterClose: copyDiagnostics),
+    ),
+    MessageMenuAction(
+      label: menuL10n.settings_diagBundle,
+      onTap: () => closeMenu(afterClose: () {
+        unawaited(packageDiagnostics());
+      }),
     ),
     if (!message.from.isUser || isGroupMode)
       MessageMenuAction(

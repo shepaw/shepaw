@@ -403,6 +403,7 @@ class _ChatMessageListState extends State<ChatMessageList> {
                   child: MessageLongPressHandler(
                     message: live,
                     isGroupMode: isGroupMode,
+                    channelId: widget.channelId,
                     hasSelectableText: live.type == MessageType.text &&
                         !live.isSystemMessage,
                     onReply: (selectedText) =>

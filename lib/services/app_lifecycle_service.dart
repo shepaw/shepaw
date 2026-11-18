@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter/widgets.dart';
 import '../storage/runtime_mirror_service.dart';
+import 'logger_service.dart';
+import 'diagnostic_log_service.dart';
 import '../task/services/scheduled_task_service.dart';
 import '../peer/pouch_duties.dart';
 import '../peer/services/peer_connection_manager.dart';
@@ -78,6 +80,10 @@ class AppLifecycleService with WidgetsBindingObserver {
         state == AppLifecycleState.detached) {
       // 切后台：debounce 里待写的会话镜像立即落盘，不等计时器。
       unawaited(RuntimeMirrorService.instance.flushPendingSessions());
+      // 批量日志同理：2 秒定时器在系统挂起后不会再触发，退出前的最后
+      // 几条错误必须在这里落盘。fire-and-forget，绝不阻塞生命周期回调。
+      unawaited(LoggerService().flush());
+      unawaited(DiagnosticLogService.instance.flush());
     }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {

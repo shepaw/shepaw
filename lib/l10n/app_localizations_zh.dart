@@ -1317,6 +1317,48 @@ class AppLocalizationsZh extends AppLocalizations {
   String get log_copied => '已复制日志';
 
   @override
+  String get chat_copyDiagnostics => '复制诊断信息';
+
+  @override
+  String get diag_copied => '诊断信息已复制';
+
+  @override
+  String get settings_diagBundle => '打包日志并分享';
+
+  @override
+  String get settings_diagBundleSub => '把近 14 天日志与问题上下文打成压缩包，由你决定发给谁';
+
+  @override
+  String get diag_bundleWorking => '正在打包日志…';
+
+  @override
+  String get diag_bundleDone => '日志包已生成';
+
+  @override
+  String get diag_bundleFailed => '打包失败';
+
+  @override
+  String get settings_diagScan => '运行诊断巡检';
+
+  @override
+  String get settings_diagScanSub => '扫描近期错误签名与卡住的回合，列出隐藏问题候选';
+
+  @override
+  String get diag_scanWorking => '正在扫描日志…';
+
+  @override
+  String get diag_scanDone => '巡检完成';
+
+  @override
+  String get diag_scanEmpty => '没有发现新的可疑问题';
+
+  @override
+  String get diag_scanFailed => '巡检失败';
+
+  @override
+  String get diag_ack => '静默该签名';
+
+  @override
   String get log_cleared => '日志已清除';
 
   @override
@@ -3348,10 +3390,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String chat_copySessionInfoPayload(
-    String title,
-    String sessionId,
-    String channelId,
-  ) {
+      String title, String sessionId, String channelId) {
     return '标题：$title\n会话 ID：$sessionId\nchannel ID：$channelId';
   }
 
@@ -4904,11 +4943,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String engineManagement_perEngine(
-    int instances,
-    int connections,
-    int active,
-    int queued,
-  ) {
+      int instances, int connections, int active, int queued) {
     return '$instances 个实例 · $connections 个连接 · $active 个对话 · $queued 排队';
   }
 
@@ -4917,10 +4952,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String engineManagement_instanceUsage(
-    int connections,
-    int active,
-    int queued,
-  ) {
+      int connections, int active, int queued) {
     return '$connections 个连接 · $active 个对话中 · $queued 排队';
   }
 

@@ -1368,6 +1368,50 @@ class AppLocalizationsEn extends AppLocalizations {
   String get log_copied => 'Log copied';
 
   @override
+  String get chat_copyDiagnostics => 'Copy diagnostics';
+
+  @override
+  String get diag_copied => 'Diagnostics copied';
+
+  @override
+  String get settings_diagBundle => 'Package logs for support';
+
+  @override
+  String get settings_diagBundleSub =>
+      'Bundle recent logs and issue context; you choose who to share it with';
+
+  @override
+  String get diag_bundleWorking => 'Packaging logs…';
+
+  @override
+  String get diag_bundleDone => 'Diagnostic bundle created';
+
+  @override
+  String get diag_bundleFailed => 'Failed to create bundle';
+
+  @override
+  String get settings_diagScan => 'Run diagnostics scan';
+
+  @override
+  String get settings_diagScanSub =>
+      'Scan recent error signatures and stalled turns for hidden issues';
+
+  @override
+  String get diag_scanWorking => 'Scanning logs…';
+
+  @override
+  String get diag_scanDone => 'Scan complete';
+
+  @override
+  String get diag_scanEmpty => 'No new suspicious issues found';
+
+  @override
+  String get diag_scanFailed => 'Scan failed';
+
+  @override
+  String get diag_ack => 'Mute signature';
+
+  @override
   String get log_cleared => 'Logs cleared';
 
   @override
@@ -3491,10 +3535,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String chat_copySessionInfoPayload(
-    String title,
-    String sessionId,
-    String channelId,
-  ) {
+      String title, String sessionId, String channelId) {
     return 'Title: $title\nSession ID: $sessionId\nchannel ID: $channelId';
   }
 
@@ -5106,11 +5147,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String engineManagement_perEngine(
-    int instances,
-    int connections,
-    int active,
-    int queued,
-  ) {
+      int instances, int connections, int active, int queued) {
     return '$instances instances · $connections connections · $active active conversations · $queued queued';
   }
 
@@ -5119,10 +5156,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String engineManagement_instanceUsage(
-    int connections,
-    int active,
-    int queued,
-  ) {
+      int connections, int active, int queued) {
     return '$connections connections · $active active conversations · $queued queued';
   }
 

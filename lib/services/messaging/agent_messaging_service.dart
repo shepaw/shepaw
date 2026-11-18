@@ -15,6 +15,8 @@ import '../inference_log_service.dart';
 import '../trace_service.dart';
 import '../foreground_task_service.dart';
 import '../logger_service.dart';
+import '../diagnostic_log_service.dart';
+import '../diagnostic_event.dart';
 import '../../peer/host_she_turn.dart';
 import '../../peer/pouch_roster.dart';
 import '../../peer/pouch_turn_relay.dart';
@@ -1298,6 +1300,19 @@ class AgentMessagingService {
         onQueued: onHostQueued,
         onRequestStarted: (requestId) {
           peerRequestId = requestId;
+          // 把「用户可见消息 → 主机 turn_id」这一环写进结构化诊断流。
+          // 用户消息本身不带 request_id（只有回复行带），出包后 Agent 靠
+          // 这条 turn.started 就能由 user_message_id 直接 join 到 turn。
+          DiagnosticLogService.instance.record(
+            level: DiagLevel.info,
+            event: 'turn.started',
+            message: 'peer request sent',
+            requestId: requestId,
+            channelId: effectiveChannelId,
+            sessionId: peerSessionId,
+            messageId: userMessage.id,
+            traceId: traceId,
+          );
           final spanId = TraceService.instance.addSpan(
             traceId: traceId,
             spanType: 'peer_request',
@@ -1419,8 +1434,36 @@ class AgentMessagingService {
         // 正常路径在下面删流式占位行；这里提前返回也得删，否则库里留下一条
         // status=streaming 的空回复，气泡一直转圈。
         await flushHelper.deletePartial();
+        DiagnosticLogService.instance.record(
+          level: DiagLevel.info,
+          event: 'turn.deferred',
+          message: 'peer request waiting for user input',
+          requestId: peerRequestId,
+          channelId: effectiveChannelId,
+          sessionId: peerSessionId,
+          messageId: userMessage.id,
+          traceId: traceId,
+        );
         return null;
       }
+
+      // 回合终态写进结构化流：turn.no_terminal 检查器要有配对的另一端，
+      // 否则每个正常回合都会被误报成卡死。
+      final terminalFailed = wasCancelled ||
+          result.metadata?['status'] == 'error' ||
+          result.metadata?['error'] != null;
+      DiagnosticLogService.instance.record(
+        level: terminalFailed ? DiagLevel.warn : DiagLevel.info,
+        event: terminalFailed ? 'turn.error' : 'turn.finished',
+        message: terminalFailed
+            ? 'peer request ended without a normal answer'
+            : 'peer request completed',
+        requestId: peerRequestId ?? result.requestId,
+        channelId: effectiveChannelId,
+        sessionId: peerSessionId,
+        messageId: userMessage.id,
+        traceId: traceId,
+      );
 
       final meta = <String, dynamic>{
         'trace_id': traceId,
@@ -1485,6 +1528,19 @@ class AgentMessagingService {
       await flushHelper.deletePartial();
       infLogPeer.endRound(traceId, stopReason: 'error');
       infLogPeer.endSession(traceId, InferenceStatus.error, error: '$e');
+      // onRequestStarted 在控制帧发出之前就写了 turn.started：离线发送、
+      // 超时、落库异常都必须补一条终态，否则巡检会把「立刻失败」误判成卡死。
+      DiagnosticLogService.instance.record(
+        level: DiagLevel.warn,
+        event: 'turn.error',
+        message: 'peer request failed before or during response',
+        requestId: peerRequestId,
+        channelId: effectiveChannelId,
+        sessionId: peerSessionId,
+        messageId: userMessage.id,
+        traceId: traceId,
+        error: e,
+      );
       rethrow;
     }
   }

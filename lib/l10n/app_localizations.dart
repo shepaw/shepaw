@@ -63,7 +63,7 @@ import 'app_localizations_zh.dart';
 /// property.
 abstract class AppLocalizations {
   AppLocalizations(String locale)
-    : localeName = intl.Intl.canonicalizedLocale(locale.toString());
+      : localeName = intl.Intl.canonicalizedLocale(locale.toString());
 
   final String localeName;
 
@@ -86,16 +86,16 @@ abstract class AppLocalizations {
   /// of delegates is preferred or required.
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
-        delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-      ];
+    delegate,
+    GlobalMaterialLocalizations.delegate,
+    GlobalCupertinoLocalizations.delegate,
+    GlobalWidgetsLocalizations.delegate,
+  ];
 
   /// A list of this localizations delegate's supported locales.
   static const List<Locale> supportedLocales = <Locale>[
     Locale('en'),
-    Locale('zh'),
+    Locale('zh')
   ];
 
   /// No description provided for @appTitle.
@@ -2539,6 +2539,90 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'已复制日志'**
   String get log_copied;
+
+  /// No description provided for @chat_copyDiagnostics.
+  ///
+  /// In zh, this message translates to:
+  /// **'复制诊断信息'**
+  String get chat_copyDiagnostics;
+
+  /// No description provided for @diag_copied.
+  ///
+  /// In zh, this message translates to:
+  /// **'诊断信息已复制'**
+  String get diag_copied;
+
+  /// No description provided for @settings_diagBundle.
+  ///
+  /// In zh, this message translates to:
+  /// **'打包日志并分享'**
+  String get settings_diagBundle;
+
+  /// No description provided for @settings_diagBundleSub.
+  ///
+  /// In zh, this message translates to:
+  /// **'把近 14 天日志与问题上下文打成压缩包，由你决定发给谁'**
+  String get settings_diagBundleSub;
+
+  /// No description provided for @diag_bundleWorking.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在打包日志…'**
+  String get diag_bundleWorking;
+
+  /// No description provided for @diag_bundleDone.
+  ///
+  /// In zh, this message translates to:
+  /// **'日志包已生成'**
+  String get diag_bundleDone;
+
+  /// No description provided for @diag_bundleFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'打包失败'**
+  String get diag_bundleFailed;
+
+  /// No description provided for @settings_diagScan.
+  ///
+  /// In zh, this message translates to:
+  /// **'运行诊断巡检'**
+  String get settings_diagScan;
+
+  /// No description provided for @settings_diagScanSub.
+  ///
+  /// In zh, this message translates to:
+  /// **'扫描近期错误签名与卡住的回合，列出隐藏问题候选'**
+  String get settings_diagScanSub;
+
+  /// No description provided for @diag_scanWorking.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在扫描日志…'**
+  String get diag_scanWorking;
+
+  /// No description provided for @diag_scanDone.
+  ///
+  /// In zh, this message translates to:
+  /// **'巡检完成'**
+  String get diag_scanDone;
+
+  /// No description provided for @diag_scanEmpty.
+  ///
+  /// In zh, this message translates to:
+  /// **'没有发现新的可疑问题'**
+  String get diag_scanEmpty;
+
+  /// No description provided for @diag_scanFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'巡检失败'**
+  String get diag_scanFailed;
+
+  /// No description provided for @diag_ack.
+  ///
+  /// In zh, this message translates to:
+  /// **'静默该签名'**
+  String get diag_ack;
 
   /// No description provided for @log_cleared.
   ///
@@ -6175,10 +6259,7 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'标题：{title}\n会话 ID：{sessionId}\nchannel ID：{channelId}'**
   String chat_copySessionInfoPayload(
-    String title,
-    String sessionId,
-    String channelId,
-  );
+      String title, String sessionId, String channelId);
 
   /// No description provided for @chat_listeningEventsTitle.
   ///
@@ -9059,11 +9140,7 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'{instances} 个实例 · {connections} 个连接 · {active} 个对话 · {queued} 排队'**
   String engineManagement_perEngine(
-    int instances,
-    int connections,
-    int active,
-    int queued,
-  );
+      int instances, int connections, int active, int queued);
 
   /// No description provided for @engineManagement_instances.
   ///
@@ -9076,10 +9153,7 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'{connections} 个连接 · {active} 个对话中 · {queued} 排队'**
   String engineManagement_instanceUsage(
-    int connections,
-    int active,
-    int queued,
-  );
+      int connections, int active, int queued);
 
   /// No description provided for @engineManagement_sessions.
   ///
@@ -19909,9 +19983,8 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
   }
 
   throw FlutterError(
-    'AppLocalizations.delegate failed to load unsupported locale "$locale". This is likely '
-    'an issue with the localizations generation tool. Please file an issue '
-    'on GitHub with a reproducible sample app and the gen-l10n configuration '
-    'that was used.',
-  );
+      'AppLocalizations.delegate failed to load unsupported locale "$locale". This is likely '
+      'an issue with the localizations generation tool. Please file an issue '
+      'on GitHub with a reproducible sample app and the gen-l10n configuration '
+      'that was used.');
 }

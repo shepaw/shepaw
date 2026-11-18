@@ -165,6 +165,9 @@ class PeerConnection {
     // 卡片有效性查询与作答回执：都要走 control 流，不能落进聊天消息持久化。
     'agent_card_status_resp',
     'agent_card_resp_ack',
+    // 诊断：手机端向配对主机索取一份脱敏的现场快照（只读、有大小上限）。
+    'diag_snapshot_req',
+    'diag_snapshot_resp',
     'agent_commands_req',
     'agent_commands_resp',
     'agent_sessions_req',

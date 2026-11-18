@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:ui' show PlatformDispatcher;
+import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
@@ -15,6 +16,7 @@ import 'services/permission_service.dart';
 import 'peer/services/closed_socket.dart';
 import 'peer/services/peer_connection_manager.dart';
 import 'services/logger_service.dart';
+import 'services/diagnostic_log_service.dart';
 import 'services/route_gate.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'sub_window_app.dart';
@@ -108,6 +110,19 @@ Future<void> main(List<String> args) async {
 
       // 初始化日志服务（最先初始化，确保后续日志可写入文件）
       await LoggerService().initialize();
+      // 结构化诊断流：身份/构建号只解析一次，启动跑一次有效期清理。
+      // 诊断是可有可无的旁路，磁盘/插件异常绝不能挡住 runApp。
+      try {
+        await DiagnosticLogService.instance.initialize();
+      } catch (e) {
+        if (kDebugMode) debugPrint('diagnostic log init failed: $e');
+      }
+      final diagId = DiagnosticLogService.instance.identity;
+      LoggerService().info(
+        'app.start build=${diagId.buildId} platform=${diagId.platform} '
+        'device=${diagId.deviceId} tz=${diagId.utcOffset}',
+        tag: 'App',
+      );
 
       if (CliHost.localCliSupported) {
         try {
@@ -206,6 +221,11 @@ Future<void> _runSubWindow(String rawArgs) async {
   // Sub-windows read logs from disk / SQLite, not the main isolate's memory.
   if (key == 'system_log') {
     await LoggerService().initialize();
+  }
+  try {
+    await DiagnosticLogService.instance.initialize(runCleanup: false);
+  } catch (_) {
+    // 诊断旁路失败不能阻止子窗口打开。
   }
 
   runApp(SubWindowApp(
