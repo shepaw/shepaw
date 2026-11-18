@@ -5976,5 +5976,8 @@
   "group_adminBadge": "Admin",
 "image_previous": "Previous",
   "image_next": "Next",
-  "file_uploadedCount": "{count, plural, one{{count} file uploaded} other{{count} files uploaded}}"
+  "file_uploadedCount": "{count, plural, one{{count} file uploaded} other{{count} files uploaded}}",
+  "search_groupFallback": "Group",
+  "search_chatFallback": "Chat",
+  "search_unknown": "Unknown"
 }

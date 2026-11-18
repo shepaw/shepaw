@@ -6523,5 +6523,8 @@
     "placeholders": {
       "count": {"type": "int"}
     }
-  }
+  },
+  "search_groupFallback": "群",
+  "search_chatFallback": "聊天",
+  "search_unknown": "未知"
 }

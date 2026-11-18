@@ -6,6 +6,7 @@ import 'package:shepaw/l10n/app_localizations.dart';
 import 'package:shepaw/models/jade_slip.dart';
 import 'package:shepaw/peer/services/hub_flow.dart';
 import 'package:shepaw/peer/services/peer_connection_manager.dart';
+import 'package:shepaw/screens/flow_start_screen.dart';
 import 'package:shepaw/screens/jade_slip_dispatch_dialog.dart';
 import 'package:shepaw/screens/jade_slip_flow_dispatch.dart';
 import 'package:shepaw/services/jade_slip_service.dart';
@@ -705,6 +706,99 @@ void main() {
       await hub.bus.close();
     });
   });
+
+  const roleYaml = 'name: demo\n'
+      'inputs:\n'
+      '  goal:\n'
+      '    type: string\n'
+      '    required: true\n'
+      'roles:\n'
+      '  coder: {desc: 写}\n'
+      'steps:\n'
+      '  - id: impl\n'
+      '    task: {role: coder, prompt: 写}\n';
+
+  Future<void> openRoleForm(
+    WidgetTester tester,
+    Future<void> Function(WidgetTester, [int]) settle, {
+    required JadeSlipFlowBinding flowBinding,
+    required String slipId,
+  }) async {
+    PouchSessionStore.readOverride = () async => const PouchSession(
+          hubUrl: 'https://hub.test',
+          pouchId: 'p',
+          pouchName: 'p',
+          hostPeerId: 'host-1',
+        );
+    final hub = _fakeHub(yaml: roleYaml, requiredRoles: const ['coder']);
+    addTearDown(hub.bus.close);
+    await tester.pumpWidget(app(Scaffold(
+      body: Builder(builder: (context) => Center(
+            child: FilledButton(
+              onPressed: () {
+                dispatchJadeSlipFlow(
+                  context,
+                  slip(
+                    id: slipId,
+                    kind: JadeSlipExecutorKind.flow,
+                    binding: flowBinding,
+                  ),
+                  confirmed: false,
+                  client: hub.client,
+                );
+              },
+              child: const Text('派发'),
+            ),
+          )),
+    )));
+    await tester.tap(find.text('派发'));
+    for (var i = 0;
+        i < 8 && find.byType(FlowStartScreen).evaluate().isEmpty;
+        i++) {
+      await settle(tester, 60);
+    }
+  }
+
+  testWidgets('非群库派发把角色选择器接到开跑表单', (tester) async {
+    await tester.runAsync(() async {
+      await openRoleForm(
+        tester,
+        settle,
+        flowBinding: binding,
+        slipId: 's-lib-pick',
+      );
+      expect(find.byType(FlowStartScreen), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('start-role-coder')),
+          matching: find.byIcon(Icons.chevron_right),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('由群成员角色自动绑定'), findsNothing);
+    });
+  });
+
+  testWidgets('群库派发不把角色选择器接到开跑表单', (tester) async {
+    await tester.runAsync(() async {
+      const groupBinding = JadeSlipFlowBinding(
+        scope: 'group:g1',
+        name: 'demo',
+        inputs: {'goal': '预设目标'},
+        bindings: {'coder': 'agent-1'},
+      );
+      await openRoleForm(
+        tester,
+        settle,
+        flowBinding: groupBinding,
+        slipId: 's-group-pick',
+      );
+      expect(find.byType(FlowStartScreen), findsOneWidget);
+      expect(find.byIcon(Icons.chevron_right), findsNothing);
+      expect(find.text('由群成员角色自动绑定'), findsOneWidget);
+      expect(find.text('请先在流程设计器绑定执行角色'), findsNothing);
+    });
+  });
 }
 
 /// 内存里的一台假主机：请求帧留痕，响应帧同步打回 bus，不碰真连接。
@@ -714,6 +808,7 @@ class _FakeHub {
     required bool listTemplates,
     this.getFails = false,
     this.originAck = true,
+    this.requiredRoles = const <String>[],
   }) {
     bus = StreamController<PeerControlEvent>.broadcast();
     client = HubFlow(
@@ -758,7 +853,7 @@ class _FakeHub {
                     'yaml': listTemplates
                         ? 'name: demo\ninputs:\n  goal:\n    type: string\nsteps: []\n'
                         : yaml,
-                    'required_roles': <String>[],
+                    'required_roles': requiredRoles,
                   },
           ));
         } else if (type == 'flow_run_start_req') {
@@ -794,6 +889,7 @@ class _FakeHub {
   final String yaml;
   final bool getFails;
   final bool originAck;
+  final List<String> requiredRoles;
   late final StreamController<PeerControlEvent> bus;
   late final HubFlow client;
   final List<Map<String, dynamic>> frames = [];
@@ -804,10 +900,12 @@ _FakeHub _fakeHub({
   bool listTemplates = false,
   bool getFails = false,
   bool originAck = true,
+  List<String> requiredRoles = const <String>[],
 }) =>
     _FakeHub(
       yaml: yaml,
       listTemplates: listTemplates,
       getFails: getFails,
       originAck: originAck,
+      requiredRoles: requiredRoles,
     );

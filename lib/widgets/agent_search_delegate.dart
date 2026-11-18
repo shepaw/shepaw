@@ -42,17 +42,27 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
   /// navigating to the chat screen using its standard flow.
   final void Function(SearchSelection selection)? onResultSelected;
 
+  /// 测试替身。不传时走本地库和消息搜索。
+  final Future<List<Channel>> Function(String query)? debugSearchChannels;
+  final Future<List<MessageSearchResult>> Function(String query)?
+  debugSearchMessages;
+  final Future<List<PeerMessageSearchResult>> Function(String query)?
+  debugSearchPeerMessages;
+
   AgentSearchDelegate({
     required this.agents,
     required this.databaseService,
     required this.messageSearchService,
     this.onResultSelected,
+    this.debugSearchChannels,
+    this.debugSearchMessages,
+    this.debugSearchPeerMessages,
   }) : super(
-          searchFieldStyle: const TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w400,
-          ),
-        );
+         searchFieldStyle: const TextStyle(
+           fontSize: 16,
+           fontWeight: FontWeight.w400,
+         ),
+       );
 
   /// 连续输入时只跑最后一次查询。
   static const Duration _kDebounce = Duration(milliseconds: 250);
@@ -136,7 +146,8 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
         final hasAgents = agentResults.isNotEmpty;
         final hasChannels = channelResults.isNotEmpty;
         final hasMessages = messageResults.isNotEmpty;
-        final hasPeerMessages = ProductFeatures.deviceChatUiEnabled &&
+        final hasPeerMessages =
+            ProductFeatures.deviceChatUiEnabled &&
             peerMessageResults.isNotEmpty;
 
         final l10n = AppLocalizations.of(context);
@@ -163,26 +174,41 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
           children: [
             if (hasAgents) ...[
               _buildSectionHeader(
-                  context, l10n.search_sectionAgents, agentResults.length),
+                context,
+                l10n.search_sectionAgents,
+                agentResults.length,
+              ),
               ...agentResults.map((agent) => _buildAgentTile(context, agent)),
             ],
             if (hasChannels) ...[
               _buildSectionHeader(
-                  context, l10n.search_sectionGroups, channelResults.length),
-              ...channelResults
-                  .map((channel) => _buildChannelTile(context, channel)),
+                context,
+                l10n.search_sectionGroups,
+                channelResults.length,
+              ),
+              ...channelResults.map(
+                (channel) => _buildChannelTile(context, channel),
+              ),
             ],
             if (hasMessages) ...[
               _buildSectionHeader(
-                  context, l10n.search_sectionMessages, messageResults.length),
-              ...messageResults
-                  .map((result) => _buildMessageTile(context, result)),
+                context,
+                l10n.search_sectionMessages,
+                messageResults.length,
+              ),
+              ...messageResults.map(
+                (result) => _buildMessageTile(context, result),
+              ),
             ],
             if (hasPeerMessages) ...[
-              _buildSectionHeader(context, l10n.search_sectionPeerMessages,
-                  peerMessageResults.length),
-              ...peerMessageResults
-                  .map((result) => _buildPeerMessageTile(context, result)),
+              _buildSectionHeader(
+                context,
+                l10n.search_sectionPeerMessages,
+                peerMessageResults.length,
+              ),
+              ...peerMessageResults.map(
+                (result) => _buildPeerMessageTile(context, result),
+              ),
             ],
           ],
         );
@@ -197,18 +223,25 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
     // 三路数据源互不依赖，串行会把各自的查询时间累加；并行后整体等待时间
     // 接近最慢的一路。每路各自兜底，单路失败不影响其它两路。
     final results = await Future.wait<Object>([
-      databaseService
-          .searchChannels(searchQuery)
+      (debugSearchChannels?.call(searchQuery) ??
+              databaseService.searchChannels(searchQuery))
           .catchError((Object _) => <Channel>[]),
-      messageSearchService
-          .searchMessages(query: searchQuery, limit: 20)
+      (debugSearchMessages?.call(searchQuery) ??
+              messageSearchService.searchMessages(
+                query: searchQuery,
+                limit: 20,
+              ))
           .catchError((Object _) => <MessageSearchResult>[]),
-      ProductFeatures.deviceChatUiEnabled
-          ? PeerStorageService()
-              .searchMessages(query: searchQuery, limit: 20)
-              .catchError((Object _) => <PeerMessageSearchResult>[])
-          : Future<List<PeerMessageSearchResult>>.value(
-              const <PeerMessageSearchResult>[]),
+      (debugSearchPeerMessages?.call(searchQuery) ??
+              (ProductFeatures.deviceChatUiEnabled
+                  ? PeerStorageService().searchMessages(
+                      query: searchQuery,
+                      limit: 20,
+                    )
+                  : Future<List<PeerMessageSearchResult>>.value(
+                      const <PeerMessageSearchResult>[],
+                    )))
+          .catchError((Object _) => <PeerMessageSearchResult>[]),
     ]);
     return _GlobalSearchResults(
       channels: results[0] as List<Channel>,
@@ -258,9 +291,7 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
       leading: Container(
         width: 40,
         height: 40,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(10),
-        ),
+        decoration: BoxDecoration(borderRadius: BorderRadius.circular(10)),
         clipBehavior: Clip.antiAlias,
         child: AvatarImage(
           avatar: agent.avatar,
@@ -273,8 +304,9 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
         ),
       ),
       title: Text(agent.name),
-      subtitle:
-          Text(agent.description ?? agent.type ?? l10n.chat_agentFallbackName),
+      subtitle: Text(
+        agent.description ?? agent.type ?? l10n.chat_agentFallbackName,
+      ),
       onTap: () {
         popShepawSearch(context, agent);
         onResultSelected?.call(SearchSelection(agent: agent));
@@ -283,6 +315,7 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
   }
 
   Widget _buildChannelTile(BuildContext context, Channel channel) {
+    final l10n = AppLocalizations.of(context);
     return ListTile(
       leading: Container(
         width: 40,
@@ -300,7 +333,10 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
       ),
       title: Text(channel.name),
       subtitle: Text(
-        channel.description ?? (channel.isGroup ? 'Group' : 'Chat'),
+        channel.description ??
+            (channel.isGroup
+                ? l10n.search_groupFallback
+                : l10n.search_chatFallback),
       ),
       onTap: () {
         popShepawSearch(context, null);
@@ -316,11 +352,13 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
     return InkWell(
       onTap: () {
         popShepawSearch(context, null);
-        onResultSelected?.call(SearchSelection(
-          messageChannelId: message.channelId,
-          messageChannelName: result.channelName,
-          highlightMessageId: message.id,
-        ));
+        onResultSelected?.call(
+          SearchSelection(
+            messageChannelId: message.channelId,
+            messageChannelName: result.channelName,
+            highlightMessageId: message.id,
+          ),
+        );
       },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -334,8 +372,10 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
               children: [
                 // Channel name tag
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1,
+                  ),
                   decoration: BoxDecoration(
                     color: Colors.grey[100],
                     borderRadius: BorderRadius.circular(4),
@@ -343,7 +383,7 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
                   child: Text(
                     result.channelName.isNotEmpty
                         ? result.channelName
-                        : 'Unknown',
+                        : AppLocalizations.of(context).search_unknown,
                     style: TextStyle(fontSize: 11, color: Colors.grey[600]),
                   ),
                 ),
@@ -385,7 +425,7 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
                 ),
                 const Spacer(),
                 Text(
-                  _formatTime(message.timestampMs),
+                  _formatTime(context, message.timestampMs),
                   style: TextStyle(fontSize: 11, color: Colors.grey[500]),
                 ),
               ],
@@ -410,10 +450,12 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
     return InkWell(
       onTap: () {
         popShepawSearch(context, null);
-        onResultSelected?.call(SearchSelection(
-          peerId: message.peerId,
-          highlightMessageId: message.id,
-        ));
+        onResultSelected?.call(
+          SearchSelection(
+            peerId: message.peerId,
+            highlightMessageId: message.id,
+          ),
+        );
       },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -426,20 +468,24 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
             Row(
               children: [
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1,
+                  ),
                   decoration: BoxDecoration(
                     color: Colors.grey[100],
                     borderRadius: BorderRadius.circular(4),
                   ),
                   child: Text(
-                    result.peerName.isNotEmpty ? result.peerName : 'Unknown',
+                    result.peerName.isNotEmpty
+                        ? result.peerName
+                        : AppLocalizations.of(context).search_unknown,
                     style: TextStyle(fontSize: 11, color: Colors.grey[600]),
                   ),
                 ),
                 const Spacer(),
                 Text(
-                  _formatTime(message.timestamp),
+                  _formatTime(context, message.timestamp),
                   style: TextStyle(fontSize: 11, color: Colors.grey[500]),
                 ),
               ],
@@ -461,8 +507,12 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
       fontSize: 13,
     );
     if (query.isEmpty) {
-      return Text(content,
-          maxLines: 2, overflow: TextOverflow.ellipsis, style: baseStyle);
+      return Text(
+        content,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: baseStyle,
+      );
     }
 
     // Collapse all whitespace (newlines, tabs, etc.) into single spaces so
@@ -473,8 +523,12 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
 
     final matchIndex = lowerFlat.indexOf(lowerQuery);
     if (matchIndex == -1) {
-      return Text(flat,
-          maxLines: 2, overflow: TextOverflow.ellipsis, style: baseStyle);
+      return Text(
+        flat,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: baseStyle,
+      );
     }
 
     // Extract a window of ~40 chars before and after the first match.
@@ -508,7 +562,7 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
     );
   }
 
-  String _formatTime(int timestampMs) {
+  String _formatTime(BuildContext context, int timestampMs) {
     final dateTime = DateTime.fromMillisecondsSinceEpoch(timestampMs);
     final now = DateTime.now();
     final diff = now.difference(dateTime);
@@ -516,8 +570,9 @@ class AgentSearchDelegate extends SearchDelegate<Agent?> {
     if (diff.inDays == 0) {
       return '${dateTime.hour.toString().padLeft(2, '0')}:${dateTime.minute.toString().padLeft(2, '0')}';
     } else if (diff.inDays < 7) {
-      const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-      return weekdays[dateTime.weekday - 1];
+      // narrowWeekdays 从周日开始，DateTime.weekday 从周一开始。
+      final days = MaterialLocalizations.of(context).narrowWeekdays;
+      return days[dateTime.weekday % 7];
     } else {
       return '${dateTime.month}/${dateTime.day}';
     }
@@ -536,8 +591,8 @@ class _GlobalSearchResults {
   });
 
   factory _GlobalSearchResults.empty() => const _GlobalSearchResults(
-        channels: <Channel>[],
-        messages: <MessageSearchResult>[],
-        peerMessages: <PeerMessageSearchResult>[],
-      );
+    channels: <Channel>[],
+    messages: <MessageSearchResult>[],
+    peerMessages: <PeerMessageSearchResult>[],
+  );
 }

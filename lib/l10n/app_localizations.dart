@@ -63,7 +63,7 @@ import 'app_localizations_zh.dart';
 /// property.
 abstract class AppLocalizations {
   AppLocalizations(String locale)
-      : localeName = intl.Intl.canonicalizedLocale(locale.toString());
+    : localeName = intl.Intl.canonicalizedLocale(locale.toString());
 
   final String localeName;
 
@@ -86,16 +86,16 @@ abstract class AppLocalizations {
   /// of delegates is preferred or required.
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
-    delegate,
-    GlobalMaterialLocalizations.delegate,
-    GlobalCupertinoLocalizations.delegate,
-    GlobalWidgetsLocalizations.delegate,
-  ];
+        delegate,
+        GlobalMaterialLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+      ];
 
   /// A list of this localizations delegate's supported locales.
   static const List<Locale> supportedLocales = <Locale>[
     Locale('en'),
-    Locale('zh')
+    Locale('zh'),
   ];
 
   /// No description provided for @appTitle.
@@ -6175,7 +6175,10 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'标题：{title}\n会话 ID：{sessionId}\nchannel ID：{channelId}'**
   String chat_copySessionInfoPayload(
-      String title, String sessionId, String channelId);
+    String title,
+    String sessionId,
+    String channelId,
+  );
 
   /// No description provided for @chat_listeningEventsTitle.
   ///
@@ -9056,7 +9059,11 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'{instances} 个实例 · {connections} 个连接 · {active} 个对话 · {queued} 排队'**
   String engineManagement_perEngine(
-      int instances, int connections, int active, int queued);
+    int instances,
+    int connections,
+    int active,
+    int queued,
+  );
 
   /// No description provided for @engineManagement_instances.
   ///
@@ -9069,7 +9076,10 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'{connections} 个连接 · {active} 个对话中 · {queued} 排队'**
   String engineManagement_instanceUsage(
-      int connections, int active, int queued);
+    int connections,
+    int active,
+    int queued,
+  );
 
   /// No description provided for @engineManagement_sessions.
   ///
@@ -19852,6 +19862,24 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'已上传 {count} 个文件'**
   String file_uploadedCount(int count);
+
+  /// No description provided for @search_groupFallback.
+  ///
+  /// In zh, this message translates to:
+  /// **'群'**
+  String get search_groupFallback;
+
+  /// No description provided for @search_chatFallback.
+  ///
+  /// In zh, this message translates to:
+  /// **'聊天'**
+  String get search_chatFallback;
+
+  /// No description provided for @search_unknown.
+  ///
+  /// In zh, this message translates to:
+  /// **'未知'**
+  String get search_unknown;
 }
 
 class _AppLocalizationsDelegate
@@ -19881,8 +19909,9 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
   }
 
   throw FlutterError(
-      'AppLocalizations.delegate failed to load unsupported locale "$locale". This is likely '
-      'an issue with the localizations generation tool. Please file an issue '
-      'on GitHub with a reproducible sample app and the gen-l10n configuration '
-      'that was used.');
+    'AppLocalizations.delegate failed to load unsupported locale "$locale". This is likely '
+    'an issue with the localizations generation tool. Please file an issue '
+    'on GitHub with a reproducible sample app and the gen-l10n configuration '
+    'that was used.',
+  );
 }

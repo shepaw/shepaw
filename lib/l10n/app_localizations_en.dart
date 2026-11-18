@@ -3491,7 +3491,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String chat_copySessionInfoPayload(
-      String title, String sessionId, String channelId) {
+    String title,
+    String sessionId,
+    String channelId,
+  ) {
     return 'Title: $title\nSession ID: $sessionId\nchannel ID: $channelId';
   }
 
@@ -5103,7 +5106,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String engineManagement_perEngine(
-      int instances, int connections, int active, int queued) {
+    int instances,
+    int connections,
+    int active,
+    int queued,
+  ) {
     return '$instances instances · $connections connections · $active active conversations · $queued queued';
   }
 
@@ -5112,7 +5119,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String engineManagement_instanceUsage(
-      int connections, int active, int queued) {
+    int connections,
+    int active,
+    int queued,
+  ) {
     return '$connections connections · $active active conversations · $queued queued';
   }
 
@@ -11376,4 +11386,13 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String get search_groupFallback => 'Group';
+
+  @override
+  String get search_chatFallback => 'Chat';
+
+  @override
+  String get search_unknown => 'Unknown';
 }
