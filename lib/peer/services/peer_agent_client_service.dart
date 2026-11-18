@@ -9934,11 +9934,18 @@ class PeerAgentClientService {
     if (requestId == null) return;
     final p = _pending[requestId];
     if (p == null) {
-      _log.info(
-        'late output without inflight turn requestId=$requestId '
-        'gen=${data['generation']}',
-        tag: _tag,
-      );
+      // 工作流节点回合是主机自发开的（request_id = flow-<run>-<node>-a<n>），
+      // App 的 _pending 里本来就没有它的条目；分片由 HubEventClient 按
+      // channel_id 渲染。每片都记日志会把 debug 版也刷成几百行（logger
+      // 在 debug 构建同样写内存/控制台/文件），所以这里整类跳过，
+      // 只保留真正晚到的普通回合日志。
+      if (!requestId.startsWith('flow-')) {
+        _log.info(
+          'late output without inflight turn requestId=$requestId '
+          'gen=${data['generation']}',
+          tag: _tag,
+        );
+      }
       return;
     }
     // 排队消息开始出字：解除看门狗豁免，并把 idle 时钟挪到此刻，否则
