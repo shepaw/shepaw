@@ -5,6 +5,7 @@ import '../../../services/instruction_set_service.dart';
 import '../../../services/local_database_service.dart';
 import '../../../services/she_service.dart';
 import '../chat/chat_agent_scope.dart';
+import 'instructions_namespace.dart';
 
 /// `shepaw instructions run --name <name> [--channel <channel_id>]`
 ///
@@ -37,13 +38,15 @@ class RunInstructionCommand extends CliCommand {
     }
     final item = await _service.getByName(
       name,
-      viewerAgentId: ChatAgentScope.agentId,
+      viewerAgentId: await instructionViewerId(),
     );
     if (item == null) {
       return {'error': 'Instruction not found: $name'};
     }
 
-    final currentAgent = ChatAgentScope.agentId.trim();
+    final currentAgent = await instructionCanonicalOwner(
+      ChatAgentScope.agentId,
+    );
     final ownerId = item.ownerAgentId.trim();
     final ownerLabel =
         item.ownerAgentName.isNotEmpty ? item.ownerAgentName : ownerId;
@@ -90,8 +93,12 @@ class RunInstructionCommand extends CliCommand {
       };
     }
 
-    final targetAgent =
-        await AgentResolver.byIdOrName(LocalDatabaseService(), ownerId);
+    // 指令里存 Hub id；本机派发要用本机行 id。
+    final localOwnerId = await _service.localAgentId(ownerId);
+    final targetAgent = await AgentResolver.byIdOrName(
+      LocalDatabaseService(),
+      localOwnerId,
+    );
     if (targetAgent == null) {
       return {
         'error':

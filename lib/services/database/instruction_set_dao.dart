@@ -43,10 +43,12 @@ extension InstructionSetDao on LocalDatabaseService {
     String? ownerAgentId,
   }) async {
     final db = await database;
+    // 空字符串表示「不按 owner 过滤」，和 service 的约定保持一致。
+    final owner = ownerAgentId?.trim() ?? '';
     final rows = await db.query(
       'instruction_sets',
-      where: ownerAgentId == null ? null : 'owner_agent_id = ?',
-      whereArgs: ownerAgentId == null ? null : [ownerAgentId],
+      where: owner.isEmpty ? null : 'owner_agent_id = ?',
+      whereArgs: owner.isEmpty ? null : [owner],
       orderBy: 'updated_at DESC',
     );
     return rows.map(InstructionSet.fromRow).toList();

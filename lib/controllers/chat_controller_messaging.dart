@@ -325,6 +325,12 @@ mixin _MessagingOps on _ChatControllerBase {
     /// 指令集预填标记：发送指令时携带指令标题，写入消息 metadata，
     /// 气泡只展示标题、完整内容作为隐式消息投递给 agent。
     String? instructionName,
+
+    /// 保留输入框的引用回复状态。
+    ///
+    /// 指令是一键直接发送的独立动作，不该顺手把用户正在引用的消息带出去，
+    /// 也不该清掉用户还没发的那条回复。
+    bool preserveReplyState = false,
   }) async {
     if (isViewingGroupBoundMemberSession) {
       _emit(ShowSnackBarEvent('chat_groupBoundInputDisabled'));
@@ -372,9 +378,11 @@ mixin _MessagingOps on _ChatControllerBase {
     }
 
     // Capture reply state
-    final capturedReplyToId = replyToId ?? replyingToMessage?.id;
-    final capturedReplyQuoteText = replyQuoteText ?? this.replyQuoteText;
-    cancelReply();
+    final capturedReplyToId =
+        preserveReplyState ? null : (replyToId ?? replyingToMessage?.id);
+    final capturedReplyQuoteText =
+        preserveReplyState ? null : (replyQuoteText ?? this.replyQuoteText);
+    if (!preserveReplyState) cancelReply();
 
     // Save all pending attachments and build AttachmentData list
     final persisted = await attachmentCoordinator.persistPending(

@@ -2,11 +2,11 @@ import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/instruction_set.dart';
+import '../peer/services/peer_agent_ids.dart';
 import '../storage/instruction_documents.dart';
 import '../storage/local_store.dart';
 import '../storage/store_service.dart';
 import 'local_database_service.dart';
-import 'she_service.dart';
 
 /// 指令集业务服务：管理可复用的任务指令。
 ///
@@ -38,6 +38,26 @@ class InstructionSetService {
   bool _legacyMigrationDone = false;
   String? _legacyMigrationPouchId;
 
+  /// 数据版本：任何会影响指令列表的变更都会 +1。
+  ///
+  /// 聊天输入框的摘要缓存用它判断是否过期；外部（别的页面 / CLI）改完指令
+  /// 后，下一次打开菜单会重新拉，而不是先显示旧列表。
+  int _revision = 0;
+  int get revision => _revision;
+
+  /// 先确认当前储物袋状态，再返回数据版本。
+  ///
+  /// 登录 / 配对刚完成时，只有真正访问一次储物袋才能发现「SQLite 快照
+  /// 已经不该再用」。聊天输入框打开菜单前调用它，避免先渲染旧缓存。
+  Future<int> currentRevision() async {
+    await _documents();
+    return _revision;
+  }
+
+  /// 上次 `_documents()` 看到的袋子可用状态。登录 / 配对变化时储物袋从
+  /// null 变为可用，旧缓存（SQLite 快照）必须作废。
+  bool _pouchWasAvailable = false;
+
   /// 列出指令（更新时间倒序）。
   ///
   /// - [ownerAgentId] 精确过滤某个指定 Agent（空不参与过滤）；
@@ -62,62 +82,62 @@ class InstructionSetService {
       );
     }
     try {
-      // 换了袋子（登录/配对变化）要重新播种、迁移一次。
+      // 换了袋子（登录/配对变化）要重新播种、迁移一次。袋子 id 读不到时
+      // 不能当成「还是同一个袋子」——那会跳过新袋子的播种和迁移。
       String? pouchId;
       try {
         pouchId = await StoreService.instance.currentPouchId();
       } catch (_) {}
-      final migrationDone = _legacyMigrationDone &&
-          (pouchId == null ||
-              pouchId.isEmpty ||
-              _legacyMigrationPouchId == pouchId);
-      List<InstructionSet> remote;
+      final samePouch = pouchId != null &&
+          pouchId.isNotEmpty &&
+          _legacyMigrationPouchId == pouchId;
+      final migrationDone = _legacyMigrationDone && samePouch;
+      List<InstructionSet> remoteAll;
       if (migrationDone) {
-        remote = _filter(
-          await docs.list(includeContent: includeContent),
-          ownerAgentId: ownerAgentId,
-          viewerAgentId: viewerAgentId,
-          publicOnly: publicOnly,
-        );
+        remoteAll = await docs.list(includeContent: includeContent);
       } else {
         final migrated =
             await _migrateSqlite(docs, includeContent: includeContent);
         if (migrated != null) {
           _legacyMigrationDone = true;
           _legacyMigrationPouchId = pouchId;
-          remote = _filter(
-            migrated,
-            ownerAgentId: ownerAgentId,
-            viewerAgentId: viewerAgentId,
-            publicOnly: publicOnly,
-          );
+          remoteAll = migrated;
         } else {
-          remote = _filter(
-            await docs.list(includeContent: includeContent),
-            ownerAgentId: ownerAgentId,
-            viewerAgentId: viewerAgentId,
-            publicOnly: publicOnly,
-          );
+          remoteAll = await docs.list(includeContent: includeContent);
         }
       }
-      final names = remote.map((item) => item.name).toSet();
+      // 去重必须用**未按 viewer 过滤**的袋子全集：否则一条在袋子里已转成
+      // 私有的指令，会因为当前 viewer 看不到而被 SQLite 的旧公共快照补回来。
+      final names = remoteAll.map((item) => item.name).toSet();
+      // 同 id 也算同一条：改名后 SQLite 快照还留着旧名字，只按名字去重会
+      // 把这条旧记录当成新指令补回来。
+      final pouchIds = remoteAll.map((item) => item.id).toSet();
+      final remote = _filter(
+        remoteAll,
+        ownerAgentId: ownerAgentId,
+        viewerAgentId: viewerAgentId,
+        publicOnly: publicOnly,
+      );
       final local = await _db.queryAllInstructionSets(ownerAgentId: ownerAgentId);
       final merged = [
         ...remote,
         ..._filter(
-          local.where((item) => !names.contains(item.name)).toList(),
+          local
+              .where((item) =>
+                  !names.contains(item.name) && !pouchIds.contains(item.id))
+              .toList(),
           viewerAgentId: viewerAgentId,
           publicOnly: publicOnly,
         ),
       ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-      return merged.map(_normalizeSystemVisibility).toList();
+      return merged;
     } on StoreException {
       await seedSystemInstructions();
       return _filter(
         await _db.queryAllInstructionSets(ownerAgentId: ownerAgentId),
         viewerAgentId: viewerAgentId,
         publicOnly: publicOnly,
-      ).map(_normalizeSystemVisibility).toList();
+      );
     }
   }
 
@@ -140,24 +160,13 @@ class InstructionSetService {
   }) {
     final owner = ownerAgentId?.trim() ?? '';
     final viewer = viewerAgentId?.trim() ?? '';
-    final normalized = items.map(_normalizeSystemVisibility).toList();
     return [
-      for (final item in normalized)
+      for (final item in items)
         if ((owner.isEmpty || item.ownerAgentId == owner) &&
             (!publicOnly || item.isPublic) &&
             (publicOnly || viewer.isEmpty || item.visibleTo(viewer)))
           item,
     ];
-  }
-
-  /// 早期版本把内置「沉淀指令」记在惜宝名下；它本来就该对所有 Agent 可见。
-  ///
-  /// 只在读取时归一，不写回袋子：用户如果把这条指令改成指定别的 Agent，
-  /// 按用户的选择显示。
-  InstructionSet _normalizeSystemVisibility(InstructionSet item) {
-    if (!isSystemInstruction(item)) return item;
-    if (item.ownerAgentId != SheService.sheId) return item;
-    return item.copyWith(ownerAgentId: '', ownerAgentName: '');
   }
 
   /// 播种内置系统指令（幂等：按名称查询，不存在才创建）。
@@ -225,7 +234,7 @@ class InstructionSetService {
         viewerAgentId: viewerAgentId,
         includeContent: includeContent,
       );
-      if (found != null) return _normalizeSystemVisibility(found);
+      if (found != null) return found;
       if (viewerAgentId != null && viewerAgentId.trim().isNotEmpty) return null;
       final legacy = await _db.queryInstructionSetById(id);
       if (legacy == null) return null;
@@ -235,7 +244,7 @@ class InstructionSetService {
         viewerAgentId: viewerAgentId,
         includeContent: includeContent,
       );
-      return _normalizeSystemVisibility(migrated ?? legacy);
+      return migrated ?? legacy;
     } on StoreException {
       return _visible(await _db.queryInstructionSetById(id), viewerAgentId);
     }
@@ -259,7 +268,7 @@ class InstructionSetService {
         viewerAgentId: viewerAgentId,
         includeContent: includeContent,
       );
-      if (found != null) return _normalizeSystemVisibility(found);
+      if (found != null) return found;
       if (viewerAgentId != null && viewerAgentId.trim().isNotEmpty) return null;
       final legacy = await _db.queryInstructionSetByName(name);
       if (legacy == null) return null;
@@ -269,7 +278,7 @@ class InstructionSetService {
         viewerAgentId: viewerAgentId,
         includeContent: includeContent,
       );
-      return _normalizeSystemVisibility(migrated ?? legacy);
+      return migrated ?? legacy;
     } on StoreException {
       return _visible(await _db.queryInstructionSetByName(name), viewerAgentId);
     }
@@ -279,7 +288,7 @@ class InstructionSetService {
     if (item == null) return null;
     final viewer = viewerAgentId?.trim() ?? '';
     if (viewer.isNotEmpty && !item.visibleTo(viewer)) return null;
-    return _normalizeSystemVisibility(item);
+    return item;
   }
 
   /// 新建指令。name 已存在时抛 [InstructionSetNameTaken]（CLI 应引导更新）。
@@ -303,13 +312,15 @@ class InstructionSetService {
         if (await docs.getByName(trimmedName) != null) {
           throw InstructionSetNameTaken(trimmedName);
         }
-        return await docs.create(
+        final created = await docs.create(
           name: trimmedName,
           description: description,
           content: content,
           ownerAgentId: ownerAgentId,
           ownerAgentName: ownerAgentName,
         );
+        _revision++;
+        return created;
       } on StateError catch (error) {
         if (error.toString().contains('name taken')) {
           throw InstructionSetNameTaken(trimmedName);
@@ -337,6 +348,7 @@ class InstructionSetService {
       updatedAt: now,
     );
     await _db.upsertInstructionSet(entry.toRow());
+    _revision++;
     return entry;
   }
 
@@ -373,7 +385,7 @@ class InstructionSetService {
             throw InstructionSetNameTaken(newName);
           }
         }
-        return await docs.update(
+        final updated = await docs.update(
           id: id,
           name: name,
           description: description,
@@ -382,6 +394,8 @@ class InstructionSetService {
           ownerAgentName: ownerAgentName,
           clearDescription: clearDescription,
         );
+        _revision++;
+        return updated;
       } on StoreException {
         // 袋子写不进去时改 SQLite，下次列表按更新时间并回去。
       }
@@ -424,9 +438,11 @@ class InstructionSetService {
       content: content?.trim(),
       ownerAgentId: nextOwnerId,
       ownerAgentName: nextOwnerName,
+      visibilityVersion: InstructionSet.currentVisibilityVersion,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
     await _db.upsertInstructionSet(updated.toRow());
+    _revision++;
     return updated;
   }
 
@@ -435,12 +451,44 @@ class InstructionSetService {
     final docs = await _documents();
     if (docs != null) await docs.delete(id);
     await _db.deleteInstructionSet(id);
+    _revision++;
   }
 
   Future<InstructionDocuments?> _documents() async {
     final store = await StoreService.instance.scopeStoreOrNull();
-    if (store == null) return null;
+    final available = store != null;
+    if (available != _pouchWasAvailable) {
+      // 登录 / 配对状态变化：SQLite 快照与袋子里的权威数据不是一回事，
+      // 让所有按 revision 缓存的列表失效。
+      _pouchWasAvailable = available;
+      _revision++;
+    }
+    if (!available) return null;
     return InstructionDocuments(store);
+  }
+
+  /// 本机 agent 行 id → 指令里保存的 Hub agent id。
+  ///
+  /// 对端 Agent 在本机可能是名册卡片 UUID，而主机侧只认 Hub id；指令的
+  /// owner/viewer 必须用后者，否则「指定给某个 Agent」在两边对不上。
+  Future<String> canonicalAgentId(String agentId) async {
+    final id = agentId.trim();
+    if (id.isEmpty) return '';
+    final agent = await _db.getRemoteAgentById(id);
+    if (agent != null && agent.isPeerAgent) return hubAgentIdOf(agent);
+    return hubAgentIdFromRaw(id);
+  }
+
+  /// 指令里的 Hub agent id → 本机 agent 行 id（打开会话 / 派发时用）。
+  Future<String> localAgentId(String canonicalId) async {
+    final id = canonicalId.trim();
+    if (id.isEmpty) return '';
+    final direct = await _db.getRemoteAgentById(id);
+    if (direct != null) return direct.id;
+    for (final agent in await _db.getAllRemoteAgents()) {
+      if (hubAgentIdOf(agent) == id) return agent.id;
+    }
+    return id;
   }
 
   /// 把还只在 SQLite 里的旧指令抄进储物袋，返回袋子现状。
@@ -464,17 +512,20 @@ class InstructionSetService {
     try {
       rows = await _db.queryAllInstructionSets();
     } catch (_) {
-      return known.values.toList();
+      // 旧表读失败不能算迁移完成，否则这些行以后永远进不了袋子。
+      return null;
     }
+    var complete = true;
     for (final row in rows) {
       try {
         await docs.reconcileFromLegacy(row, known: known);
       } catch (_) {
-        // 这一条没写进袋子，列表仍会带上 SQLite 里的原文。
+        // 这一条没写进袋子，列表仍会带上 SQLite 里的原文；下一轮再试。
+        complete = false;
       }
     }
     await _seedPouch(docs, known);
-    return known.values.toList();
+    return complete ? known.values.toList() : null;
   }
 
   Future<void> _seedPouch(

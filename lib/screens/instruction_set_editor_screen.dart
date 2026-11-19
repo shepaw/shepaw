@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../l10n/app_localizations.dart';
 import '../models/instruction_set.dart';
 import '../models/remote_agent.dart';
+import '../peer/services/peer_agent_ids.dart';
 import '../services/instruction_set_service.dart';
 import '../services/local_database_service.dart';
 import '../services/she_service.dart';
@@ -28,6 +29,9 @@ class InstructionSetEditorScreen extends StatefulWidget {
   /// 从当前对话打开时，主按钮是「填入当前对话」。
   final bool fillCurrentChat;
 
+  /// 当前聊天 Agent 的 Hub id；私有指令只有归它时才能填入当前会话。
+  final String? currentAgentId;
+
   /// 编辑态挂载 / 卸载。父级用它在执行前先落盘。
   final void Function(InstructionSetEditorScreenState state,
       {required bool active})? onEditorReady;
@@ -46,6 +50,7 @@ class InstructionSetEditorScreen extends StatefulWidget {
     this.item,
     this.embedded = false,
     this.fillCurrentChat = false,
+    this.currentAgentId,
     this.onEditorReady,
     this.onPersisted,
     this.onRun,
@@ -77,6 +82,14 @@ class InstructionSetEditorScreenState
   static const _autosaveDelay = Duration(milliseconds: 500);
 
   bool get _isEditing => _current != null;
+
+  /// 当前草稿能否直接填入当前会话：公共指令、或归当前 Agent 的私有指令。
+  bool get _canFillCurrent {
+    if (!widget.fillCurrentChat) return false;
+    final owner = _ownerId.trim();
+    if (owner.isEmpty) return true;
+    return owner == (widget.currentAgentId?.trim() ?? '');
+  }
 
   /// 新建还没落盘，且用户已经改过表单。离开时由父级询问是否放弃。
   bool get hasUnsavedNewDraft =>
@@ -247,13 +260,37 @@ class InstructionSetEditorScreenState
     }
   }
 
+  /// 指令里存的是 Hub agent id；本机行 id 只在选择器里用。
+  ///
+  /// 对端 Agent 在本机可能是名册卡片 UUID，而主机侧只认 Hub id，必须转换，
+  /// 否则「指定给这个 Agent」在主机上看不到这条指令。
+  String _hubIdOf(String localId) {
+    final id = localId.trim();
+    if (id.isEmpty || id == SheService.sheId) return id;
+    for (final agent in _agents) {
+      if (agent.id == id) return hubAgentIdOf(agent);
+    }
+    return hubAgentIdFromRaw(id);
+  }
+
+  String _localIdOf(String hubId) {
+    final id = hubId.trim();
+    if (id.isEmpty || id == SheService.sheId) return id;
+    for (final agent in _agents) {
+      if (agent.id == id || hubAgentIdOf(agent) == id) return agent.id;
+    }
+    return id;
+  }
+
   String _ownerName(AppLocalizations l10n) {
     if (_ownerId.trim().isEmpty) return l10n.instructionSet_public;
     final picked = _pickedName;
     if (picked != null && picked.isNotEmpty) return picked;
     if (_ownerId == SheService.sheId) return l10n.she_name;
     for (final agent in _agents) {
-      if (agent.id == _ownerId) return agent.name;
+      if (agent.id == _ownerId || hubAgentIdOf(agent) == _ownerId) {
+        return agent.name;
+      }
     }
     final snap = _current?.ownerAgentName ?? '';
     return snap.isNotEmpty ? snap : _ownerId;
@@ -265,7 +302,9 @@ class InstructionSetEditorScreenState
     if (picked != null) return picked;
     if (_ownerId == SheService.sheId) return SheService.sheAvatar;
     for (final agent in _agents) {
-      if (agent.id == _ownerId) return agent.avatar;
+      if (agent.id == _ownerId || hubAgentIdOf(agent) == _ownerId) {
+        return agent.avatar;
+      }
     }
     return '';
   }
@@ -277,15 +316,16 @@ class InstructionSetEditorScreenState
     final picked = await showJadeSlipAgentPicker(
       context,
       agents: _agents,
-      currentAgentId: _ownerId,
+      currentAgentId: _localIdOf(_ownerId),
       title: l10n.instructionSet_ownerLabel,
       includePublic: true,
     );
     if (picked == null || !mounted) return;
+    final hubId = _hubIdOf(picked.id);
     setState(() {
-      _ownerId = picked.id;
-      _pickedName = picked.id.isEmpty ? null : picked.name;
-      _pickedAvatar = picked.id.isEmpty ? null : picked.avatar;
+      _ownerId = hubId;
+      _pickedName = hubId.isEmpty ? null : picked.name;
+      _pickedAvatar = hubId.isEmpty ? null : picked.avatar;
     });
     if (widget.embedded && _current != null) _schedule();
   }
@@ -463,7 +503,7 @@ class InstructionSetEditorScreenState
                           foregroundColor: Colors.white,
                         ),
                         icon: const Icon(Icons.play_arrow_rounded, size: 20),
-                        label: Text(widget.fillCurrentChat
+                        label: Text(_canFillCurrent
                             ? l10n.instructionSet_fillCurrent
                             : l10n.instructionSet_run),
                       ),
@@ -510,11 +550,13 @@ class InstructionSetEditorScreenState
                             const SizedBox(height: 8),
                             Text(
                               widget.fillCurrentChat
-                                  ? (_current?.isPublic == true
-                                      ? l10n
-                                          .instructionSet_fillCurrentPublicHint
-                                      : l10n.instructionSet_fillCurrentHint(
-                                          owner))
+                                  ? (_canFillCurrent
+                                      ? (_ownerId.trim().isEmpty
+                                          ? l10n
+                                              .instructionSet_fillCurrentPublicHint
+                                          : l10n.instructionSet_fillCurrentHint(
+                                              owner))
+                                      : l10n.instructionSet_runHint)
                                   : l10n.instructionSet_createHint,
                               style: theme.textTheme.bodySmall
                                   ?.copyWith(color: muted),

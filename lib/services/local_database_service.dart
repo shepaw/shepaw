@@ -96,7 +96,7 @@ class LocalDatabaseService {
     final path = await PouchSqlite.openPath(PouchSqlite.mainDb);
     return await openDatabase(
       path,
-      version: 39,
+      version: 40,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -1001,6 +1001,23 @@ class LocalDatabaseService {
       } catch (e) {
         LoggerService().error(
           'Failed to add channels.session_origin (v39)',
+          tag: 'Migration',
+          error: e,
+        );
+      }
+    }
+
+    if (oldVersion < 40) {
+      // 版本 39 -> 40: 指令可见性语义版本。
+      // 旧行默认 0：`owner_agent_id` 只是生成者，读取时按公共处理。
+      try {
+        await db.execute(
+          'ALTER TABLE instruction_sets '
+          'ADD COLUMN visibility_version INTEGER NOT NULL DEFAULT 0',
+        );
+      } catch (e) {
+        LoggerService().error(
+          'Failed to add instruction_sets.visibility_version (v40)',
           tag: 'Migration',
           error: e,
         );

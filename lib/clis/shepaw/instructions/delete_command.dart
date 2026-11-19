@@ -24,13 +24,13 @@ class DeleteInstructionCommand extends CliCommand {
     if (name.isEmpty) {
       return {'error': 'Missing --name. Usage: $usage'};
     }
-    // 管理操作需要看到记录才能给出准确的权限提示；
-    // 可见性过滤只用于 list / get / run。
-    final item = await _service.getByName(name);
+    // 看不到的私有指令按不存在处理，不泄露存在性与归属。
+    final viewer = await instructionViewerId();
+    final item = await _service.getByName(name, viewerAgentId: viewer);
     if (item == null) {
       return {'error': 'Instruction not found: $name'};
     }
-    final denied = await instructionManageError(item);
+    final denied = await instructionManageError(item, delete: true);
     if (denied != null) return {'error': denied};
 
     await _service.delete(item.id);

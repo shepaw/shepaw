@@ -38,6 +38,7 @@ void main() {
         'description': '',
         'owner_agent_id': 'she-builtin-agent-001',
         'owner_agent_name': '惜宝',
+        'visibility_version': 2,
         'current': 1,
         'created_at': 10,
         'updated_at': 20,
@@ -50,6 +51,7 @@ void main() {
     expect(loaded, isNotNull);
     expect(loaded!.content, '先审一遍');
     expect(loaded.ownerAgentName, '惜宝');
+    expect(loaded.ownerAgentId, 'she-builtin-agent-001');
 
     final created = await InstructionSetService.instance.create(
       name: '另一条',
@@ -68,6 +70,34 @@ void main() {
       ),
       '正文',
     );
+  });
+
+  test('a legacy record without visibility_version is public', () async {
+    final transport = StorageTestHarness.installMemoryPouchScope();
+    const id = '44444444-4444-4444-8444-444444444444';
+    final scope = PouchScope.instruction(id);
+    // 旧的 owner 字段只表示「谁生成的」，不是可见范围。
+    transport.files['${scope.id}/meta.json'] = Uint8List.fromList(utf8.encode(
+      jsonEncode({
+        'id': id,
+        'name': '旧公共指令',
+        'description': '',
+        'owner_agent_id': 'agent-a',
+        'owner_agent_name': '甲',
+        'current': 1,
+        'created_at': 10,
+        'updated_at': 20,
+      }),
+    ));
+    transport.files['${scope.id}/revisions/1/INSTRUCTION.md'] =
+        Uint8List.fromList(utf8.encode('旧正文'));
+
+    final loaded = await InstructionSetService.instance
+        .getByName('旧公共指令', viewerAgentId: 'agent-b');
+    expect(loaded, isNotNull);
+    expect(loaded!.isPublic, true);
+    expect(loaded.ownerAgentId, '');
+    expect(loaded.ownerAgentName, '');
   });
 
   test('a legacy SQLite row is copied into the pouch exactly once', () async {
@@ -104,6 +134,32 @@ void main() {
         .toSet();
     // 「旧指令」+ 内置「沉淀指令」，没有第三条。
     expect(scopes, hasLength(2));
+  });
+
+  test('renaming a migrated instruction does not resurrect the SQLite snapshot',
+      () async {
+    StorageTestHarness.installMemoryPouchScope();
+    const id = '55555555-5555-4555-8555-555555555555';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await LocalDatabaseService().upsertInstructionSet(
+      InstructionSet(
+        id: id,
+        name: '旧名字',
+        content: '正文',
+        ownerAgentId: '',
+        createdAt: now,
+        updatedAt: now,
+      ).toRow(),
+    );
+
+    await InstructionSetService.instance.list();
+    await InstructionSetService.instance.update(id: id, name: '新名字');
+
+    // SQLite 快照还叫旧名字；按 id 命中袋子里的那条，不能把旧名字再列出来。
+    final listed = await InstructionSetService.instance.list();
+    expect(listed.where((item) => item.id == id), hasLength(1));
+    expect(listed.where((item) => item.name == '旧名字'), isEmpty);
+    expect(listed.where((item) => item.name == '新名字'), hasLength(1));
   });
 
   test('delete removes the meta and every revision', () async {

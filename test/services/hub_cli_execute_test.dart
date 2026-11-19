@@ -35,6 +35,33 @@ void main() {
       expect(flags.containsKey('channel'), isFalse);
     });
 
+    test('instructions keep --owner as a visibility parameter', () {
+      final flags = HubCliExecute.sanitizeFlags(
+        {
+          'name': '周报',
+          'content': '总结本周进展',
+          'owner': 'agent-1',
+          'agent_id': 'forged-agent',
+          'channel_id': 'forged-channel',
+        },
+        namespace: 'instructions',
+      );
+      // owner 是指令的可见范围，不是调用者身份，不能剥。
+      expect(flags['owner'], 'agent-1');
+      expect(flags['name'], '周报');
+      expect(flags.containsKey('agent_id'), isFalse);
+      expect(flags.containsKey('channel_id'), isFalse);
+    });
+
+    test('other namespaces still drop owner', () {
+      final flags = HubCliExecute.sanitizeFlags(
+        {'uri': 'pouch://runtime/d/a/x', 'owner': 'forged-owner'},
+        namespace: 'pouch',
+      );
+      expect(flags['uri'], 'pouch://runtime/d/a/x');
+      expect(flags.containsKey('owner'), isFalse);
+    });
+
     test('empty or non-map flags become {}', () {
       expect(HubCliExecute.sanitizeFlags(null), isEmpty);
       expect(HubCliExecute.sanitizeFlags('x'), isEmpty);

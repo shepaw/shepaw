@@ -164,8 +164,11 @@ class InstructionDocuments {
         name: name,
         description: _clean(item.description),
         content: content,
-        ownerAgentId: item.ownerAgentId,
-        ownerAgentName: item.ownerAgentName,
+        // 旧记录没有可见性标记：owner 是生成者，搬进袋子时按公共处理。
+        ownerAgentId:
+            item.hasExplicitVisibility ? item.ownerAgentId : '',
+        ownerAgentName:
+            item.hasExplicitVisibility ? item.ownerAgentName : '',
         id: item.id,
         createdAt: item.createdAt,
       );
@@ -177,8 +180,9 @@ class InstructionDocuments {
       id: existing.id,
       content: item.content,
       description: item.description,
-      ownerAgentId: item.ownerAgentId,
-      ownerAgentName: item.ownerAgentName,
+      ownerAgentId: item.hasExplicitVisibility ? item.ownerAgentId : '',
+      ownerAgentName:
+          item.hasExplicitVisibility ? item.ownerAgentName : '',
       clearDescription: item.description == null,
     );
     byName[updated.name] = updated;
@@ -279,6 +283,8 @@ class InstructionDocuments {
       'name': name,
       'owner_agent_id': ownerAgentId,
       'owner_agent_name': ownerAgentName,
+      // 旧版本没有这个字段，owner 只是生成者；从这里开始才表示可见范围。
+      'visibility_version': InstructionSet.currentVisibilityVersion,
       'current': current,
       'created_at': createdAt,
       'updated_at': updatedAt,
@@ -340,6 +346,10 @@ class InstructionDocuments {
     if (name.isEmpty) return null;
     final current = (meta['current'] as num?)?.toInt() ?? 1;
     final revision = current < 1 ? 1 : current;
+    final visibilityVersion =
+        (meta['visibility_version'] as num?)?.toInt() ?? 0;
+    final explicit =
+        visibilityVersion >= InstructionSet.currentVisibilityVersion;
     var content = '';
     if (includeContent) {
       final body = await _store.read(scope, 'revisions/$revision/$contentFile');
@@ -352,8 +362,12 @@ class InstructionDocuments {
       name: name,
       description: _clean(meta['description'] as String?),
       content: content,
-      ownerAgentId: (meta['owner_agent_id'] as String?)?.trim() ?? '',
-      ownerAgentName: (meta['owner_agent_name'] as String?) ?? '',
+      // 旧记录没有可见性标记：owner 是当时的生成者，按公共处理。
+      ownerAgentId:
+          explicit ? ((meta['owner_agent_id'] as String?)?.trim() ?? '') : '',
+      ownerAgentName:
+          explicit ? ((meta['owner_agent_name'] as String?) ?? '') : '',
+      visibilityVersion: visibilityVersion,
       createdAt: (meta['created_at'] as num?)?.toInt() ?? 0,
       updatedAt: (meta['updated_at'] as num?)?.toInt() ?? 0,
     );

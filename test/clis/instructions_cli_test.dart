@@ -130,10 +130,56 @@ void main() {
           'agent-b',
           () =>
               SaveInstructionCommand().execute({'name': 'x', 'content': 'v2'}));
+      // 看不到的私有指令按「不存在」处理，不泄露存在性和归属。
       expect(result['error'], isNotNull);
-      expect(result['error'] as String, contains('Permission denied'));
+      expect(result['error'] as String, contains('not found'));
       expect(
           (await InstructionSetService.instance.getByName('x'))!.content, 'v1');
+    });
+
+    test('saving again without --public keeps it private', () async {
+      await asAgent(
+          'agent-a',
+          () => SaveInstructionCommand().execute({
+                'name': 'x',
+                'content': 'v1',
+                'agent': 'agent-a',
+              }));
+      final result = await asAgent(
+          'agent-a',
+          () =>
+              SaveInstructionCommand().execute({'name': 'x', 'content': 'v2'}));
+      expect(result['success'], true);
+      expect(result['visibility'], 'private');
+      final loaded = await InstructionSetService.instance.getByName('x');
+      expect(loaded!.ownerAgentId, 'agent-a');
+    });
+
+    test('another agent can maintain a public instruction but not privatize it',
+        () async {
+      await asAgent(
+          'agent-a',
+          () =>
+              SaveInstructionCommand().execute({'name': 'p', 'content': 'v1'}));
+      final edited = await asAgent(
+          'agent-b',
+          () =>
+              SaveInstructionCommand().execute({'name': 'p', 'content': 'v2'}));
+      expect(edited['success'], true);
+      expect(edited['visibility'], 'public');
+
+      final grab = await asAgent(
+          'agent-b',
+          () => SaveInstructionCommand().execute({
+                'name': 'p',
+                'content': 'v3',
+                'agent': 'agent-b',
+              }));
+      expect(grab['error'], isNotNull);
+      expect(grab['error'] as String, contains('Permission denied'));
+      final loaded = await InstructionSetService.instance.getByName('p');
+      expect(loaded!.isPublic, true);
+      expect(loaded.content, 'v2');
     });
 
     test('missing flags return structured errors', () async {
@@ -164,6 +210,24 @@ void main() {
           (await InstructionSetService.instance.getByName('x'))!.content, 'v2');
     });
 
+    test('update without --public keeps it private', () async {
+      await asAgent(
+          'agent-a',
+          () => SaveInstructionCommand().execute({
+                'name': 'x',
+                'content': 'v1',
+                'agent': 'agent-a',
+              }));
+      final result = await asAgent(
+          'agent-a',
+          () => UpdateInstructionCommand()
+              .execute({'name': 'x', 'content': 'v2'}));
+      expect(result['success'], true);
+      expect(result['visibility'], 'private');
+      final loaded = await InstructionSetService.instance.getByName('x');
+      expect(loaded!.ownerAgentId, 'agent-a');
+    });
+
     test('She can update any instruction', () async {
       await asAgent(
           'agent-a',
@@ -192,7 +256,7 @@ void main() {
           () => UpdateInstructionCommand()
               .execute({'name': 'x', 'content': 'v2'}));
       expect(result['error'], isNotNull);
-      expect(result['error'] as String, contains('Permission denied'));
+      expect(result['error'] as String, contains('not found'));
     });
 
     test('non-owner agent cannot delete', () async {
@@ -206,8 +270,20 @@ void main() {
       final result = await asAgent(
           'agent-b', () => DeleteInstructionCommand().execute({'name': 'x'}));
       expect(result['error'], isNotNull);
-      expect(result['error'] as String, contains('Permission denied'));
+      expect(result['error'] as String, contains('not found'));
       expect(await InstructionSetService.instance.getByName('x'), isNotNull);
+    });
+
+    test('public instruction cannot be deleted by an agent', () async {
+      await asAgent(
+          'agent-a',
+          () =>
+              SaveInstructionCommand().execute({'name': 'p', 'content': 'v1'}));
+      final result = await asAgent(
+          'agent-b', () => DeleteInstructionCommand().execute({'name': 'p'}));
+      expect(result['error'], isNotNull);
+      expect(result['error'] as String, contains('Permission denied'));
+      expect(await InstructionSetService.instance.getByName('p'), isNotNull);
     });
 
     test('owner can delete', () async {

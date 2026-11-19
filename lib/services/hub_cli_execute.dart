@@ -28,12 +28,22 @@ class HubCliExecute {
 
   /// Strip forged identity fields. Store write already ignores them; this
   /// keeps them out of confirmation UI and logs as well.
-  static Map<String, dynamic> sanitizeFlags(Object? raw) {
+  ///
+  /// [namespace] 是命令命名空间。`instructions` 的 `--owner` 表示指令的可见
+  /// 范围（公共 / 指定 Agent），不是调用者身份，不能一起剥掉，否则 Agent
+  /// 保存私有指令会被静默改成公共。
+  static Map<String, dynamic> sanitizeFlags(
+    Object? raw, {
+    String namespace = '',
+  }) {
+    final keepOwner = namespace.trim() == 'instructions';
     final flags = <String, dynamic>{};
     if (raw is Map) {
       raw.forEach((key, value) {
         final k = key.toString();
-        if (ignoredIdentityFlags.contains(k)) return;
+        if (ignoredIdentityFlags.contains(k) && !(keepOwner && k == 'owner')) {
+          return;
+        }
         flags[k] = value;
       });
     }
@@ -197,7 +207,7 @@ class HubCliExecute {
       args: {
         'namespace': namespace,
         'subcommand': subcommand,
-        'flags': sanitizeFlags(params?['flags']),
+        'flags': sanitizeFlags(params?['flags'], namespace: namespace),
       },
       channelId: channelId,
       runtimeOwnerId: runtimeOwnerId,

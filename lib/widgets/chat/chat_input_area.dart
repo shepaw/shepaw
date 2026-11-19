@@ -295,11 +295,17 @@ class ChatInputAreaState extends State<ChatInputArea> {
   /// 避免每次点击都现扫储物袋导致明显卡顿。
   List<InstructionSet>? _instructionSummaries;
   String? _instructionCacheKey;
+  int _instructionCacheRevision = -1;
   Future<List<InstructionSet>>? _instructionPrefetch;
+  int _instructionLoadSeq = 0;
 
   /// 当前指令视图作用域：单聊按 Agent 过滤，群聊只看公共指令。
-  String get _instructionViewerKey =>
-      widget.isGroupMode ? 'group' : 'dm:${widget.agentId ?? ''}';
+  ///
+  /// 带上数据版本：别的页面 / CLI 改过指令后，旧缓存立即失效。
+  String get _instructionViewerKey {
+    final scope = widget.isGroupMode ? 'group' : 'dm:${widget.agentId ?? ''}';
+    return '$scope@${InstructionSetService.instance.revision}';
+  }
 
   String? get _effectiveFast => PeerModelsList(
         models: _peerModels,
@@ -340,6 +346,14 @@ class ChatInputAreaState extends State<ChatInputArea> {
     _reloginSub = PouchLoginKeeper.instance.relogged.listen((_) {
       if (!mounted) return;
       unawaited(_loadAgentControls());
+      // 重新登录后储物袋里的指令才是权威，SQLite 快照不能再拿来出菜单。
+      _instructionSummaries = null;
+      _instructionCacheKey = null;
+      _instructionCacheRevision = -1;
+      _instructionPrefetch = null;
+      if (_instructionEntryAvailable) {
+        unawaited(_loadInstructionSummaries());
+      }
     });
     // 手机刚登录时，惜宝还是本机那一行，模型注册表是空的。主机名单写回来
     // 之后她才变成主机惜宝，这里再要一次储物袋里的模型。
@@ -422,6 +436,7 @@ class ChatInputAreaState extends State<ChatInputArea> {
       // 可见范围变了，旧摘要不再适用。
       _instructionSummaries = null;
       _instructionCacheKey = null;
+      _instructionCacheRevision = -1;
       _instructionPrefetch = null;
       if (_instructionEntryAvailable) {
         unawaited(_loadInstructionSummaries());
@@ -954,25 +969,39 @@ class ChatInputAreaState extends State<ChatInputArea> {
     final key = _instructionViewerKey;
     if (_instructionCacheKey != key) {
       _instructionSummaries = null;
+      _instructionCacheRevision = -1;
       _instructionPrefetch = null;
     }
-    final pending = _instructionPrefetch;
-    if (pending != null) return pending;
     if (!force) {
       final cached = _instructionSummaries;
       if (cached != null) return cached;
+      final pending = _instructionPrefetch;
+      if (pending != null) return pending;
     }
-    final future = InstructionSetService.instance.listSummaries(
-      viewerAgentId: widget.isGroupMode ? null : widget.agentId,
-      publicOnly: widget.isGroupMode,
-    );
-    _instructionCacheKey = key;
-    _instructionPrefetch = future;
+    final seq = ++_instructionLoadSeq;
+    Future<List<InstructionSet>>? future;
     try {
+      final agentId = widget.agentId?.trim() ?? '';
+      // 群聊、以及 Agent 还没解析出来的单聊：只给公共指令，绝不把空 viewer
+      // 当成「管理员视角」把所有 Agent 的私有指令都列出来。
+      final publicOnly = widget.isGroupMode || agentId.isEmpty;
+      final viewerAgentId = publicOnly
+          ? null
+          : await InstructionSetService.instance.canonicalAgentId(agentId);
+      future = InstructionSetService.instance.listSummaries(
+        viewerAgentId: viewerAgentId,
+        publicOnly: publicOnly,
+      );
+      _instructionPrefetch = future;
       final list = await future;
-      if (mounted && _instructionCacheKey == key) {
+      if (mounted &&
+          seq == _instructionLoadSeq &&
+          _instructionViewerKey == key) {
         setState(() {
           _instructionSummaries = list;
+          _instructionCacheKey = key;
+          _instructionCacheRevision =
+              InstructionSetService.instance.revision;
         });
       }
       return list;
@@ -986,14 +1015,19 @@ class ChatInputAreaState extends State<ChatInputArea> {
   }
 
   /// 列出当前 Agent 可见的指令：公共指令 + 指定给当前 Agent 的私有指令。
-  /// 群聊里只列公共指令。选中后把正文填进输入框，由用户确认后再发。
+  /// 群聊里只列公共指令。选中后直接作为一条消息发出（正文不进输入框）。
   Future<void> _showInstructionMenu() async {
+    // 登录 / 配对刚变化时，缓存可能还是 SQLite 快照，先确认版本。
+    final liveRevision =
+        await InstructionSetService.instance.currentRevision();
+    if (!mounted) return;
     // 有缓存先出菜单，同时在后台刷新；没有缓存才等一次拉取。
-    final cached = _instructionCacheKey == _instructionViewerKey
+    final cached = _instructionCacheKey == _instructionViewerKey &&
+            _instructionCacheRevision == liveRevision
         ? _instructionSummaries
         : null;
     if (cached == null) {
-      await _loadInstructionSummaries();
+      await _loadInstructionSummaries(force: true);
     } else {
       unawaited(_loadInstructionSummaries(force: true));
     }
@@ -1011,8 +1045,12 @@ class ChatInputAreaState extends State<ChatInputArea> {
     final l10n = AppLocalizations.of(context);
     final colorScheme = Theme.of(context).colorScheme;
     final rawAgentId = widget.agentId?.trim() ?? '';
-    final agentId =
-        widget.isGroupMode || rawAgentId.isEmpty ? null : rawAgentId;
+    // 指令里存的是 Hub id；peer agent 的本地行 id 可能和 Hub id 不同，
+    // 分组和取正文都先换成同一个 id，否则「我的指令」分不出来。
+    final agentId = widget.isGroupMode || rawAgentId.isEmpty
+        ? null
+        : await InstructionSetService.instance.canonicalAgentId(rawAgentId);
+    if (!mounted) return;
     final mine = [
       for (final i in items)
         if (agentId != null && i.ownerAgentId == agentId) i,
@@ -1086,19 +1124,40 @@ class ChatInputAreaState extends State<ChatInputArea> {
       // 新建/管理后内容可能变了，下次打开重新拉。
       _instructionSummaries = null;
       _instructionCacheKey = null;
+      _instructionCacheRevision = -1;
+      _instructionPrefetch = null;
       widget.onCreateInstruction?.call();
       return;
     }
     final id = picked.substring('inst:'.length);
     final chosen = items.where((i) => i.id == id).firstOrNull;
     if (chosen == null) return;
-    // 摘要里没有正文，选中后再按 id 取一次。
+    // 摘要里没有正文，选中后再按 id 取一次。取不到或正文为空时绝不能
+    // 把空内容交给发送路径（那会静默什么都不发）。
+    final publicOnly = widget.isGroupMode || agentId == null;
+    final viewerAgentId = publicOnly ? null : agentId;
     final full = await InstructionSetService.instance.getById(
       chosen.id,
-      viewerAgentId: widget.isGroupMode ? null : widget.agentId,
+      viewerAgentId: viewerAgentId,
     );
     if (!mounted) return;
-    widget.onInstructionPicked?.call(full ?? chosen);
+    if (full == null ||
+        full.content.trim().isEmpty ||
+        (publicOnly && !full.isPublic)) {
+      // 菜单打开后指令被删 / 改成私有 / 读取失败：刷新缓存并提示。
+      _instructionSummaries = null;
+      _instructionCacheKey = null;
+      _instructionCacheRevision = -1;
+      _instructionPrefetch = null;
+      showTopToast(
+        context,
+        l10n.chat_instructionLoadFailed,
+        icon: Icons.error_outline,
+        color: Colors.red.shade400,
+      );
+      return;
+    }
+    widget.onInstructionPicked?.call(full);
   }
 
   Widget _buildMainModelChip() {

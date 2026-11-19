@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
 import '../models/instruction_set.dart';
+import '../peer/services/peer_agent_ids.dart';
 import '../service_locator.dart';
 import '../services/chat_navigation_service.dart';
 import '../services/chat_service.dart';
@@ -64,6 +65,9 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
   String? _selectedId;
   bool _creating = false;
 
+  /// 当前聊天 Agent 的 Hub id（指令里存的是 Hub id）。
+  String _currentAgentHubId = '';
+
   /// 同一次打开详情时保持不变，避免首次自动保存把编辑器拆掉。
   int _detailToken = 0;
   String? _hoveredId;
@@ -72,6 +76,17 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
   bool get _fillCurrent {
     final id = widget.channelId;
     return id != null && id.isNotEmpty;
+  }
+
+  /// 这条指令能不能直接填进当前会话。
+  ///
+  /// 公共指令可以；私有指令只有属于当前 Agent 时才可以。别的 Agent 的
+  /// 私有指令必须路由回它，不能发给当前会话里的 Agent。
+  bool _canFillCurrent(InstructionSet item) {
+    if (!_fillCurrent) return false;
+    if (item.isPublic) return true;
+    final current = _currentAgentHubId.trim();
+    return current.isNotEmpty && item.ownerAgentId == current;
   }
 
   @override
@@ -92,10 +107,16 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
   Future<void> _load() async {
     final items = await _service.list();
     final agents = await _db.getAllRemoteAgents();
+    final currentAgent = widget.agentId?.trim() ?? '';
+    final currentHubId = currentAgent.isEmpty
+        ? ''
+        : await _service.canonicalAgentId(currentAgent);
 
     final names = <String, String>{};
     for (final agent in agents) {
       names[agent.id] = agent.name;
+      // 指令里存 Hub id；名册卡片行 id 与它不是同一个值。
+      names[hubAgentIdOf(agent)] = agent.name;
     }
     for (final item in items) {
       if (item.ownerAgentId.trim().isEmpty) continue;
@@ -109,6 +130,7 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
     if (!mounted) return;
     setState(() {
       _items = items;
+      _currentAgentHubId = currentHubId;
       _ownerNames.addAll(names);
       if (!_creating &&
           _selectedId != null &&
@@ -315,6 +337,7 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
       item: _creating ? null : selected,
       embedded: true,
       fillCurrentChat: _fillCurrent,
+      currentAgentId: _currentAgentHubId.isEmpty ? null : _currentAgentHubId,
       onEditorReady: _setEditor,
       onPersisted: _onPersisted,
       onRun: _runInstruction,
@@ -430,7 +453,7 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
                       selected: item.id == _selectedId && !_creating,
                       showRun: wide &&
                           (_hoveredId == item.id || item.id == _selectedId),
-                      runLabel: _fillCurrent
+                      runLabel: _canFillCurrent(item)
                           ? l10n.instructionSet_fillCurrent
                           : l10n.instructionSet_run,
                       onHover: (hover) => setState(() {
@@ -494,7 +517,11 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
     final tracked = InstructionSetService.runPromptFor(item);
 
     final currentChannelId = widget.channelId;
-    if (currentChannelId != null && currentChannelId.isNotEmpty) {
+    // 只有公共指令和「属于当前 Agent 的私有指令」能填进当前会话。
+    // 别的 Agent 的私有指令必须路由回它，不能借当前会话发出去。
+    if (currentChannelId != null &&
+        currentChannelId.isNotEmpty &&
+        _canFillCurrent(item)) {
       getIt<ComposerDraftService>().setDraft(
         currentChannelId,
         tracked,
@@ -506,17 +533,21 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
       return;
     }
 
+    // 指令里存 Hub id；打开会话 / 派发要用本机行 id。
+    final localOwnerId = item.isPublic
+        ? SheService.sheId
+        : await _service.localAgentId(ownerId);
     final channelId =
-        await chatService.getLatestActiveChannelId(userId, ownerId) ??
-            chatService.generateChannelId(userId, ownerId);
+        await chatService.getLatestActiveChannelId(userId, localOwnerId) ??
+            chatService.generateChannelId(userId, localOwnerId);
 
     var ownerName = item.ownerAgentName;
     String? ownerAvatar;
-    if (ownerId == SheService.sheId) {
+    if (localOwnerId == SheService.sheId) {
       ownerName = l10n.she_name;
       ownerAvatar = SheService.sheAvatar;
     } else {
-      final agent = await _db.getRemoteAgentById(ownerId);
+      final agent = await _db.getRemoteAgentById(localOwnerId);
       ownerName = (ownerName.isNotEmpty ? ownerName : agent?.name) ?? ownerId;
       ownerAvatar = agent?.avatar;
     }
@@ -524,13 +555,13 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
     getIt<ComposerDraftService>().setDraft(
       channelId,
       tracked,
-      agentId: ownerId,
+      agentId: localOwnerId,
       instructionName: item.name,
     );
 
     await ChatNavigationService.instance.openChannel(
       channelId: channelId,
-      agentId: ownerId,
+      agentId: localOwnerId,
       agentName: ownerName,
       agentAvatar: ownerAvatar,
     );

@@ -11513,6 +11513,12 @@ abstract class AppLocalizations {
   /// **'公共指令'**
   String get chat_instructionPublic;
 
+  /// No description provided for @chat_instructionLoadFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'指令加载失败，请重试'**
+  String get chat_instructionLoadFailed;
+
   /// No description provided for @storage_settingsEntrySub.
   ///
   /// In zh, this message translates to:

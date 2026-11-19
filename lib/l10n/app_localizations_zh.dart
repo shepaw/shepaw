@@ -6297,6 +6297,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chat_instructionPublic => '公共指令';
 
   @override
+  String get chat_instructionLoadFailed => '指令加载失败，请重试';
+
+  @override
   String get storage_settingsEntrySub => '用量、回收站、快照与恢复';
 
   @override

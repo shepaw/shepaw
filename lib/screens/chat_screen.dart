@@ -1709,6 +1709,7 @@ class _ChatScreenState extends State<ChatScreen>
       pendingAttachments: <PendingAttachment>[],
       clearMessageController: () {},
       mentions: const [],
+      preserveReplyState: true,
     );
   }
 

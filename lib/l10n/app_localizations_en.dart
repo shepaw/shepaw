@@ -6553,6 +6553,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chat_instructionPublic => 'Public instructions';
 
   @override
+  String get chat_instructionLoadFailed =>
+      'Could not load the instruction. Please try again.';
+
+  @override
   String get storage_settingsEntrySub =>
       'Usage, recycle bin, snapshots and restore';
 

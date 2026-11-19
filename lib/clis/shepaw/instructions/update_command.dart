@@ -1,5 +1,8 @@
 import '../../cli_base.dart';
 import '../../../services/instruction_set_service.dart';
+import '../../../services/local_user_identity.dart';
+import '../../../services/she_service.dart';
+import '../chat/chat_agent_scope.dart';
 import 'instructions_namespace.dart';
 
 /// `shepaw instructions update --name <name> [--new-name <name>]`
@@ -31,10 +34,16 @@ class UpdateInstructionCommand extends CliCommand {
     final content = flags['content']?.trim();
     final desc = flags['desc'];
     final newName = flags['new-name']?.trim();
-    final requestedAgent = flags['agent']?.trim() ?? '';
-    final wantsPublic = flags.containsKey('public');
+    final requestedRaw = (flags['owner'] ?? flags['agent'])?.trim() ?? '';
+    final requestedAgent = requestedRaw.isEmpty
+        ? ''
+        : await instructionCanonicalOwner(requestedRaw);
+    // `instructionFlagEnabled(null)` 为 true；这里必须先确认 flag 真的传了，
+    // 否则「不传 --public」会被当成要求公开，把私有指令直接改公。
+    final wantsPublic =
+        flags.containsKey('public') && instructionFlagEnabled(flags['public']);
     if (wantsPublic && requestedAgent.isNotEmpty) {
-      return {'error': 'Use either --agent or --public, not both.'};
+      return {'error': 'Use either --agent/--owner or --public, not both.'};
     }
 
     if ((content == null || content.isEmpty) &&
@@ -48,11 +57,27 @@ class UpdateInstructionCommand extends CliCommand {
       };
     }
 
-    final item = await _service.getByName(name);
+    final viewer = await instructionViewerId();
+    final item = await _service.getByName(name, viewerAgentId: viewer);
     if (item == null) {
       return {'error': 'Instruction not found: $name'};
     }
-    final denied = await instructionManageError(item);
+    final actor = ChatAgentScope.agentId.trim();
+    final manager = actor.isEmpty ||
+        actor == SheService.sheId ||
+        actor == LocalUserIdentity.id;
+    if (!manager && requestedAgent.isNotEmpty) {
+      final self = await instructionCanonicalOwner(actor);
+      if (requestedAgent != self) {
+        return {'error': 'Cannot assign an instruction to another agent.'};
+      }
+    }
+    final changingVisibility =
+        (wantsPublic && !item.isPublic) || requestedAgent.isNotEmpty;
+    final denied = await instructionManageError(
+      item,
+      visibilityChange: changingVisibility,
+    );
     if (denied != null) return {'error': denied};
 
     String? nextOwner;
@@ -61,15 +86,20 @@ class UpdateInstructionCommand extends CliCommand {
     } else if (requestedAgent.isNotEmpty) {
       nextOwner = requestedAgent;
     }
+    String? nextOwnerName;
+    if (nextOwner != null) {
+      nextOwnerName = await instructionOwnerName(nextOwner);
+      if (nextOwnerName.isEmpty && nextOwner == item.ownerAgentId) {
+        nextOwnerName = item.ownerAgentName;
+      }
+    }
     final updated = await _service.update(
       id: item.id,
       name: newName?.isEmpty == true ? null : newName,
       description: desc,
       content: content,
       ownerAgentId: nextOwner,
-      ownerAgentName: nextOwner == null
-          ? null
-          : await instructionOwnerName(nextOwner),
+      ownerAgentName: nextOwnerName,
     );
     return {
       'success': true,

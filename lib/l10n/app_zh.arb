@@ -3738,6 +3738,7 @@
   "chat_instructionCurrentAgent": "当前 Agent 的指令",
   "chat_instructionOthers": "其他指令",
   "chat_instructionPublic": "公共指令",
+  "chat_instructionLoadFailed": "指令加载失败，请重试",
   "storage_settingsEntrySub": "用量、回收站、快照与恢复",
   "instructionSet_nameLabel": "指令名称",
   "instructionSet_descLabel": "指令描述（可选）",

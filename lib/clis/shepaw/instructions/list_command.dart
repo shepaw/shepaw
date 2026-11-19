@@ -1,6 +1,6 @@
 import '../../cli_base.dart';
 import '../../../services/instruction_set_service.dart';
-import '../chat/chat_agent_scope.dart';
+import 'instructions_namespace.dart';
 
 /// `shepaw instructions list [--owner <agent_id>]`
 ///
@@ -21,10 +21,14 @@ class ListInstructionsCommand extends CliCommand {
 
   @override
   Future<Map<String, dynamic>> execute(Map<String, String> flags) async {
-    final owner = flags['owner']?.trim();
+    // `--agent` 是主机 CLI 的别名，两边保持一致。
+    final rawOwner = (flags['owner'] ?? flags['agent'])?.trim() ?? '';
+    final owner = rawOwner.isEmpty
+        ? null
+        : await instructionCanonicalOwner(rawOwner);
     final list = await _service.list(
       ownerAgentId: owner,
-      viewerAgentId: ChatAgentScope.agentId,
+      viewerAgentId: await instructionViewerId(),
       includeContent: false,
     );
     return {
