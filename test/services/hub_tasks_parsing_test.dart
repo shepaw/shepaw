@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/peer/models/flow_models.dart';
 import 'package:shepaw/peer/services/hub_tasks.dart';
+import 'package:shepaw/peer/services/peer_connection.dart';
 
 void main() {
   test('HubTask 解析来源、执行方和结果', () {
@@ -40,6 +41,22 @@ void main() {
     expect(HubTasks.listFrame(status: 'done')['status'], 'done');
     expect(HubTasks.getFrame('tsk_1')['task_id'], 'tsk_1');
     expect(HubTasks.cancelFrame('tsk_1')['type'], 'task_cancel_req');
+  });
+
+  test('委派账本的请求与回帧都走 control 流', () {
+    // 回帧不在白名单里会被静默丢掉，HubTasks._request 等 10 秒超时，
+    // 「交出去的活」看板便一直报「主机没有回应」。三个回帧类型出自主机
+    // crates/api/src/she_tasks.rs，改协议时要同步这里和白名单。
+    for (final type in [
+      HubTasks.listFrame()['type'],
+      HubTasks.getFrame('tsk_1')['type'],
+      HubTasks.cancelFrame('tsk_1')['type'],
+      'task_list_resp',
+      'task_get_resp',
+      'task_cancel_resp',
+    ]) {
+      expect(PeerConnection.isControlFrameType(type), isTrue, reason: '$type');
+    }
   });
 
   test('FlowSummary 解析作者与归档', () {
