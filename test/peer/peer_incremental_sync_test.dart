@@ -775,6 +775,47 @@ void main() {
     });
   });
 
+  // 从抽屉进一条还在跑的工作流会话：本机可能有在途回合，但不能因此跳过
+  // 当前会话的 store-backed 历史同步，否则提问 / 流式占位都拉不回来。
+  group('shouldSkipHistoryForInflight', () {
+    test('后台会话有在途回合时跳过', () {
+      expect(
+        shouldSkipHistoryForInflight(
+          hasInflight: true,
+          isPrioritized: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('当前打开的会话有在途回合也不跳过', () {
+      expect(
+        shouldSkipHistoryForInflight(
+          hasInflight: true,
+          isPrioritized: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('没有在途回合时一律同步', () {
+      expect(
+        shouldSkipHistoryForInflight(
+          hasInflight: false,
+          isPrioritized: false,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldSkipHistoryForInflight(
+          hasInflight: false,
+          isPrioritized: true,
+        ),
+        isFalse,
+      );
+    });
+  });
+
   group('replyToIdInLocalForm', () {
     test('agent 会话的引用落成本机的 peerhist_ 形态', () {
       expect(replyToIdInLocalForm('u1', hostWrapsIds: true), 'peerhist_u1');

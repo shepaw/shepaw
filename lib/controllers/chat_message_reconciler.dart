@@ -500,4 +500,17 @@ class ChatMessageReconciler {
       pendingKeyMigrations: pendingKeyMigrations,
     );
   }
+
+  /// 从抽屉重建 ChatScreen 时，HubEventClient 的内存 live 表可能还没有这个
+  /// 回合（进程刚起、chunk 帧是在别的页面期间到的），但 DB 里已经有带
+  /// `status: streaming` 的 `hub-live-*` 行。只认内存表会整页空白。
+  /// 反过来，没有内存态、也没有 streaming 标记的旧占位不能挂成「正在输入」，
+  /// 否则回合早结束了 UI 还在转圈。
+  static bool shouldAdoptHubLivePlaceholder({
+    required bool mirrorLive,
+    required Map<String, dynamic>? metadata,
+  }) {
+    if (metadata?['finalized'] == true) return false;
+    return mirrorLive || metadata?['status'] == 'streaming';
+  }
 }

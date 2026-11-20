@@ -1723,17 +1723,31 @@ abstract class _ChatControllerBase extends ChangeNotifier
     return getIt<HubEventClient>().channelHasLiveTurn(channelId);
   }
 
-  /// 把别的设备发起的回合挂到本机流式气泡上：标题显示正在输入，正文随
+  /// 把别的设备 / 主机发起的回合挂到本机流式气泡上：标题显示正在输入，正文随
   /// 占位行增长。本机自己发起的回合已经占着 streaming，这里不抢。
+  ///
+  /// 从抽屉重建 ChatScreen 时，HubEventClient 的内存 live 表可能还没有这个回合
+  /// （进程刚起、或 chunk 帧是在别的页面期间到的），但 DB 里已经有带
+  /// `status: streaming` 的 `hub-live-*` 行。仅凭 `channelHasLiveTurn` 就直接
+  /// 返回会让这条会话整页空白，所以这里也认 DB 上的活占位。
   void _adoptHubLiveMirror() {
     if (isGroupMode) return;
     final channelId = currentChannelId;
-    if (channelId == null || !_hubChannelStillLive(channelId)) return;
+    if (channelId == null) return;
+    final mirrorLive = _hubChannelStillLive(channelId);
     Message? live;
     for (final message in messages) {
-      if (message.id.startsWith('hub-live-')) live = message;
+      if (!message.id.startsWith('hub-live-')) continue;
+      if (message.metadata?['finalized'] == true) continue;
+      live = message;
     }
     if (live == null) return;
+    if (!ChatMessageReconciler.shouldAdoptHubLivePlaceholder(
+      mirrorLive: mirrorLive,
+      metadata: live.metadata,
+    )) {
+      return;
+    }
     if (streaming.isActive &&
         !(streaming.messageId?.startsWith('hub-live-') ?? false)) {
       return;

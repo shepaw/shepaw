@@ -290,6 +290,17 @@ List<PeerRemoteSession> selectDirtySessions(
   return dirty;
 }
 
+/// 在途回合会不会挡住这轮 store-backed 历史同步。
+///
+/// 当前打开的会话即便本机有在途回合也要拉：从抽屉进一条没结束的工作流会话
+/// 时，提问和流式占位都还在主机会话库里，跳过就整页空白。`syncHistory` 自己
+/// 会保留本机在途回合的行（`_inflightPreserveIds`），不会把流式气泡冲掉。
+bool shouldSkipHistoryForInflight({
+  required bool hasInflight,
+  required bool isPrioritized,
+}) =>
+    hasInflight && !isPrioritized;
+
 /// 历史正文要拉哪些会话。关掉开关时，这个 agent 自己的官方终端 / IDE 会话不进这一轮。
 List<PeerRemoteSession> sessionsMirroredForHistory(
   List<PeerRemoteSession> sessions, {
@@ -7553,23 +7564,21 @@ class PeerAgentClientService {
             continue;
           }
         }
-        if (hasInflightForChannel(channelId)) {
+        // 只跳过后台会话：当前打开的会话即便有本机在途回合，也要把主机会话库
+        // 里的提问 / 流式占位拉回来（见 [shouldSkipHistoryForInflight]）。
+        final isPrioritized = prioritizeSessionId != null &&
+            session.sessionId == prioritizeSessionId;
+        if (shouldSkipHistoryForInflight(
+          hasInflight: hasInflightForChannel(channelId),
+          isPrioritized: isPrioritized,
+        )) {
           _log.info(
             'skip history sync for $channelId — inflight turn in progress',
             tag: _tag,
           );
-          if (prioritizeSessionId != null &&
-              session.sessionId == prioritizeSessionId) {
-            prioritizedDone = true;
-            if (onPrioritizedChannelDone != null) {
-              await onPrioritizedChannelDone(0);
-            }
-          }
           continue;
         }
         var notifiedFirstPage = false;
-        final isPrioritized = prioritizeSessionId != null &&
-            session.sessionId == prioritizeSessionId;
         final written = await syncHistory(
           peerId: peerId,
           remoteAgentId: remoteAgentId,

@@ -211,12 +211,14 @@ mixin _LoadOps on _ChatControllerBase {
             epoch: epoch,
             channelId: channelId,
             waitsForHost: false,
+            peerAgent: resolvedAgent,
           ));
         case ChatHostHistoryAction.pullAndWait:
           unawaited(_pullHostHistory(
             epoch: epoch,
             channelId: channelId,
             waitsForHost: true,
+            peerAgent: resolvedAgent,
           ));
       }
 
@@ -464,13 +466,31 @@ mixin _LoadOps on _ChatControllerBase {
   /// [waitsForHost] 表示这一趟挡着「还没有消息」空状态（[awaitingHostHistory]）：
   /// 本机是空的，主机那一页没回来之前不知道是真没有还是还没到。输入框不受影响，
   /// 它只跟本机加载绑定。
+  /// `psess_` 壳是主机同步下来的会话：正文在 AgentSessionStore，而不是惜宝的
+  /// ChatLog。`pouch_chat_read` 只查 ChatLog，拿它拉这类会话永远返回空页 ——
+  /// 从抽屉进一条还在跑的工作流会话就成了「一条消息都没有」（提问没镜像，
+  /// 最终回复又要等回合收尾才落库）。改走 `agent_session_history_req`。
+  bool _usesSyncedPeerHistory(String channelId, RemoteAgent? agent) =>
+      agent != null &&
+      agent.isPeerAgent &&
+      channelId.startsWith(kSyncedPeerSessionPrefix);
+
   Future<void> _pullHostHistory({
     required int epoch,
     required String channelId,
     required bool waitsForHost,
+    RemoteAgent? peerAgent,
   }) async {
     var released = !waitsForHost;
     try {
+      if (_usesSyncedPeerHistory(channelId, peerAgent)) {
+        await _mirrorSyncedPeerHistory(
+          epoch: epoch,
+          channelId: channelId,
+          agent: peerAgent!,
+        );
+        return;
+      }
       if (waitsForHost) {
         final preview = await chatService.readHostChannelMessages(
           channelId: channelId,
@@ -520,6 +540,34 @@ mixin _LoadOps on _ChatControllerBase {
         awaitingHostHistory = false;
         _notify();
       }
+    }
+  }
+
+  /// 首屏直接拉主机会话库（而不是惜宝 ChatLog），把提问 / 已落库的消息 /
+  /// 运行中的流式占位镜像回本机。之后主机再来 `message.created` 会走常规
+  /// 增量刷新，这里只负责「刚进页就有东西看」。
+  Future<void> _mirrorSyncedPeerHistory({
+    required int epoch,
+    required String channelId,
+    required RemoteAgent agent,
+  }) async {
+    final peerId = agent.sourcePeerId ?? '';
+    final remoteAgentId = agent.remoteAgentId ?? '';
+    if (peerId.isEmpty || remoteAgentId.isEmpty) return;
+    final written = await PeerAgentClientService.instance.syncHistory(
+      peerId: peerId,
+      remoteAgentId: remoteAgentId,
+      localAgentId: agent.id,
+      agentName: agent.name,
+      channelId: channelId,
+      userId: getUserId(),
+      userName: getUserName(),
+    );
+    if (!_hostHistoryStillCurrent(epoch, channelId)) return;
+    if (written > 0) {
+      await reloadMessagesFromDB();
+      _notify();
+      _emit(RequestScrollToBottomEvent(force: true));
     }
   }
 

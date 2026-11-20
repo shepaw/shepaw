@@ -1598,4 +1598,78 @@ void main() {
     expect(meta['collapsible_title'], 'Thinking');
     await incoming.close();
   });
+
+  // 工作流节点的分片是广播-only：App 在后台断连时连 turn.started 一起丢，
+  // 重连只回放 durable 的进度事件。占位行必须能按确定性 id 自己建出来，
+  // 否则从抽屉进这条没结束的会话还是一片空白。
+  test('message.updated 回放时按 id 建出运行中的流式占位', () async {
+    final db = LocalDatabaseService();
+    final suffix = DateTime.now().microsecondsSinceEpoch + 71;
+    final channelId = 'psess_flow_run_$suffix';
+    final agentId = 'agent-flow-$suffix';
+    final turnId = 'flow-run-$suffix-a1';
+    final placeholderId = 'hub-live-$turnId';
+
+    final incoming = StreamController<PeerControlEvent>.broadcast();
+    final client = HubEventClient(
+      events: incoming.stream,
+      send: (_, __) async => true,
+      seqStore: MemoryHubSeqStore(),
+      fingerprintOf: (_) async => 'fp-flow-$suffix',
+    );
+    client.start();
+    addTearDown(client.dispose);
+
+    Map<String, dynamic> progress(String content, int seq) => {
+          'seq': seq,
+          'kind': 'message.updated',
+          'channel_id': channelId,
+          'agent_id': agentId,
+          'data': {
+            'id': placeholderId,
+            'channel_id': channelId,
+            'agent_id': agentId,
+            'session_id': 'flow_run_$suffix',
+            'turn_id': turnId,
+            'content': content,
+            'metadata': {'status': 'streaming'},
+          },
+        };
+
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {'type': 'hub_event', 'event': progress('正在写第一段…', 1)},
+    ));
+    Map<String, dynamic>? row;
+    for (var i = 0; i < 40; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      row = await db.getMessageById(placeholderId);
+      if (row != null) break;
+    }
+    expect(row, isNotNull, reason: 'turn.started 丢了也要能建出流式占位');
+    expect(row!['content'], '正在写第一段…');
+    expect(row['channel_id'], channelId);
+    expect(row['sender_type'], 'agent');
+    final meta = jsonDecode(row['metadata'] as String) as Map<String, dynamic>;
+    expect(meta['status'], 'streaming');
+
+    // 后续进度带的是整段正文，同一个 id 覆盖，不能多出第二条气泡。
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {
+        'type': 'hub_event',
+        'event': progress('正在写第一段…第二段', 2),
+      },
+    ));
+    Map<String, dynamic>? updated;
+    for (var i = 0; i < 40; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      updated = await db.getMessageById(placeholderId);
+      if (updated?['content'] == '正在写第一段…第二段') break;
+    }
+    expect(updated?['content'], '正在写第一段…第二段');
+    final rows = await db.getChannelMessages(channelId);
+    expect(rows.where((r) => r['id'] == placeholderId).length, 1);
+    await incoming.close();
+  });
 }

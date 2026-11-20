@@ -668,4 +668,50 @@ void main() {
       );
     });
   });
+
+  group('shouldAdoptHubLivePlaceholder', () {
+    test('内存里有活回合时采用占位', () {
+      expect(
+        ChatMessageReconciler.shouldAdoptHubLivePlaceholder(
+          mirrorLive: true,
+          metadata: const {'status': 'streaming'},
+        ),
+        isTrue,
+      );
+    });
+
+    test('内存里没有活回合，但 DB 行还在 streaming 时也采用（抽屉进页）', () {
+      expect(
+        ChatMessageReconciler.shouldAdoptHubLivePlaceholder(
+          mirrorLive: false,
+          metadata: const {'status': 'streaming'},
+        ),
+        isTrue,
+      );
+    });
+
+    test('已收尾的旧占位不再挂成正在输入', () {
+      expect(
+        ChatMessageReconciler.shouldAdoptHubLivePlaceholder(
+          mirrorLive: true,
+          metadata: const {'finalized': true},
+        ),
+        isFalse,
+      );
+      expect(
+        ChatMessageReconciler.shouldAdoptHubLivePlaceholder(
+          mirrorLive: false,
+          metadata: const {'finalized': true, 'status': 'streaming'},
+        ),
+        isFalse,
+      );
+      expect(
+        ChatMessageReconciler.shouldAdoptHubLivePlaceholder(
+          mirrorLive: false,
+          metadata: null,
+        ),
+        isFalse,
+      );
+    });
+  });
 }

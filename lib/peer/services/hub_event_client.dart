@@ -1044,7 +1044,7 @@ class HubEventClient {
       case 'message.created':
         await _insertMessage(peerId, event);
       case 'message.updated':
-        await _updateMessage(event);
+        await _updateMessage(peerId, event);
       case 'channel.read':
         await _onChannelRead(event);
       case 'turn.started':
@@ -1716,16 +1716,51 @@ class HubEventClient {
     await db.updateMessageMetadata(messageId, merged);
   }
 
-  Future<void> _updateMessage(HubEvent event) async {
+  Future<void> _updateMessage(String peerId, HubEvent event) async {
     final id = event.data['id'] as String? ?? '';
     if (id.isEmpty || !getIt.isRegistered<LocalDatabaseService>()) return;
     final content = event.data['content'];
     final metadata = event.data['metadata'];
     if (content is! String) return;
     final db = getIt<LocalDatabaseService>();
+    final existing = await db.getMessageById(id);
+    var notifyChannel = existing?['channel_id'] as String? ?? '';
+    if (existing == null && id.startsWith(liveTurnPlaceholderPrefix)) {
+      // 工作流节点 / 主机自发回合的流式进度是 durable 的：App 在后台断连时
+      // 会连同 turn.started 一起错过，重连回放到这里时占位行还不存在。进度
+      // 事件带的是整段已累计正文，按确定性 id 建行即可，不必等分片重放。
+      final target = await _resolveHubTarget(
+        peerId,
+        event,
+        fallbackSenderId: event.agentId,
+      );
+      final channelId =
+          target.channelId.isEmpty ? event.channelId : target.channelId;
+      if (channelId.isEmpty) return;
+      await db.createMessage(
+        id: id,
+        channelId: channelId,
+        senderId: target.senderId.isEmpty ? event.agentId : target.senderId,
+        senderType: 'agent',
+        senderName: target.senderName,
+        content: content,
+        metadata: metadata is Map
+            ? Map<String, dynamic>.from(metadata)
+            : const {'status': 'streaming'},
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+      _markPlaceholderChannel(channelId);
+      final turnId = id.substring(liveTurnPlaceholderPrefix.length);
+      _liveChannels.putIfAbsent(turnId, () => channelId);
+      final buffered = _liveBuffers[turnId] ?? '';
+      if (content.length > buffered.length) {
+        _liveBuffers[turnId] = content;
+      }
+      _notify(channelId);
+      return;
+    }
     var next = metadata is Map ? Map<String, dynamic>.from(metadata) : null;
     if (next != null) {
-      final existing = await db.getMessageById(id);
       next = metadataPreservingProgress(
         incoming: next,
         existingMetadataJson: existing?['metadata'] as String?,
@@ -1736,7 +1771,29 @@ class HubEventClient {
       content: content,
       metadata: next,
     );
-    if (event.channelId.isNotEmpty) _notify(event.channelId);
+    if (id.startsWith(liveTurnPlaceholderPrefix)) {
+      _markPlaceholderChannel(notifyChannel);
+      final turnId = id.substring(liveTurnPlaceholderPrefix.length);
+      final rowChannel = notifyChannel.isNotEmpty
+          ? notifyChannel
+          : event.channelId;
+      if (rowChannel.isNotEmpty) {
+        _liveChannels.putIfAbsent(turnId, () => rowChannel);
+      }
+      // durable 进度带的是「从回合开头算起」的整段正文。本机若是从中途才
+      // 接上裸分片，内存缓冲比它短；不对齐的话下一片 chunk 会用短缓冲覆盖
+      // 已经补回来的完整正文。反过来在线设备的 live 缓冲可能比节流后的
+      // durable 事件快一拍，所以用较长的一份，绝不把已出字截回去。
+      final buffered = _liveBuffers[turnId] ?? '';
+      if (content.length > buffered.length) {
+        _liveBuffers[turnId] = content;
+      }
+    }
+    if (notifyChannel.isNotEmpty) {
+      _notify(notifyChannel);
+    } else if (event.channelId.isNotEmpty) {
+      _notify(event.channelId);
+    }
   }
 
   Future<void> _onTurnStarted(String peerId, HubEvent event) async {
