@@ -1723,26 +1723,21 @@ class HubEventClient {
     final metadata = event.data['metadata'];
     if (content is! String) return;
     final db = getIt<LocalDatabaseService>();
-    // 每代第一条（emitted=1）是无条件重置点，见下方正文对齐的注释。
-    final resetGeneration = event.data['emitted'] == 1;
     final isPlaceholder = id.startsWith(liveTurnPlaceholderPrefix);
     final turnId = isPlaceholder
         ? id.substring(liveTurnPlaceholderPrefix.length)
         : '';
-    if (isPlaceholder) {
-      if (resetGeneration) {
-        // 瞬态重试复用 turn_id：新一代要先把上一代的 settled 标记清掉，
-        // 否则后续裸 chunk 会被 _isSettledFlowTurn 整批丢弃。
-        _reactivateSettledTurn(turnId);
-      } else if (_isSettledFlowTurn(turnId)) {
-        // 回合已收尾（idle finalize / 最终回复）之后的迟到进度不许重建
-        // 幽灵 streaming 占位。
-        return;
-      }
+    if (isPlaceholder && _isSettledFlowTurn(turnId)) {
+      // 回放到这里时回合可能早就结束了：最终回复已把占位删掉，或兜底
+      // finalize 已标 settled。不能再建一条新的 status: streaming 幽灵气泡。
+      // 也不要用「每代首条」当重置信号 —— durable 事件只写日志、30s 后才
+      // 补拉，在线设备回放它时本机正文往往已经更长，无条件重置会把已出字
+      // 的全文退回成第一片。
+      return;
     }
     final existing = await db.getMessageById(id);
     var notifyChannel = existing?['channel_id'] as String? ?? '';
-    if (existing == null && id.startsWith(liveTurnPlaceholderPrefix)) {
+    if (existing == null && isPlaceholder) {
       // 工作流节点 / 主机自发回合的流式进度是 durable 的：App 在后台断连时
       // 会连同 turn.started 一起错过，重连回放到这里时占位行还不存在。进度
       // 事件带的是整段已累计正文，按确定性 id 建行即可，不必等分片重放。
@@ -1769,7 +1764,7 @@ class HubEventClient {
       _markPlaceholderChannel(channelId);
       _liveChannels.putIfAbsent(turnId, () => channelId);
       final buffered = _liveBuffers[turnId] ?? '';
-      if (resetGeneration || content.length > buffered.length) {
+      if (content.length > buffered.length) {
         _liveBuffers[turnId] = content;
       }
       // 回放时可能从没收到过裸 chunk，兜底计时器同样要装，否则这行会永久
@@ -1788,12 +1783,10 @@ class HubEventClient {
     // durable 进度是「到发事件那一刻为止」的快照，节流会让它落后于在线设备
     // 已经刷进 DB 的正文；旧版主机还可能只发截断后的尾部。一律用较长的一份，
     // 绝不把已经出字的正文往回覆盖。
-    // 例外：每代第一条（emitted=1）是无条件重置点。瞬态重试复用同一个
-    // turn_id，新一代正文比旧代短，只比长度会把两代拼进同一条气泡。
     final existingContent = existing?['content'] as String? ?? '';
     await db.updateMessage(
       messageId: id,
-      content: resetGeneration || content.length > existingContent.length
+      content: content.length > existingContent.length
           ? content
           : existingContent,
       metadata: next,
@@ -1811,7 +1804,7 @@ class HubEventClient {
       // 已经补回来的完整正文。反过来在线设备的 live 缓冲可能比节流后的
       // durable 事件快一拍，所以用较长的一份。
       final buffered = _liveBuffers[turnId] ?? '';
-      if (resetGeneration || content.length > buffered.length) {
+      if (content.length > buffered.length) {
         _liveBuffers[turnId] = content;
       }
       // 只收到 durable 进度、从没收到裸 chunk 的回合（后台断连、events_sync

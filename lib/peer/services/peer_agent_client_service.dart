@@ -6553,6 +6553,13 @@ class PeerAgentClientService {
     return page.messages;
   }
 
+  /// 回包只带 `agent_id + session_id`，不带 cursor / peerId。同一会话在任意
+  /// 时刻只能有一个 history 请求在飞，否则两个不同 cursor 的响应会互相错投，
+  /// 后一页按前一页的 `from` 生成 `peerhist_*` id、写错游标。
+  /// 用「链尾 Future」而不是「等前一个 completer」：三路并发时，后者会让
+  /// 多个等待方同时醒来并互相覆盖 `_pendingHistory`。
+  final Map<String, Future<void>> _historyRequestTails = {};
+
   /// [PeerHistoryPage.completed] 为 false 表示请求没发出或超时，和「远端确实没有正文」分开。
   Future<PeerHistoryPage> _fetchHistory({
     required String peerId,
@@ -6560,20 +6567,32 @@ class PeerAgentClientService {
     required String sessionId,
     String? cursor,
     int? limit,
+  }) {
+    final key = '$remoteAgentId::$sessionId';
+    final previous = _historyRequestTails[key] ?? Future<void>.value();
+    final page = previous.catchError((Object _) {}).then(
+          (_) => _fetchHistoryNow(
+            peerId: peerId,
+            remoteAgentId: remoteAgentId,
+            sessionId: sessionId,
+            cursor: cursor,
+            limit: limit,
+          ),
+        );
+    // 链尾只记「这一趟什么时候结束」，不携带结果；下一趟排在它之后。
+    _historyRequestTails[key] =
+        page.then<void>((_) {}).catchError((Object _) {});
+    return page;
+  }
+
+  Future<PeerHistoryPage> _fetchHistoryNow({
+    required String peerId,
+    required String remoteAgentId,
+    required String sessionId,
+    String? cursor,
+    int? limit,
   }) async {
     final key = '$remoteAgentId::$sessionId';
-    // 回包只带 agent_id + session_id，不带 cursor / peerId。两个不同 cursor 的
-    // 并发请求（折叠组 fetchFolderSessionHistory 与 syncHistory 各发一趟）若
-    // 共用一个 completer，后一页会按前一页的 from 生成 peerhist_* id、写错游标。
-    // 同会话改成先等前一趟收完再发，而不是复用它的 future。
-    final previous = _pendingHistory[key];
-    if (previous != null) {
-      try {
-        await previous.future.timeout(const Duration(seconds: 45));
-      } catch (_) {
-        // 前一趟超时/失败也继续，别把这一趟永久堵住。
-      }
-    }
     final completer = Completer<PeerHistoryPage>();
     _pendingHistory[key] = completer;
     final payload = <String, dynamic>{
@@ -7757,8 +7776,10 @@ class PeerAgentClientService {
   /// or -1 when the request failed and should be retried.
   ///
   /// [onFirstPageDone] runs after the first page is applied, before later pages.
-  /// 共用 flight 的「后到一趟」也要补上自己的 `sessionUpdatedAt` / 首屏回调，
-  /// 否则增量同步拿到的新 updatedAt 不会落库、ChatScreen 的首屏刷新也会漏。
+  /// 共用 flight 的「后到一趟」只补 `sessionUpdatedAt`：它拿到的 written 是整趟
+  /// 累计，不是第一页的写入数；再补一次 onFirstPageDone 会让
+  /// syncAgentIncremental 的回调被调两次、且语义错乱。首屏刷新由调用方自己的
+  /// `notifiedFirstPage == false` 兜底分支负责。
   Future<int> syncHistory({
     required String peerId,
     required String remoteAgentId,
@@ -7778,9 +7799,6 @@ class PeerAgentClientService {
       final written = await running;
       if (sessionUpdatedAt != null) {
         await _db.setChannelUpdatedAt(channelId, sessionUpdatedAt);
-      }
-      if (onFirstPageDone != null) {
-        await onFirstPageDone(written);
       }
       return written;
     }

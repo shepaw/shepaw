@@ -1745,8 +1745,8 @@ void main() {
     final row = await db.getMessageById(placeholderId);
     expect(row?['content'], fullText, reason: '落后/截断的快照不能盖掉全文');
 
-    // 但新一代的首条（emitted=1）必须无条件重置：瞬态重试复用 turn_id，
-    // 新代正文比旧代短，只比长度会把两代拼进同一条气泡。
+    // 反过来，真正更长的新快照必须能推进正文（否则「较长者胜」会写成
+    // 永远不动，测试就假绿了）。
     incoming.add(PeerControlEvent(
       peerId: 'peer-1',
       data: {
@@ -1762,8 +1762,7 @@ void main() {
             'agent_id': agentId,
             'session_id': 'flow_tail_$suffix',
             'turn_id': 'flow-tail-$suffix-a1',
-            'emitted': 1,
-            'content': '新一代开头',
+            'content': '$fullText又出了一段',
             'metadata': {'status': 'streaming'},
           },
         },
@@ -1774,14 +1773,14 @@ void main() {
       if ((store.values['fp-tail-$suffix'] ?? 0) >= 2) break;
     }
     expect((store.values['fp-tail-$suffix'] ?? 0) >= 2, isTrue);
-    final resetRow = await db.getMessageById(placeholderId);
-    expect(resetRow?['content'], '新一代开头');
+    final grownRow = await db.getMessageById(placeholderId);
+    expect(grownRow?['content'], '$fullText又出了一段');
     await incoming.close();
   });
 
-  // 回合收尾后的迟到进度不能重建幽灵占位；但瞬态重试的新一代首条
-  // (emitted=1) 必须能把 settled 标记重新激活。
-  test('已收尾回合的迟到进度不重建占位，新一代首条可以重新激活', () async {
+  // durable 事件只写日志、30 秒后才补拉。回合早已收尾时回放它们不能重建
+  // 幽灵 streaming 占位，否则重进页面会一直「正在输入」。
+  test('已收尾回合的迟到进度不重建幽灵占位', () async {
     final db = LocalDatabaseService();
     final suffix = DateTime.now().microsecondsSinceEpoch + 79;
     final channelId = 'psess_flow_settled_$suffix';
@@ -1845,6 +1844,8 @@ void main() {
       reason: '已收尾的回合不能再被旧进度重建占位',
     );
 
+    // 再补一条更晚的进度也一样：settled 是持久依据，不能靠「这一条来得晚」
+    // 就把气泡复活。
     incoming.add(PeerControlEvent(
       peerId: 'peer-1',
       data: {
@@ -1855,8 +1856,7 @@ void main() {
           'agent_id': agentId,
           'session_id': 'flow_settled_$suffix',
           'turn_id': turnId,
-          'emitted': 1,
-          'content': '新一代',
+          'content': '又一条迟到进度',
           'metadata': {'status': 'streaming'},
         }),
       },
@@ -1865,9 +1865,8 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 10));
       if ((store.values['fp-settled-$suffix'] ?? 0) >= 3) break;
     }
-    final row = await db.getMessageById(placeholderId);
-    expect(row, isNotNull, reason: '新一代首条要能重新激活并建占位');
-    expect(row?['content'], '新一代');
+    expect((store.values['fp-settled-$suffix'] ?? 0) >= 3, isTrue);
+    expect(await db.getMessageById(placeholderId), isNull);
     await incoming.close();
   });
 }
