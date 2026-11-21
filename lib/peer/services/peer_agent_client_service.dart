@@ -290,6 +290,25 @@ List<PeerRemoteSession> selectDirtySessions(
   return dirty;
 }
 
+/// 首屏历史该走主机会话库（`agent_session_history_req`）还是惜宝 ChatLog
+/// （`pouch_chat_read`）。
+///
+/// 判定只看频道形态，不看 agent 是不是 peer agent：`psess_` 本身就是「主机同步
+/// 下来的会话壳」，正文一律在 `AgentSessionStore`。惜宝 flow 节点会话
+/// （`psess_flow_<tag>_she`）也是这种壳，但内置惜宝不是 peer agent —— 用
+/// `isPeerAgent` 当条件会把它漏回 ChatLog，而 ChatLog 里根本没有节点会话，
+/// 从抽屉进去依旧一片空白。
+///
+/// 只认「工作流节点」和「DM」两类：群 / IDE / 委派 / `part-flow-` 占位行仍走
+/// 原来的 `readHostChannelMessages` 或 `agent_group_view_req`。主机会话库对
+/// 那些会话返回的是只读页（甚至空正文），让 store-backed 的整表重装盖掉
+/// ChatLog 已有的合并视图反而会变差。
+bool usesSyncedPeerHistoryChannel(String channelId) {
+  if (!channelId.startsWith(kSyncedPeerSessionPrefix)) return false;
+  final bare = channelId.substring(kSyncedPeerSessionPrefix.length);
+  return bare.startsWith('flow_') || bare.startsWith('dm_');
+}
+
 /// 在途回合会不会挡住这轮 store-backed 历史同步。
 ///
 /// 当前打开的会话即便本机有在途回合也要拉：从抽屉进一条没结束的工作流会话
@@ -6543,8 +6562,17 @@ class PeerAgentClientService {
     int? limit,
   }) async {
     final key = '$remoteAgentId::$sessionId';
-    if (_pendingHistory.containsKey(key)) {
-      return _pendingHistory[key]!.future;
+    // 回包只带 agent_id + session_id，不带 cursor / peerId。两个不同 cursor 的
+    // 并发请求（折叠组 fetchFolderSessionHistory 与 syncHistory 各发一趟）若
+    // 共用一个 completer，后一页会按前一页的 from 生成 peerhist_* id、写错游标。
+    // 同会话改成先等前一趟收完再发，而不是复用它的 future。
+    final previous = _pendingHistory[key];
+    if (previous != null) {
+      try {
+        await previous.future.timeout(const Duration(seconds: 45));
+      } catch (_) {
+        // 前一趟超时/失败也继续，别把这一趟永久堵住。
+      }
     }
     final completer = Completer<PeerHistoryPage>();
     _pendingHistory[key] = completer;
@@ -7707,6 +7735,18 @@ class PeerAgentClientService {
     return false;
   }
 
+  /// 同一会话正在跑的 `syncHistory`。首屏（`ChatController._pullHostHistory`）
+  /// 和 `syncAgentIncremental` 会几乎同时拉同一条会话；两趟各自按自己那一页的
+  /// `remoteIds` 删行，后完成的会把先完成的 `peerhist_*` 行整批删掉。共用一个
+  /// Future 后只有一趟真正发请求 / 写库，另一趟拿同一个结果。
+  final Map<String, Future<int>> _syncHistoryFlights = {};
+
+  void _removeSyncHistoryFlight(String key, Future<int> future) {
+    if (identical(_syncHistoryFlights[key], future)) {
+      _syncHistoryFlights.remove(key);
+    }
+  }
+
   /// Pull a synced session's transcript from the remote and mirror it locally.
   ///
   /// A stored cursor pulls only the previous tail plus new messages. No cursor
@@ -7717,6 +7757,8 @@ class PeerAgentClientService {
   /// or -1 when the request failed and should be retried.
   ///
   /// [onFirstPageDone] runs after the first page is applied, before later pages.
+  /// 共用 flight 的「后到一趟」也要补上自己的 `sessionUpdatedAt` / 首屏回调，
+  /// 否则增量同步拿到的新 updatedAt 不会落库、ChatScreen 的首屏刷新也会漏。
   Future<int> syncHistory({
     required String peerId,
     required String remoteAgentId,
@@ -7730,6 +7772,51 @@ class PeerAgentClientService {
   }) async {
     final remoteSessionId =
         remoteSessionIdFromChannelId(channelId) ?? channelId;
+    final key = '$peerId::$remoteAgentId::$remoteSessionId';
+    final running = _syncHistoryFlights[key];
+    if (running != null) {
+      final written = await running;
+      if (sessionUpdatedAt != null) {
+        await _db.setChannelUpdatedAt(channelId, sessionUpdatedAt);
+      }
+      if (onFirstPageDone != null) {
+        await onFirstPageDone(written);
+      }
+      return written;
+    }
+    final future = _syncHistoryRun(
+      peerId: peerId,
+      remoteAgentId: remoteAgentId,
+      localAgentId: localAgentId,
+      agentName: agentName,
+      channelId: channelId,
+      userId: userId,
+      userName: userName,
+      sessionUpdatedAt: sessionUpdatedAt,
+      onFirstPageDone: onFirstPageDone,
+      remoteSessionId: remoteSessionId,
+    );
+    _syncHistoryFlights[key] = future;
+    unawaited(future.then<void>(
+      (_) => _removeSyncHistoryFlight(key, future),
+      onError: (Object _, StackTrace __) =>
+          _removeSyncHistoryFlight(key, future),
+    ));
+    return future;
+  }
+
+  Future<int> _syncHistoryRun({
+    required String peerId,
+    required String remoteAgentId,
+    required String localAgentId,
+    required String agentName,
+    required String channelId,
+    required String userId,
+    required String userName,
+    required DateTime? sessionUpdatedAt,
+    required Future<void> Function(int written)? onFirstPageDone,
+    required String remoteSessionId,
+  }) async {
     final keepLocalRead = await _hasPendingReadFor(channelId);
     final stored = await _db.getPeerHistoryCursor(channelId);
     final hasMirrored = await _db.channelHasPeerhistMessages(channelId);

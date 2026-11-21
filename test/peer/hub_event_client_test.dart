@@ -1672,4 +1672,202 @@ void main() {
     expect(rows.where((r) => r['id'] == placeholderId).length, 1);
     await incoming.close();
   });
+
+  // 节流的 durable 进度会落后于在线设备已刷进库的正文；旧版主机还可能只发
+  // 截断后的尾部。短快照绝不能把已经出字的正文往回覆盖。
+  test('message.updated 的落后快照不回退已落库的流式正文', () async {
+    final db = LocalDatabaseService();
+    final suffix = DateTime.now().microsecondsSinceEpoch + 73;
+    final channelId = 'psess_flow_tail_$suffix';
+    final agentId = 'agent-tail-$suffix';
+    final placeholderId = 'hub-live-flow-tail-$suffix-a1';
+
+    await db.createChannel(
+      Channel.withMemberIds(
+        id: channelId,
+        name: 'Running',
+        type: 'dm',
+        memberIds: ['user', agentId],
+        isPrivate: true,
+      ),
+      'user',
+    );
+    final fullText = '完整回答的前半段。' * 40;
+    await db.createMessage(
+      id: placeholderId,
+      channelId: channelId,
+      senderId: agentId,
+      senderType: 'agent',
+      senderName: 'A',
+      content: fullText,
+      metadata: const {'status': 'streaming'},
+    );
+
+    final incoming = StreamController<PeerControlEvent>.broadcast();
+    final store = MemoryHubSeqStore();
+    final client = HubEventClient(
+      events: incoming.stream,
+      send: (_, __) async => true,
+      seqStore: store,
+      fingerprintOf: (_) async => 'fp-tail-$suffix',
+    );
+    client.start();
+    addTearDown(client.dispose);
+
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {
+        'type': 'hub_event',
+        'event': {
+          'seq': 1,
+          'kind': 'message.updated',
+          'channel_id': channelId,
+          'agent_id': agentId,
+          'data': {
+            'id': placeholderId,
+            'channel_id': channelId,
+            'agent_id': agentId,
+            'session_id': 'flow_tail_$suffix',
+            'turn_id': 'flow-tail-$suffix-a1',
+            'content': '只剩半截的尾部',
+            'metadata': {'status': 'streaming'},
+          },
+        },
+      },
+    ));
+    // 游标写入说明这一帧已经 dispatch 完成，再断言才不是「事件还没到」的假绿。
+    for (var i = 0; i < 40; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      if ((store.values['fp-tail-$suffix'] ?? 0) >= 1) break;
+    }
+    expect((store.values['fp-tail-$suffix'] ?? 0) >= 1, isTrue,
+        reason: '事件应已被处理');
+    final row = await db.getMessageById(placeholderId);
+    expect(row?['content'], fullText, reason: '落后/截断的快照不能盖掉全文');
+
+    // 但新一代的首条（emitted=1）必须无条件重置：瞬态重试复用 turn_id，
+    // 新代正文比旧代短，只比长度会把两代拼进同一条气泡。
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {
+        'type': 'hub_event',
+        'event': {
+          'seq': 2,
+          'kind': 'message.updated',
+          'channel_id': channelId,
+          'agent_id': agentId,
+          'data': {
+            'id': placeholderId,
+            'channel_id': channelId,
+            'agent_id': agentId,
+            'session_id': 'flow_tail_$suffix',
+            'turn_id': 'flow-tail-$suffix-a1',
+            'emitted': 1,
+            'content': '新一代开头',
+            'metadata': {'status': 'streaming'},
+          },
+        },
+      },
+    ));
+    for (var i = 0; i < 40; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      if ((store.values['fp-tail-$suffix'] ?? 0) >= 2) break;
+    }
+    expect((store.values['fp-tail-$suffix'] ?? 0) >= 2, isTrue);
+    final resetRow = await db.getMessageById(placeholderId);
+    expect(resetRow?['content'], '新一代开头');
+    await incoming.close();
+  });
+
+  // 回合收尾后的迟到进度不能重建幽灵占位；但瞬态重试的新一代首条
+  // (emitted=1) 必须能把 settled 标记重新激活。
+  test('已收尾回合的迟到进度不重建占位，新一代首条可以重新激活', () async {
+    final db = LocalDatabaseService();
+    final suffix = DateTime.now().microsecondsSinceEpoch + 79;
+    final channelId = 'psess_flow_settled_$suffix';
+    final agentId = 'agent-settled-$suffix';
+    final turnId = 'flow-settled-$suffix-a1';
+    final placeholderId = 'hub-live-$turnId';
+
+    final incoming = StreamController<PeerControlEvent>.broadcast();
+    final store = MemoryHubSeqStore();
+    final client = HubEventClient(
+      events: incoming.stream,
+      send: (_, __) async => true,
+      seqStore: store,
+      fingerprintOf: (_) async => 'fp-settled-$suffix',
+    );
+    client.start();
+    addTearDown(client.dispose);
+
+    Map<String, dynamic> event(int seq, String kind, Map<String, dynamic> data) =>
+        {
+          'seq': seq,
+          'kind': kind,
+          'channel_id': channelId,
+          'agent_id': agentId,
+          'data': data,
+        };
+
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {
+        'type': 'hub_event',
+        'event': event(1, 'turn.finished', {
+          'turn_id': turnId,
+          'channel_id': channelId,
+          'agent_id': agentId,
+        }),
+      },
+    ));
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {
+        'type': 'hub_event',
+        'event': event(2, 'message.updated', {
+          'id': placeholderId,
+          'channel_id': channelId,
+          'agent_id': agentId,
+          'session_id': 'flow_settled_$suffix',
+          'turn_id': turnId,
+          'content': '迟到的旧进度',
+          'metadata': {'status': 'streaming'},
+        }),
+      },
+    ));
+    for (var i = 0; i < 40; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      if ((store.values['fp-settled-$suffix'] ?? 0) >= 2) break;
+    }
+    expect(
+      await db.getMessageById(placeholderId),
+      isNull,
+      reason: '已收尾的回合不能再被旧进度重建占位',
+    );
+
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {
+        'type': 'hub_event',
+        'event': event(3, 'message.updated', {
+          'id': placeholderId,
+          'channel_id': channelId,
+          'agent_id': agentId,
+          'session_id': 'flow_settled_$suffix',
+          'turn_id': turnId,
+          'emitted': 1,
+          'content': '新一代',
+          'metadata': {'status': 'streaming'},
+        }),
+      },
+    ));
+    for (var i = 0; i < 40; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      if ((store.values['fp-settled-$suffix'] ?? 0) >= 3) break;
+    }
+    final row = await db.getMessageById(placeholderId);
+    expect(row, isNotNull, reason: '新一代首条要能重新激活并建占位');
+    expect(row?['content'], '新一代');
+    await incoming.close();
+  });
 }

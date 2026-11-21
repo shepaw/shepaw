@@ -775,6 +775,29 @@ void main() {
     });
   });
 
+  // 首屏历史按频道形态选存储：psess_ 是主机同步下来的会话壳，正文在
+  // AgentSessionStore；惜宝 flow 节点会话同样是这种壳，不能靠 isPeerAgent 判断。
+  group('usesSyncedPeerHistoryChannel', () {
+    test('工作流节点会话走主机会话库', () {
+      expect(
+        usesSyncedPeerHistoryChannel('psess_flow_a1b2c3d4_design'),
+        isTrue,
+      );
+      expect(usesSyncedPeerHistoryChannel('psess_flow_a1b2c3d4_she'), isTrue);
+      expect(usesSyncedPeerHistoryChannel('psess_dm_agent-1_user_123'), isTrue);
+    });
+
+    test('本机 DM / 群 / IDE / 占位频道留在原来的 ChatLog 路径', () {
+      expect(usesSyncedPeerHistoryChannel('dm_agent-1_user_123'), isFalse);
+      expect(usesSyncedPeerHistoryChannel('group_abc'), isFalse);
+      expect(usesSyncedPeerHistoryChannel(''), isFalse);
+      // 主机会话库对这些返回只读页，甚至空正文，不能让整表重装盖掉合并视图。
+      expect(usesSyncedPeerHistoryChannel('psess_group_abc'), isFalse);
+      expect(usesSyncedPeerHistoryChannel('psess_ext-1'), isFalse);
+      expect(usesSyncedPeerHistoryChannel('psess_part-flow-r1-a1'), isFalse);
+    });
+  });
+
   // 从抽屉进一条还在跑的工作流会话：本机可能有在途回合，但不能因此跳过
   // 当前会话的 store-backed 历史同步，否则提问 / 流式占位都拉不回来。
   group('shouldSkipHistoryForInflight', () {

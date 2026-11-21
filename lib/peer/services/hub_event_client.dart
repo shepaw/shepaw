@@ -1723,6 +1723,23 @@ class HubEventClient {
     final metadata = event.data['metadata'];
     if (content is! String) return;
     final db = getIt<LocalDatabaseService>();
+    // 每代第一条（emitted=1）是无条件重置点，见下方正文对齐的注释。
+    final resetGeneration = event.data['emitted'] == 1;
+    final isPlaceholder = id.startsWith(liveTurnPlaceholderPrefix);
+    final turnId = isPlaceholder
+        ? id.substring(liveTurnPlaceholderPrefix.length)
+        : '';
+    if (isPlaceholder) {
+      if (resetGeneration) {
+        // 瞬态重试复用 turn_id：新一代要先把上一代的 settled 标记清掉，
+        // 否则后续裸 chunk 会被 _isSettledFlowTurn 整批丢弃。
+        _reactivateSettledTurn(turnId);
+      } else if (_isSettledFlowTurn(turnId)) {
+        // 回合已收尾（idle finalize / 最终回复）之后的迟到进度不许重建
+        // 幽灵 streaming 占位。
+        return;
+      }
+    }
     final existing = await db.getMessageById(id);
     var notifyChannel = existing?['channel_id'] as String? ?? '';
     if (existing == null && id.startsWith(liveTurnPlaceholderPrefix)) {
@@ -1750,12 +1767,14 @@ class HubEventClient {
         conflictAlgorithm: ConflictAlgorithm.ignore,
       );
       _markPlaceholderChannel(channelId);
-      final turnId = id.substring(liveTurnPlaceholderPrefix.length);
       _liveChannels.putIfAbsent(turnId, () => channelId);
       final buffered = _liveBuffers[turnId] ?? '';
-      if (content.length > buffered.length) {
+      if (resetGeneration || content.length > buffered.length) {
         _liveBuffers[turnId] = content;
       }
+      // 回放时可能从没收到过裸 chunk，兜底计时器同样要装，否则这行会永久
+      // 停在 status: streaming（见 _scheduleFinalize / _finalizeIdleTurn）。
+      _scheduleFinalize(turnId);
       _notify(channelId);
       return;
     }
@@ -1766,14 +1785,21 @@ class HubEventClient {
         existingMetadataJson: existing?['metadata'] as String?,
       );
     }
+    // durable 进度是「到发事件那一刻为止」的快照，节流会让它落后于在线设备
+    // 已经刷进 DB 的正文；旧版主机还可能只发截断后的尾部。一律用较长的一份，
+    // 绝不把已经出字的正文往回覆盖。
+    // 例外：每代第一条（emitted=1）是无条件重置点。瞬态重试复用同一个
+    // turn_id，新一代正文比旧代短，只比长度会把两代拼进同一条气泡。
+    final existingContent = existing?['content'] as String? ?? '';
     await db.updateMessage(
       messageId: id,
-      content: content,
+      content: resetGeneration || content.length > existingContent.length
+          ? content
+          : existingContent,
       metadata: next,
     );
-    if (id.startsWith(liveTurnPlaceholderPrefix)) {
+    if (isPlaceholder) {
       _markPlaceholderChannel(notifyChannel);
-      final turnId = id.substring(liveTurnPlaceholderPrefix.length);
       final rowChannel = notifyChannel.isNotEmpty
           ? notifyChannel
           : event.channelId;
@@ -1783,11 +1809,16 @@ class HubEventClient {
       // durable 进度带的是「从回合开头算起」的整段正文。本机若是从中途才
       // 接上裸分片，内存缓冲比它短；不对齐的话下一片 chunk 会用短缓冲覆盖
       // 已经补回来的完整正文。反过来在线设备的 live 缓冲可能比节流后的
-      // durable 事件快一拍，所以用较长的一份，绝不把已出字截回去。
+      // durable 事件快一拍，所以用较长的一份。
       final buffered = _liveBuffers[turnId] ?? '';
-      if (content.length > buffered.length) {
+      if (resetGeneration || content.length > buffered.length) {
         _liveBuffers[turnId] = content;
       }
+      // 只收到 durable 进度、从没收到裸 chunk 的回合（后台断连、events_sync
+      // 回放）也要有兜底收尾，否则这条 status: streaming 的行会永久留在库里，
+      // 重进页面一直显示「正在输入」。失败/取消回合没有最终回复，就靠它
+      // 标 finalized 并保留已补回来的半段正文。
+      _scheduleFinalize(turnId);
     }
     if (notifyChannel.isNotEmpty) {
       _notify(notifyChannel);

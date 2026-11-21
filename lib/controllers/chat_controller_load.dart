@@ -469,12 +469,8 @@ mixin _LoadOps on _ChatControllerBase {
   /// `psess_` 壳是主机同步下来的会话：正文在 AgentSessionStore，而不是惜宝的
   /// ChatLog。`pouch_chat_read` 只查 ChatLog，拿它拉这类会话永远返回空页 ——
   /// 从抽屉进一条还在跑的工作流会话就成了「一条消息都没有」（提问没镜像，
-  /// 最终回复又要等回合收尾才落库）。改走 `agent_session_history_req`。
-  bool _usesSyncedPeerHistory(String channelId, RemoteAgent? agent) =>
-      agent != null &&
-      agent.isPeerAgent &&
-      channelId.startsWith(kSyncedPeerSessionPrefix);
-
+  /// 最终回复又要等回合收尾才落库）。改走 `agent_session_history_req`；
+  /// 拿不到主机路由时退回原路径，不让判定失败变成硬失败。
   Future<void> _pullHostHistory({
     required int epoch,
     required String channelId,
@@ -483,14 +479,15 @@ mixin _LoadOps on _ChatControllerBase {
   }) async {
     var released = !waitsForHost;
     try {
-      if (_usesSyncedPeerHistory(channelId, peerAgent)) {
-        await _mirrorSyncedPeerHistory(
-          epoch: epoch,
-          channelId: channelId,
-          agent: peerAgent!,
-        );
+      if (usesSyncedPeerHistoryChannel(channelId) &&
+          await _mirrorSyncedPeerHistory(
+            epoch: epoch,
+            channelId: channelId,
+            agent: peerAgent,
+          )) {
         return;
       }
+      if (!_hostHistoryStillCurrent(epoch, channelId)) return;
       if (waitsForHost) {
         final preview = await chatService.readHostChannelMessages(
           channelId: channelId,
@@ -546,29 +543,55 @@ mixin _LoadOps on _ChatControllerBase {
   /// 首屏直接拉主机会话库（而不是惜宝 ChatLog），把提问 / 已落库的消息 /
   /// 运行中的流式占位镜像回本机。之后主机再来 `message.created` 会走常规
   /// 增量刷新，这里只负责「刚进页就有东西看」。
-  Future<void> _mirrorSyncedPeerHistory({
+  ///
+  /// 返回 false 表示这条会话拿不到可用的主机路由 / agent id，调用方应退回
+  /// 原来的 ChatLog 路径，而不是把空状态一直挂着。
+  Future<bool> _mirrorSyncedPeerHistory({
     required int epoch,
     required String channelId,
-    required RemoteAgent agent,
+    required RemoteAgent? agent,
   }) async {
-    final peerId = agent.sourcePeerId ?? '';
-    final remoteAgentId = agent.remoteAgentId ?? '';
-    if (peerId.isEmpty || remoteAgentId.isEmpty) return;
+    // 内置惜宝 / 老数据可能没有 remoteAgentId；agent 行 id 本身就是主机用来
+    // 查会话库的 agent id（`she-builtin-agent-001` / peer agent 的 hub id）。
+    final remoteAgentId = agent?.remoteAgentId?.isNotEmpty == true
+        ? agent!.remoteAgentId!
+        : (agent?.id ?? '');
+    var peerId = agent?.sourcePeerId ?? '';
+    if (peerId.isEmpty) {
+      try {
+        final route = await PouchTurnRelay.currentRoute();
+        if (!route.runLocal) peerId = route.hostPeerId ?? '';
+      } catch (_) {
+        // 没登录 / 本机就是主机：发不出 agent_session_history_req，交给回退。
+      }
+    }
+    if (peerId.isEmpty || remoteAgentId.isEmpty) return false;
+    final localAgentId = agent?.id ?? remoteAgentId;
     final written = await PeerAgentClientService.instance.syncHistory(
       peerId: peerId,
       remoteAgentId: remoteAgentId,
-      localAgentId: agent.id,
-      agentName: agent.name,
+      localAgentId: localAgentId,
+      agentName: agent?.name ?? '',
       channelId: channelId,
       userId: getUserId(),
       userName: getUserName(),
     );
-    if (!_hostHistoryStillCurrent(epoch, channelId)) return;
-    if (written > 0) {
-      await reloadMessagesFromDB();
-      _notify();
-      _emit(RequestScrollToBottomEvent(force: true));
+    if (!_hostHistoryStillCurrent(epoch, channelId)) return true;
+    if (written <= 0) {
+      // 空页 / 请求失败：这条会话可能并不是主机会话库里的会话（群、IDE、
+      // 委派、惜宝普通 DM），或者主机还没连上。退回原来的 ChatLog 路径，
+      // 不能因为判定过宽就把本来能读到历史的会话变成硬空页。
+      return false;
     }
+    await reloadMessagesFromDB();
+    // 历史是异步落库的：loadMessages() 里那次补投与剪枝跑在它之前，拿到的
+    // 还是空窗口。以重装后的 messages 再跑一遍，待答卡片和过期审批才对得上。
+    await PendingApprovalHub.instance.reconcileForChannel(channelId, messages);
+    unawaited(replayOpenInteractionsAfterLoad());
+    await _refreshHasMoreOlderMessages();
+    _notify();
+    _emit(RequestScrollToBottomEvent(force: true));
+    return true;
   }
 
   bool _hostHistoryStillCurrent(int epoch, String channelId) =>
