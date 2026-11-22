@@ -345,6 +345,19 @@ void main() {
     }
   });
 
+  test('模型管理的增删回包也在连接放行名单里', () {
+    final source =
+        File('lib/peer/services/peer_connection.dart').readAsStringSync();
+    for (final type in const [
+      'she_catalog_put_req',
+      'she_catalog_put_resp',
+      'she_catalog_delete_req',
+      'she_catalog_delete_resp',
+    ]) {
+      expect(source, contains("'$type'"), reason: type);
+    }
+  });
+
   group('本机用户消息 id 按主机形态铸', () {
     final she = agent(
       id: SheService.sheId,

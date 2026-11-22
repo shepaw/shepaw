@@ -3252,6 +3252,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get toolModel_apiKeyKeptOnHost => '主机已保存密钥，留空则沿用';
 
   @override
+  String get toolModel_hostCatalogNote => '这些是主机上惜宝共用的模型，电脑端和手机端聊天用的是同一份名单。';
+
+  @override
+  String get toolModel_hostSaveFailed => '保存失败，请检查主机连接后重试';
+
+  @override
+  String get toolModel_hostDeleteFailed => '删除失败，请检查主机连接后重试';
+
+  @override
+  String get toolModel_hostOffline => '连不上主机，暂时读不到模型名单。';
+
+  @override
   String get toolModel_provider => '服务商';
 
   @override

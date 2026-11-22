@@ -2330,6 +2330,12 @@ class PeerAgentClientService {
   /// Outstanding she_catalog_put_req keyed by request_id.
   final Map<String, Completer<bool>> _pendingSheCatalog = {};
 
+  /// Outstanding she_catalog_delete_req keyed by request_id.
+  ///
+  /// 主机可能拒绝（例如删的是当前主模型），错误文案要带回页面。
+  final Map<String, Completer<({bool ok, String error})>>
+      _pendingSheCatalogDelete = {};
+
   /// Outstanding agent_model_option_set_req per "agentId::option" key.
   final Map<String, Completer<({bool ok, String? error})>>
       _pendingModelOptionSet = {};
@@ -3911,6 +3917,9 @@ class PeerAgentClientService {
       case 'she_catalog_put_resp':
         _onSheCatalogPutResp(event.data);
         break;
+      case 'she_catalog_delete_resp':
+        _onSheCatalogDeleteResp(event.data);
+        break;
       case 'agent_model_option_set_resp':
         _onModelOptionSetResp(event.data);
         break;
@@ -4450,6 +4459,7 @@ class PeerAgentClientService {
     required String baseUrl,
     required String apiKey,
     bool select = false,
+    String id = '',
   }) async {
     final requestId = _uuid.v4();
     final completer = Completer<bool>();
@@ -4457,6 +4467,7 @@ class PeerAgentClientService {
     final sent = await _sendMetaControl(peerId, {
       'type': 'she_catalog_put_req',
       'request_id': requestId,
+      if (id.isNotEmpty) 'id': id,
       'display_name': displayName,
       'model': model,
       'base_url': baseUrl,
@@ -4473,12 +4484,51 @@ class PeerAgentClientService {
     });
   }
 
+  /// 从储物袋名单里删掉一条。
+  ///
+  /// 主机拒绝时（例如它是惜宝当前在用的模型）返回 `ok: false` 和原因；
+  /// 超时 / 没发出只说明这一端没等到回包。
+  Future<({bool ok, String error})> deleteSheCatalog({
+    required String peerId,
+    required String id,
+  }) async {
+    final requestId = _uuid.v4();
+    final completer = Completer<({bool ok, String error})>();
+    _pendingSheCatalogDelete[requestId] = completer;
+    final sent = await _sendMetaControl(peerId, {
+      'type': 'she_catalog_delete_req',
+      'request_id': requestId,
+      'id': id,
+    });
+    if (!sent) {
+      _pendingSheCatalogDelete.remove(requestId);
+      return (ok: false, error: '');
+    }
+    return completer.future.timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {
+        _pendingSheCatalogDelete.remove(requestId);
+        return (ok: false, error: '');
+      },
+    );
+  }
+
   void _onSheCatalogPutResp(Map<String, dynamic> data) {
     final requestId = data['request_id']?.toString() ?? '';
     final completer = _pendingSheCatalog.remove(requestId);
     if (completer != null && !completer.isCompleted) {
       completer.complete(data['ok'] == true);
     }
+  }
+
+  void _onSheCatalogDeleteResp(Map<String, dynamic> data) {
+    final requestId = data['request_id']?.toString() ?? '';
+    final completer = _pendingSheCatalogDelete.remove(requestId);
+    if (completer == null || completer.isCompleted) return;
+    completer.complete((
+      ok: data['ok'] == true,
+      error: (data['error'] as String?)?.trim() ?? '',
+    ));
   }
 
   void _onSheModelSetResp(String peerId, Map<String, dynamic> data) {

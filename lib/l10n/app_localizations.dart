@@ -6008,6 +6008,30 @@ abstract class AppLocalizations {
   /// **'主机已保存密钥，留空则沿用'**
   String get toolModel_apiKeyKeptOnHost;
 
+  /// No description provided for @toolModel_hostCatalogNote.
+  ///
+  /// In zh, this message translates to:
+  /// **'这些是主机上惜宝共用的模型，电脑端和手机端聊天用的是同一份名单。'**
+  String get toolModel_hostCatalogNote;
+
+  /// No description provided for @toolModel_hostSaveFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'保存失败，请检查主机连接后重试'**
+  String get toolModel_hostSaveFailed;
+
+  /// No description provided for @toolModel_hostDeleteFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'删除失败，请检查主机连接后重试'**
+  String get toolModel_hostDeleteFailed;
+
+  /// No description provided for @toolModel_hostOffline.
+  ///
+  /// In zh, this message translates to:
+  /// **'连不上主机，暂时读不到模型名单。'**
+  String get toolModel_hostOffline;
+
   /// No description provided for @toolModel_provider.
   ///
   /// In zh, this message translates to:

@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 import '../l10n/app_localizations.dart';
+import '../peer/host_model_catalog.dart';
 import '../peer/host_she_turn.dart';
+import '../peer/services/peer_agent_client_service.dart';
 import '../widgets/discard_changes_scope.dart';
 import '../widgets/model_icon.dart';
 import '../models/llm_provider_config.dart';
@@ -29,30 +33,97 @@ class ModelManagementScreen extends StatefulWidget {
 
 class _ModelManagementScreenState
     extends State<ModelManagementScreen> {
+  /// 手机端：模型名单在主机上，和聊天框的模型 chip 是同一份。
+  late final bool _hostMode = HostModelCatalog.appliesToThisDevice;
+
+  bool get _useHostCatalog =>
+      _hostMode && HostModelCatalog.instance.hasHost;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_hostMode) {
+      HostModelCatalog.instance.addListener(_onHostCatalogChanged);
+      unawaited(HostModelCatalog.instance.ensureLoaded());
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_hostMode) {
+      HostModelCatalog.instance.removeListener(_onHostCatalogChanged);
+    }
+    super.dispose();
+  }
+
+  void _onHostCatalogChanged() {
+    if (mounted) setState(() {});
+  }
+
   // ---------------------------------------------------------------------------
   // Add / Edit
   // ---------------------------------------------------------------------------
 
   Future<void> _addOrEdit({ModelDefinition? existing}) async {
+    final useHost = _useHostCatalog;
+    final catalog = useHost
+        ? [
+            for (final model in HostModelCatalog.instance.models ??
+                const <PeerAgentModel>[])
+              SheCatalogEntry(
+                model: model.description,
+                baseUrl: model.baseUrl,
+                hasApiKey: model.hasApiKey,
+              ),
+          ]
+        : const <SheCatalogEntry>[];
     final result = await Navigator.push<ModelDefinition>(
       context,
       MaterialPageRoute(
-        builder: (_) => ModelEditScreen(existing: existing),
+        builder: (_) => ModelEditScreen(
+          existing: existing,
+          catalog: catalog,
+        ),
       ),
     );
-    if (result != null && mounted) {
-      if (existing != null) {
-        await ModelRegistry.instance.update(result);
-      } else {
-        await ModelRegistry.instance.add(
-          displayName: result.displayName,
-          description: result.description,
-          route: result.route,
-          modelTypes: result.modelTypes,
+    if (result == null || !mounted) return;
+
+    if (useHost) {
+      final saved = await HostModelCatalog.instance.save(
+        id: existing?.id ?? '',
+        displayName: result.displayName,
+        model: result.route.model ?? '',
+        baseUrl: result.route.apiBase ?? '',
+        apiKey: result.route.apiKey ?? '',
+      );
+      if (!mounted) return;
+      if (!saved.ok) {
+        final l10n = AppLocalizations.of(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              saved.error.isNotEmpty
+                  ? saved.error
+                  : l10n.toolModel_hostSaveFailed,
+            ),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
         );
       }
-      setState(() {});
+      return;
     }
+
+    if (existing != null) {
+      await ModelRegistry.instance.update(result);
+    } else {
+      await ModelRegistry.instance.add(
+        displayName: result.displayName,
+        description: result.description,
+        route: result.route,
+        modelTypes: result.modelTypes,
+      );
+    }
+    setState(() {});
   }
 
   // ---------------------------------------------------------------------------
@@ -61,11 +132,15 @@ class _ModelManagementScreenState
 
   Future<void> _delete(ModelDefinition def) async {
     final l10n = AppLocalizations.of(context);
+    final useHost = _useHostCatalog;
 
     // 引用检查：删掉一个仍被 agent 用作主模型 / 场景模型的定义会留下悬空
     // 引用，必须让用户看见是哪些 agent 受影响（对齐 CLI `remove` 的
     // 引用保护，只是这里用显式二次确认代替 `--yes`）。
-    final usage = (await ModelUsageService.usageByModelId())[def.id];
+    // 主机名单的引用在主机上，由主机拒删当前主模型，本机查不到。
+    final usage = useHost
+        ? null
+        : (await ModelUsageService.usageByModelId())[def.id];
     if (!mounted) return;
     final referencingAgents =
         usage == null ? const <String>[] : ModelUsageService.referencedAgentNames(usage);
@@ -103,6 +178,31 @@ class _ModelManagementScreenState
     );
     if (confirmed != true) return;
 
+    if (useHost) {
+      final result = await HostModelCatalog.instance.remove(def.id);
+      if (!mounted) return;
+      if (!result.ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.error.isNotEmpty
+                  ? result.error
+                  : l10n.toolModel_hostDeleteFailed,
+            ),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(l10n.toolModel_deleted(def.displayName)),
+          backgroundColor: Colors.green,
+        ),
+      );
+      return;
+    }
+
     await ModelRegistry.instance.delete(def.id);
     if (mounted) {
       setState(() {});
@@ -123,20 +223,31 @@ class _ModelManagementScreenState
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final colorScheme = Theme.of(context).colorScheme;
-    final defs = ModelRegistry.instance.definitions;
+    final useHost = _useHostCatalog;
+    final catalog = HostModelCatalog.instance;
+    final defs =
+        useHost ? _hostDefinitions() : ModelRegistry.instance.definitions;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(l10n.toolModel_managementTitle),
-        centerTitle: true,
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => _addOrEdit(),
-        child: const Icon(Icons.add),
-      ),
-      body: ListView(
+    Widget body;
+    if (useHost && catalog.offline && defs.isEmpty && !catalog.loading) {
+      body = _buildOfflineState(colorScheme, l10n);
+    } else if (_hostMode && catalog.models == null && !catalog.offline) {
+      // 首次进页面时还没读完登录态/主机名单，先别闪一下本机空列表。
+      body = const Center(child: CircularProgressIndicator());
+    } else {
+      body = ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          if (useHost) ...[
+            Text(
+              l10n.toolModel_hostCatalogNote,
+              style: TextStyle(
+                fontSize: 12,
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           if (defs.isEmpty)
             _buildEmptyState(colorScheme, l10n)
           else ...[
@@ -153,6 +264,93 @@ class _ModelManagementScreenState
             ),
             ...defs.map((def) => _buildCard(def, colorScheme, l10n)),
           ],
+        ],
+      );
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(l10n.toolModel_managementTitle),
+        centerTitle: true,
+        actions: useHost
+            ? [
+                IconButton(
+                  tooltip: l10n.common_refresh,
+                  onPressed:
+                      catalog.loading ? null : () => catalog.refresh(),
+                  icon: const Icon(Icons.refresh),
+                ),
+              ]
+            : null,
+      ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: () => _addOrEdit(),
+        child: const Icon(Icons.add),
+      ),
+      body: body,
+    );
+  }
+
+  /// 主机名单转成页面卡片用的 [ModelDefinition]。
+  ///
+  /// 主机不回密钥，[route.apiKey] 恒为 null；编辑时留空提交由主机沿用旧密钥。
+  List<ModelDefinition> _hostDefinitions() {
+    final models =
+        HostModelCatalog.instance.models ?? const <PeerAgentModel>[];
+    return [for (final model in models) _definitionFromPeer(model)];
+  }
+
+  ModelDefinition _definitionFromPeer(PeerAgentModel model) {
+    final apiBase = model.baseUrl.trim();
+    String? provider;
+    for (final preset in llmProviders) {
+      if (apiBase.isNotEmpty && preset.defaultApiBase == apiBase) {
+        provider = preset.providerType;
+        break;
+      }
+    }
+    final modelId = model.description.trim();
+    return ModelDefinition(
+      id: model.value,
+      toolName: ModelDefinition.deriveToolName(model.displayName),
+      displayName: model.displayName,
+      description: '',
+      route: ModelRouteConfig(
+        provider: provider,
+        model: modelId.isEmpty ? null : modelId,
+        apiBase: apiBase.isEmpty ? null : apiBase,
+        apiKey: null,
+        stream: null,
+      ),
+      modelTypes: const {},
+    );
+  }
+
+  Widget _buildOfflineState(ColorScheme colorScheme, AppLocalizations l10n) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 48),
+      child: Column(
+        children: [
+          Icon(
+            Icons.cloud_off_outlined,
+            size: 56,
+            color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            l10n.toolModel_hostOffline,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 14,
+              color: colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+            onPressed: HostModelCatalog.instance.refresh,
+            icon: const Icon(Icons.refresh, size: 18),
+            label: Text(l10n.common_retry),
+          ),
         ],
       ),
     );

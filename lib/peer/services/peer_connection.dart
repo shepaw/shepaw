@@ -257,6 +257,8 @@ class PeerConnection {
     'she_model_set_resp',
     'she_catalog_put_req',
     'she_catalog_put_resp',
+    'she_catalog_delete_req',
+    'she_catalog_delete_resp',
     // 「交出去的活」看板（v5 §9）：`HubTasks` 只听 control 流，回帧不在名单里
     // 会被静默丢掉，页面等到超时后报「主机没有回应」。请求也一并列入，与
     // `flow_*` 的写法保持一致。

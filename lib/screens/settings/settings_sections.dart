@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../peer/host_model_catalog.dart';
 import '../location_settings_screen.dart';
 import 'settings_model.dart';
 import '../../providers/locale_provider.dart';
@@ -468,15 +469,43 @@ class SettingsSections {
     required Future<void> Function(Widget page) openPage,
   }) {
     return [
-      ListTile(
-        leading: const ModelIcon(),
-        title: Text(l10n.toolModel_managementTitle),
-        subtitle: Text(
-          l10n.toolModel_count(ModelRegistry.instance.definitions.length),
+      if (HostModelCatalog.appliesToThisDevice)
+        // 手机端模型名单在主机上，数量和模型管理页保持同一来源；
+        // 主机还没登录时退回本机注册表（与模型管理页的行为一致）。
+        ListenableBuilder(
+          listenable: HostModelCatalog.instance,
+          builder: (context, _) {
+            final catalog = HostModelCatalog.instance;
+            if (catalog.hasHost || catalog.models == null) {
+              // 进「我的」就预热，不用等打开模型管理页才有数量。
+              unawaited(catalog.ensureLoaded());
+            }
+            final count = catalog.hasHost
+                ? catalog.models?.length
+                : ModelRegistry.instance.definitions.length;
+            return ListTile(
+              leading: const ModelIcon(),
+              title: Text(l10n.toolModel_managementTitle),
+              subtitle: Text(
+                count == null
+                    ? l10n.common_loading
+                    : l10n.toolModel_count(count),
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => openPage(const ModelManagementScreen()),
+            );
+          },
+        )
+      else
+        ListTile(
+          leading: const ModelIcon(),
+          title: Text(l10n.toolModel_managementTitle),
+          subtitle: Text(
+            l10n.toolModel_count(ModelRegistry.instance.definitions.length),
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => openPage(const ModelManagementScreen()),
         ),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: () => openPage(const ModelManagementScreen()),
-      ),
       const Divider(),
       ListTile(
         leading: const Icon(Icons.playlist_add_check_outlined),

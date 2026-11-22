@@ -3383,6 +3383,22 @@ class AppLocalizationsEn extends AppLocalizations {
       'Already saved on the host. Leave blank to keep it.';
 
   @override
+  String get toolModel_hostCatalogNote =>
+      'These models are shared by She on the host — chat on desktop and phone uses the same list.';
+
+  @override
+  String get toolModel_hostSaveFailed =>
+      'Save failed. Check the host connection and try again.';
+
+  @override
+  String get toolModel_hostDeleteFailed =>
+      'Delete failed. Check the host connection and try again.';
+
+  @override
+  String get toolModel_hostOffline =>
+      'Can\'t reach the host, so the model list is unavailable right now.';
+
+  @override
   String get toolModel_provider => 'Provider';
 
   @override
