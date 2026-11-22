@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 /// Useful for "thinking" messages or verbose agent output that should
 /// be collapsed by default or auto-collapsed when streaming finishes.
 ///
-/// When collapsed, only the header is shown — content is fully hidden.
+/// When collapsed, only the header is shown — content is fully hidden, unless
+/// [collapsedPreview] is supplied (long replies show their opening lines so a
+/// collapsed answer cannot be mistaken for a truncated one).
 class CollapsibleMessageBubble extends StatefulWidget {
   final Widget child;
   final bool initiallyCollapsed;
@@ -13,6 +15,14 @@ class CollapsibleMessageBubble extends StatefulWidget {
   final bool isStreaming;
   final String? title;
   final bool isMyMessage;
+
+  /// Header label used only while collapsed. Long replies pass an explicit
+  /// "Expand message" label here so the chevron + label say what to do.
+  final String? collapsedLabel;
+
+  /// Plain-text opening of the body, shown (max 3 lines) only while collapsed.
+  /// The full body is still [child] and is rendered untouched once expanded.
+  final String? collapsedPreview;
 
   const CollapsibleMessageBubble({
     Key? key,
@@ -22,6 +32,8 @@ class CollapsibleMessageBubble extends StatefulWidget {
     this.isStreaming = false,
     this.title,
     this.isMyMessage = false,
+    this.collapsedLabel,
+    this.collapsedPreview,
   }) : super(key: key);
 
   @override
@@ -67,6 +79,11 @@ class _CollapsibleMessageBubbleState extends State<CollapsibleMessageBubble> {
         widget.isMyMessage ? Colors.white70 : onSurface.withValues(alpha: 0.54);
     final chevronColor =
         widget.isMyMessage ? Colors.white60 : onSurface.withValues(alpha: 0.45);
+    final previewColor =
+        widget.isMyMessage ? Colors.white70 : onSurface.withValues(alpha: 0.78);
+    final label = _isCollapsed && widget.collapsedLabel != null
+        ? widget.collapsedLabel!
+        : widget.title;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -89,10 +106,10 @@ class _CollapsibleMessageBubbleState extends State<CollapsibleMessageBubble> {
                   color: chevronColor,
                 ),
                 const SizedBox(width: 2),
-                if (widget.title != null)
+                if (label != null)
                   Flexible(
                     child: Text(
-                      widget.title!,
+                      label,
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w500,
@@ -116,6 +133,28 @@ class _CollapsibleMessageBubbleState extends State<CollapsibleMessageBubble> {
             ),
           ),
         ),
+        // 折叠时长回答只留一个「详情」标题会被当成回复被截断。露出正文开头
+        // 三行 + 明确的展开标签，用户既能确认全文在，又不必渲染整篇 Markdown。
+        if (_isCollapsed &&
+            widget.collapsedPreview != null &&
+            widget.collapsedPreview!.isNotEmpty)
+          GestureDetector(
+            onTap: _toggle,
+            behavior: HitTestBehavior.opaque,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 2, bottom: 2),
+              child: Text(
+                widget.collapsedPreview!,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.45,
+                  color: previewColor,
+                ),
+              ),
+            ),
+          ),
         if (!_isCollapsed) widget.child,
       ],
     );

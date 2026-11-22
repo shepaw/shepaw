@@ -1869,4 +1869,266 @@ void main() {
     expect(await db.getMessageById(placeholderId), isNull);
     await incoming.close();
   });
+
+  // 引擎等后台任务时会多次 end_turn，主机可能先发半段、再补终态全文；手机
+  // 离线后 events_sync 重放也是同一条 message.created 先后两次。旧逻辑只合并
+  // metadata 不碰 content，终态全文被 ConflictAlgorithm.ignore 丢掉，气泡永远
+  // 停在「等待后台结果…」那半段。
+  test('同一 id 的 message.created 重放终态全文时升级半段正文，只升不降', () async {
+    final db = LocalDatabaseService();
+    final suffix = DateTime.now().microsecondsSinceEpoch + 91;
+    final channelId = 'dm_upgrade_$suffix';
+    final agentId = 'agent-upgrade-$suffix';
+    final rowId = 'a-upgrade-$suffix';
+    const partial = '等待后台结果（两个代码探索 agent 正在分别扫 App 侧和 Rust 主机侧）。';
+    final full = '$partial\n\n# App 支持小程序：实现拆解与开发包设计\n\n${'完整正文。' * 300}';
+
+    await db.createChannel(
+      Channel.withMemberIds(
+        id: channelId,
+        name: 'Upgrade',
+        type: 'dm',
+        memberIds: ['user', agentId],
+      ),
+      'user',
+    );
+    await db.createMessage(
+      id: rowId,
+      channelId: channelId,
+      senderId: agentId,
+      senderType: 'agent',
+      senderName: 'A',
+      content: partial,
+      metadata: const {'status': 'done', 'progress_content': '先扫代码'},
+    );
+
+    final incoming = StreamController<PeerControlEvent>.broadcast();
+    final client = HubEventClient(
+      events: incoming.stream,
+      send: (_, __) async => true,
+      seqStore: MemoryHubSeqStore(),
+      fingerprintOf: (_) async => 'fp-upgrade-$suffix',
+    );
+    client.start();
+    addTearDown(client.dispose);
+
+    void emitCreated(int seq, String content) {
+      incoming.add(PeerControlEvent(
+        peerId: 'peer-1',
+        data: {
+          'type': 'hub_event',
+          'event': {
+            'seq': seq,
+            'kind': 'message.created',
+            'channel_id': channelId,
+            'agent_id': agentId,
+            'data': {
+              'id': rowId,
+              'channel_id': channelId,
+              'agent_id': agentId,
+              'content': content,
+              'type': 'text',
+              'from': {'id': agentId, 'type': 'agent', 'name': 'A'},
+            },
+          },
+        },
+      ));
+    }
+
+    Future<void> drain() async {
+      for (var i = 0; i < 30; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
+    // 更短的迟到快照不能把已有正文退回。
+    emitCreated(1, '更短的旧快照');
+    await drain();
+    expect((await db.getMessageById(rowId))?['content'], partial);
+
+    // 终态全文必须补进来。
+    emitCreated(2, full);
+    await drain();
+    final row = await db.getMessageById(rowId);
+    expect(row?['content'], full);
+    final meta = jsonDecode(row!['metadata'] as String) as Map<String, dynamic>;
+    expect(meta['progress_content'], '先扫代码',
+        reason: '补正文不能整份盖掉已有的进度 metadata');
+    await incoming.close();
+  });
+
+  // 手机在正文生成期间断连：App 30s 兜底会把半段占位标 finalized 保留下来，
+  // 重连回放的 durable 快照已经累计到全文。settled 守卫必须继续挡住幽灵
+  // streaming 气泡，但要把更长的正文补进已保留的那一行。
+  test('已收尾保留的占位回放更长 durable 正文时补齐全文，不复活 streaming', () async {
+    final db = LocalDatabaseService();
+    final suffix = DateTime.now().microsecondsSinceEpoch + 92;
+    final channelId = 'psess_settled_full_$suffix';
+    final agentId = 'agent-settled-full-$suffix';
+    final turnId = 'flow-full-$suffix-a1';
+    final placeholderId = 'hub-live-$turnId';
+    final full = '完整正文。' * 400;
+
+    await db.createChannel(
+      Channel.withMemberIds(
+        id: channelId,
+        name: 'Settled Full',
+        type: 'dm',
+        memberIds: ['user', agentId],
+      ),
+      'user',
+    );
+    await db.createMessage(
+      id: placeholderId,
+      channelId: channelId,
+      senderId: agentId,
+      senderType: 'agent',
+      senderName: 'A',
+      content: '等待后台结果…',
+      metadata: const {'status': 'done', 'finalized': true},
+    );
+
+    final incoming = StreamController<PeerControlEvent>.broadcast();
+    final store = MemoryHubSeqStore();
+    final client = HubEventClient(
+      events: incoming.stream,
+      send: (_, __) async => true,
+      seqStore: store,
+      fingerprintOf: (_) async => 'fp-settled-full-$suffix',
+    );
+    client.start();
+    addTearDown(client.dispose);
+
+    Map<String, dynamic> event(int seq, String kind, Map<String, dynamic> data) => {
+          'seq': seq,
+          'kind': kind,
+          'channel_id': channelId,
+          'agent_id': agentId,
+          'data': data,
+        };
+
+    Future<void> drain(int minSeq) async {
+      for (var i = 0; i < 40; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        if ((store.values['fp-settled-full-$suffix'] ?? 0) >= minSeq) break;
+      }
+    }
+
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {
+        'type': 'hub_event',
+        'event': event(1, 'turn.finished', {
+          'turn_id': turnId,
+          'channel_id': channelId,
+          'agent_id': agentId,
+        }),
+      },
+    ));
+    await drain(1);
+
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {
+        'type': 'hub_event',
+        'event': event(2, 'message.updated', {
+          'id': placeholderId,
+          'channel_id': channelId,
+          'agent_id': agentId,
+          'session_id': 'flow_full_$suffix',
+          'turn_id': turnId,
+          'content': full,
+          'metadata': {'status': 'streaming'},
+        }),
+      },
+    ));
+    await drain(2);
+
+    final row = await db.getMessageById(placeholderId);
+    expect(row?['content'], full, reason: '重连回放必须把半段补成全文');
+    final meta = jsonDecode(row!['metadata'] as String) as Map<String, dynamic>;
+    expect(meta['finalized'], isTrue, reason: '不能把已收尾气泡退回 streaming');
+    expect(meta['status'], 'done');
+    await incoming.close();
+  });
+
+  // 冷启动：内存里的 settled 集合是空的，但库里还留着 30s 兜底 finalize 标
+  // 记过的占位行。events_sync 回放的 durable 进度不能走常规分支把它改回
+  // status: streaming、重新挂 live turn / 兜底计时器；只能把更长的正文补进去。
+  test('冷启动后已收尾占位被回放时不复活 streaming', () async {
+    final db = LocalDatabaseService();
+    final suffix = DateTime.now().microsecondsSinceEpoch + 93;
+    final channelId = 'psess_cold_settled_$suffix';
+    final agentId = 'agent-cold-settled-$suffix';
+    final turnId = 'flow-cold-$suffix-a1';
+    final placeholderId = 'hub-live-$turnId';
+    final full = '完整正文。' * 400;
+
+    await db.createChannel(
+      Channel.withMemberIds(
+        id: channelId,
+        name: 'Cold Settled',
+        type: 'dm',
+        memberIds: ['user', agentId],
+      ),
+      'user',
+    );
+    await db.createMessage(
+      id: placeholderId,
+      channelId: channelId,
+      senderId: agentId,
+      senderType: 'agent',
+      senderName: 'A',
+      content: '等待后台结果…',
+      metadata: const {'status': 'done', 'finalized': true},
+    );
+
+    final incoming = StreamController<PeerControlEvent>.broadcast();
+    final store = MemoryHubSeqStore();
+    final client = HubEventClient(
+      events: incoming.stream,
+      send: (_, __) async => true,
+      seqStore: store,
+      fingerprintOf: (_) async => 'fp-cold-settled-$suffix',
+    );
+    client.start();
+    addTearDown(client.dispose);
+
+    // 不发 turn.finished：这个 client 实例的内存里根本没有 settled 状态，
+    // 只能靠 DB 行上的 finalized 标记识别「已收尾保留的半段」。
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {
+        'type': 'hub_event',
+        'event': {
+          'seq': 1,
+          'kind': 'message.updated',
+          'channel_id': channelId,
+          'agent_id': agentId,
+          'data': {
+            'id': placeholderId,
+            'channel_id': channelId,
+            'agent_id': agentId,
+            'session_id': 'flow_cold_$suffix',
+            'turn_id': turnId,
+            'content': full,
+            'metadata': {'status': 'streaming'},
+          },
+        },
+      },
+    ));
+    for (var i = 0; i < 40; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      if ((store.values['fp-cold-settled-$suffix'] ?? 0) >= 1) break;
+    }
+
+    final row = await db.getMessageById(placeholderId);
+    expect(row?['content'], full, reason: '冷启动回放也要能把半段补成全文');
+    final meta = jsonDecode(row!['metadata'] as String) as Map<String, dynamic>;
+    expect(meta['finalized'], isTrue, reason: 'finalized 标记不能被回放盖掉');
+    expect(meta['status'], 'done', reason: '已收尾气泡不能退回 streaming');
+    expect(client.debugHasFinalizeTimer(turnId), isFalse,
+        reason: '不能重新挂 30s 兜底计时器、复活 live turn');
+    await incoming.close();
+  });
 }

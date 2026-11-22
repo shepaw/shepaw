@@ -923,6 +923,14 @@
   "widget_typing": "Typing...",
   "widget_collapseMessage": "Collapse message",
   "widget_expandMessage": "Expand message",
+  "widget_expandFullAnswer": "Show full answer ({count} chars)",
+  "@widget_expandFullAnswer": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "widget_stop": "Stop",
   "widget_cannotOpenLink": "Cannot open link: {url}",
   "widget_originalMessageUnavailable": "Original message unavailable",

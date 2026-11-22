@@ -1310,6 +1310,14 @@
   "widget_typing": "正在输入...",
   "widget_collapseMessage": "折叠消息",
   "widget_expandMessage": "展开消息",
+  "widget_expandFullAnswer": "展开全文（{count} 字）",
+  "@widget_expandFullAnswer": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "widget_stop": "停止",
   "widget_cannotOpenLink": "无法打开链接: {url}",
   "@widget_cannotOpenLink": {

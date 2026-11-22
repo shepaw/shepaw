@@ -974,6 +974,22 @@ class MessageBubble extends StatelessWidget {
     }));
   }
 
+  /// 折叠态露出的正文开头。只做一次空白压平并截断到固定长度，避免为了预览
+  /// 去解析整篇 Markdown；真正的省略号交给 Text(maxLines: 3) 处理。
+  /// 截断边界要避开代理对，否则 emoji / 扩展区汉字会被切成孤立半个字符。
+  static final RegExp _previewWhitespace = RegExp(r'\s+');
+
+  static String collapsedPreviewOf(String text) {
+    if (text.isEmpty) return '';
+    const scanChars = 320;
+    var end = text.length > scanChars ? scanChars : text.length;
+    if (end > 0 && end < text.length) {
+      final unit = text.codeUnitAt(end);
+      if (unit >= 0xDC00 && unit <= 0xDFFF) end--;
+    }
+    return text.substring(0, end).replaceAll(_previewWhitespace, ' ').trim();
+  }
+
   Widget _buildMessageContent(BuildContext context) {
     switch (message.type) {
       case MessageType.audio:
@@ -1053,6 +1069,11 @@ class MessageBubble extends StatelessWidget {
           final answerWidget = shouldCollapseBody
               ? CollapsibleMessageBubble(
                   title: AppLocalizations.of(context).widget_details,
+                  collapsedLabel:
+                      AppLocalizations.of(context).widget_expandFullAnswer(
+                    displayText.runes.length,
+                  ),
+                  collapsedPreview: collapsedPreviewOf(displayText),
                   initiallyCollapsed: true,
                   autoCollapseOnComplete: false,
                   isStreaming: false,
@@ -1102,6 +1123,11 @@ class MessageBubble extends StatelessWidget {
         if (collapseLongBody) {
           return CollapsibleMessageBubble(
             title: AppLocalizations.of(context).widget_details,
+            collapsedLabel:
+                AppLocalizations.of(context).widget_expandFullAnswer(
+              displayText.runes.length,
+            ),
+            collapsedPreview: collapsedPreviewOf(displayText),
             initiallyCollapsed: true,
             autoCollapseOnComplete: false,
             isStreaming: false,

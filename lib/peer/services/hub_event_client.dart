@@ -1525,6 +1525,8 @@ class HubEventClient {
       ],
     );
     final existing = await db.getMessageById(id);
+    final incomingContent =
+        data['content'] is String ? data['content'] as String : '';
     if (existing != null) {
       await _keepProgressOnExistingPeerhist(
         db,
@@ -1536,6 +1538,16 @@ class HubEventClient {
       final refs = hostAttachmentRefs(collapse.metadata?['attachments']);
       if (refs.isNotEmpty) {
         await db.mergeMessageMetadata(id, {'attachments': refs});
+      }
+      // 同一 id 的 message.created 可能先带「半段」落库：引擎在等后台任务时
+      // 多次 end_turn、或手机离线后 events_sync 重放终态消息，都会让同一条
+      // 消息先短后长。旧逻辑只合并 metadata、不碰 content，终态全文会被
+      // ConflictAlgorithm.ignore 丢掉，气泡永远停在半段（看起来被截断）。
+      // 与 message.updated 保持同一口径：只升不降，取更长的那份。
+      // 用户消息不参与：本机发出的原文可能比主机回带回隐式前缀的版本更干净。
+      final existingContent = existing['content'] as String? ?? '';
+      if (senderType != 'user' && incomingContent.length > existingContent.length) {
+        await db.updateMessage(messageId: id, content: incomingContent);
       }
     }
     await db.deleteMessagesByIds(collapse.deleteIds);
@@ -1727,12 +1739,43 @@ class HubEventClient {
     final turnId = isPlaceholder
         ? id.substring(liveTurnPlaceholderPrefix.length)
         : '';
-    if (isPlaceholder && _isSettledFlowTurn(turnId)) {
-      // 回放到这里时回合可能早就结束了：最终回复已把占位删掉，或兜底
-      // finalize 已标 settled。不能再建一条新的 status: streaming 幽灵气泡。
+    // 冷启动后内存里的 settled 集合是空的，但库里带 `finalized` 标记的占位行
+    // 仍然是「已收尾保留的半段」。不能让 events_sync 回放的 durable 进度走
+    // 常规分支：metadataPreservingProgress 的白名单不含 finalized，会把这行
+    // 改回 status: streaming，并重新登记 live turn / 30s 兜底计时器（气泡又
+    // 开始转圈、发送被挡）。只在确实没有活跃 live turn 时按已收尾处理；重试
+    // 的 turn.started 会重新登记 _liveChannels，不受影响。
+    var settledPlaceholder = isPlaceholder && _isSettledFlowTurn(turnId);
+    if (isPlaceholder &&
+        !settledPlaceholder &&
+        !_liveChannels.containsKey(turnId)) {
+      settledPlaceholder = await _isRetainedPlaceholder(turnId);
+    }
+    if (settledPlaceholder) {
+      // 回放到这里时回合可能早就结束了：最终回复已把占位删掉、兜底 finalize
+      // 已标 settled，或重启后只剩库里的 finalized 行。不能再建一条新的
+      // status: streaming 幽灵气泡。
       // 也不要用「每代首条」当重置信号 —— durable 事件只写日志、30s 后才
       // 补拉，在线设备回放它时本机正文往往已经更长，无条件重置会把已出字
       // 的全文退回成第一片。
+      //
+      // 但兜底 finalize 保留下来的常常只是「离线前那半段」：正文是在手机
+      // 断连期间生成的，重连回放的 durable 快照已经累计到全文。这里只把
+      // 更长的正文补进已保留的行，不复活 live turn、不动 metadata（保留
+      // finalized 标记）、不重建计时器，气泡不会被重置成 streaming。
+      final settled = await db.getMessageById(id);
+      if (settled != null) {
+        final settledContent = settled['content'] as String? ?? '';
+        if (content.length > settledContent.length) {
+          await db.updateMessage(messageId: id, content: content);
+          final settledChannel = settled['channel_id'] as String? ?? '';
+          if (settledChannel.isNotEmpty) {
+            _notify(settledChannel);
+          } else if (event.channelId.isNotEmpty) {
+            _notify(event.channelId);
+          }
+        }
+      }
       return;
     }
     final existing = await db.getMessageById(id);

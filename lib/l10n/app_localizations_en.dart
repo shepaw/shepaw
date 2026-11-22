@@ -2406,6 +2406,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get widget_expandMessage => 'Expand message';
 
   @override
+  String widget_expandFullAnswer(int count) {
+    return 'Show full answer ($count chars)';
+  }
+
+  @override
   String get widget_stop => 'Stop';
 
   @override
