@@ -1,6 +1,6 @@
 # Shepaw AI 应用规范 v0
 
-> 状态：Draft v0.2（对齐决策 D1–D7）
+> 状态：Draft v0.2（对齐决策 D1–D8）
 > 日期：2026-11-22
 > 配套：`docs/ai_app_platform_rfc.md`、`docs/ai_app_decisions.md`
 > JSON Schema：`docs/schemas/app.schema.json`、`docs/schemas/page.schema.json`、`docs/schemas/action.schema.json`
@@ -886,6 +886,8 @@ my-app/
 ```
 
 ### 12.3 贪吃蛇（T2，`runtime = scripted`）
+
+> T2 已独立立项（决策 D8）。本节只保留包结构与接口草案，作为两个项目的对齐契约，不在平台主线内实现。
 
 `app.json` 片段：
 
