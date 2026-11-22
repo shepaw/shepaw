@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "description": "绑定表达式一致性用例。主机（Rust）与 App（Dart）的 CI 都必须跑通。求值结果中的 undefined 统一规范化为 null。",
+  "cases": [
+    {
+      "name": "path",
+      "expr": "${state.user.name}",
+      "context": { "state": { "user": { "name": "小惜" } } },
+      "expect": "小惜"
+    },
+    {
+      "name": "missing-path",
+      "expr": "${state.missing}",
+      "context": { "state": {} },
+      "expect": null
+    },
+    {
+      "name": "nullish",
+      "expr": "${state.name ?? '未命名'}",
+      "context": { "state": {} },
+      "expect": "未命名"
+    },
+    {
+      "name": "nullish-keeps-empty-string",
+      "expr": "${state.name ?? '未命名'}",
+      "context": { "state": { "name": "" } },
+      "expect": ""
+    },
+    {
+      "name": "ternary",
+      "expr": "${state.done ? '完成' : '进行中'}",
+      "context": { "state": { "done": true } },
+      "expect": "完成"
+    },
+    {
+      "name": "strict-equal",
+      "expr": "${state.a == state.b}",
+      "context": { "state": { "a": 1, "b": "1" } },
+      "expect": false
+    },
+    {
+      "name": "numeric-add",
+      "expr": "${state.a + state.b}",
+      "context": { "state": { "a": 1, "b": 2 } },
+      "expect": 3
+    },
+    {
+      "name": "len",
+      "expr": "${len(state.items)}",
+      "context": { "state": { "items": [1, 2, 3] } },
+      "expect": 3
+    },
+    {
+      "name": "filter",
+      "expr": "${filter(state.items, 'done', false)}",
+      "context": {
+        "state": {
+          "items": [
+            { "id": 1, "done": false },
+            { "id": 2, "done": true }
+          ]
+        }
+      },
+      "expect": [{ "id": 1, "done": false }]
+    },
+    {
+      "name": "without",
+      "expr": "${without(state.items, 'id', 1)}",
+      "context": { "state": { "items": [{ "id": 1 }, { "id": 2 }] } },
+      "expect": [{ "id": 2 }]
+    },
+    {
+      "name": "sum",
+      "expr": "${sum(state.items, 'amount')}",
+      "context": { "state": { "items": [{ "amount": 1.5 }, { "amount": 2.5 }] } },
+      "expect": 4
+    },
+    {
+      "name": "join",
+      "expr": "${join(state.tags, ', ')}",
+      "context": { "state": { "tags": ["a", "b"] } },
+      "expect": "a, b"
+    },
+    {
+      "name": "upper-trim",
+      "expr": "${upper(trim(state.name))}",
+      "context": { "state": { "name": "  ab  " } },
+      "expect": "AB"
+    },
+    {
+      "name": "spread-object",
+      "expr": "${[...state.items, { id: env.uuid, text: input.text }]}",
+      "context": { "state": { "items": [] }, "input": { "text": "买牛奶" }, "env": { "uuid": "u-1" } },
+      "expect": [{ "id": "u-1", "text": "买牛奶" }]
+    },
+    {
+      "name": "env-now",
+      "expr": "${format(env.now, 'YYYY-MM')}",
+      "context": { "env": { "now": "2026-11-22T10:00:00Z" } },
+      "expect": "2026-11"
+    }
+  ]
+}

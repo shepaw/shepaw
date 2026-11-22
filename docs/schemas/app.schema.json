@@ -1,0 +1,247 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://shepaw.dev/schemas/app.schema.json",
+  "title": "Shepaw AI App Manifest",
+  "description": "app.json：应用清单",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "version",
+    "publisher",
+    "runtime",
+    "entry",
+    "pages",
+    "permissions"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
+      "maxLength": 128
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "version": {
+      "$ref": "#/definitions/semver"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "icon": {
+      "$ref": "#/definitions/packagePath"
+    },
+    "publisher": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "publicKey": {
+          "type": "string",
+          "maxLength": 256
+        }
+      }
+    },
+    "runtime": {
+      "enum": ["declarative", "scripted"]
+    },
+    "entry": {
+      "$ref": "#/definitions/name"
+    },
+    "pages": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 100,
+      "propertyNames": {
+        "$ref": "#/definitions/name"
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/packagePath"
+      }
+    },
+    "actions": {
+      "type": "object",
+      "maxProperties": 200,
+      "propertyNames": {
+        "$ref": "#/definitions/name"
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/packagePath"
+      }
+    },
+    "ai": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "enum": ["installer", "author", "platform"]
+        },
+        "systemPrompt": {
+          "$ref": "#/definitions/packagePath"
+        },
+        "defaultTools": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string"
+          }
+        },
+        "endpoint": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://"
+        },
+        "maxTokensPerCall": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 32768
+        },
+        "maxCallsPerDay": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        }
+      }
+    },
+    "permissions": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/definitions/permission"
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+          }
+        }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "quotaMB": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      }
+    },
+    "game": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["script"],
+      "properties": {
+        "engine": {
+          "const": "shepaw.loop"
+        },
+        "script": {
+          "$ref": "#/definitions/packagePath"
+        },
+        "tickMs": {
+          "type": "integer",
+          "minimum": 8,
+          "maximum": 1000
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "apiVersion": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "tests": {
+      "$ref": "#/definitions/packagePath"
+    },
+    "minHostVersion": {
+      "$ref": "#/definitions/semver"
+    },
+    "homepage": {
+      "type": "string",
+      "format": "uri"
+    },
+    "license": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tags": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "maxLength": 16
+          }
+        },
+        "locale": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-zA-Z0-9_]*$",
+      "maxLength": 64
+    },
+    "semver": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+    },
+    "packagePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(?!/)(?!.*\\.\\.)(?!.*//)[^\\u0000]+$"
+    },
+    "permission": {
+      "type": "string",
+      "pattern": "^(storage\\.(read|write)|ui\\.(navigate|toast|modal|share)|clipboard\\.(read|write)|pouch\\.(read|write|delete|admin)|agent\\.chat|instructions\\.run|flow\\.start|net\\.request|events\\.emit|device\\.(camera|location|file))(:[a-zA-Z0-9_.:*\\-]+)?$"
+    }
+  }
+}

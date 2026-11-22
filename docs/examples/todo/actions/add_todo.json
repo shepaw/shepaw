@@ -1,0 +1,34 @@
+{
+  "type": "declarative",
+  "input": {
+    "text": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "steps": [
+    {
+      "call": "storage.get",
+      "args": {
+        "key": "todos"
+      },
+      "as": "todos"
+    },
+    {
+      "call": "storage.set",
+      "args": {
+        "key": "todos",
+        "value": "${[...(todos ?? []), { id: env.uuid, text: input.text, done: false }]}"
+      }
+    },
+    {
+      "call": "ui.toast",
+      "args": {
+        "text": "已添加"
+      }
+    }
+  ],
+  "output": {
+    "todos": "${[...(todos ?? []), { id: env.uuid, text: input.text, done: false }]}"
+  }
+}

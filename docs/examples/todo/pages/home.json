@@ -1,0 +1,85 @@
+{
+  "type": "page",
+  "title": "AI 待办",
+  "data": {
+    "todos": [],
+    "draft": ""
+  },
+  "onLoad": {
+    "call": "storage.get",
+    "args": {
+      "key": "todos"
+    },
+    "as": "todos"
+  },
+  "body": {
+    "type": "column",
+    "padding": 16,
+    "gap": 12,
+    "children": [
+      {
+        "type": "row",
+        "gap": 8,
+        "children": [
+          {
+            "type": "input",
+            "flex": 1,
+            "value": "${state.draft}",
+            "placeholder": "要做什么？",
+            "onInput": {
+              "setData": {
+                "draft": "${event.text}"
+              }
+            }
+          },
+          {
+            "type": "button",
+            "text": "添加",
+            "variant": "primary",
+            "onTap": {
+              "action": "addTodo",
+              "input": {
+                "text": "${state.draft}"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "type": "list",
+        "items": "${state.todos}",
+        "item": {
+          "type": "card",
+          "children": [
+            {
+              "type": "row",
+              "justify": "between",
+              "align": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "${item.text}"
+                },
+                {
+                  "type": "button",
+                  "text": "删除",
+                  "variant": "text",
+                  "onTap": {
+                    "action": "removeTodo",
+                    "input": {
+                      "id": "${item.id}"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "empty": {
+          "type": "empty",
+          "text": "还没有待办"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "com.example.todo",
+  "name": "AI 待办",
+  "version": "0.1.0",
+  "description": "用一句话添加待办，自动归类。",
+  "publisher": {
+    "id": "local",
+    "name": "惜宝"
+  },
+  "runtime": "declarative",
+  "entry": "home",
+  "pages": {
+    "home": "pages/home.json"
+  },
+  "actions": {
+    "addTodo": "actions/add_todo.json",
+    "removeTodo": "actions/remove_todo.json"
+  },
+  "ai": {
+    "model": "installer",
+    "systemPrompt": "prompts/system.md"
+  },
+  "permissions": [
+    "storage.read",
+    "storage.write",
+    "agent.chat"
+  ],
+  "network": {
+    "allow": []
+  },
+  "storage": {
+    "quotaMB": 20
+  },
+  "tests": "tests/cases.json",
+  "minHostVersion": "0.9.0"
+}
