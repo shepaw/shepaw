@@ -4334,11 +4334,11 @@ abstract class AppLocalizations {
   /// **'展开消息'**
   String get widget_expandMessage;
 
-  /// No description provided for @widget_expandFullAnswer.
+  /// No description provided for @widget_expandFullMessage.
   ///
   /// In zh, this message translates to:
   /// **'展开全文（{count} 字）'**
-  String widget_expandFullAnswer(int count);
+  String widget_expandFullMessage(int count);
 
   /// No description provided for @widget_stop.
   ///

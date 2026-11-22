@@ -859,4 +859,23 @@ void main() {
       expect(replyToIdInLocalForm('  ', hostWrapsIds: false), isNull);
     });
   });
+
+  group('mergeSyncHistoryAnchor', () {
+    final earlier = DateTime.utc(2026, 7, 12, 12, 0);
+    final later = earlier.add(const Duration(minutes: 5));
+
+    test('首屏没带锚点时采用 incremental 的时间', () {
+      expect(mergeSyncHistoryAnchor(null, later), later);
+    });
+
+    test('后到的 null 不能抹掉已有锚点', () {
+      expect(mergeSyncHistoryAnchor(later, null), later);
+    });
+
+    test('只允许升级到更晚的时间', () {
+      expect(mergeSyncHistoryAnchor(earlier, later), later);
+      expect(mergeSyncHistoryAnchor(later, earlier), later);
+      expect(mergeSyncHistoryAnchor(null, null), isNull);
+    });
+  });
 }

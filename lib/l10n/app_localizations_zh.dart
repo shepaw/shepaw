@@ -2314,7 +2314,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get widget_expandMessage => '展开消息';
 
   @override
-  String widget_expandFullAnswer(int count) {
+  String widget_expandFullMessage(int count) {
     return '展开全文（$count 字）';
   }
 

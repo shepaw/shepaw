@@ -923,8 +923,8 @@
   "widget_typing": "Typing...",
   "widget_collapseMessage": "Collapse message",
   "widget_expandMessage": "Expand message",
-  "widget_expandFullAnswer": "Show full answer ({count} chars)",
-  "@widget_expandFullAnswer": {
+  "widget_expandFullMessage": "Show full message ({count} chars)",
+  "@widget_expandFullMessage": {
     "placeholders": {
       "count": {
         "type": "int"

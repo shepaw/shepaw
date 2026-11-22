@@ -1310,8 +1310,8 @@
   "widget_typing": "正在输入...",
   "widget_collapseMessage": "折叠消息",
   "widget_expandMessage": "展开消息",
-  "widget_expandFullAnswer": "展开全文（{count} 字）",
-  "@widget_expandFullAnswer": {
+  "widget_expandFullMessage": "展开全文（{count} 字）",
+  "@widget_expandFullMessage": {
     "placeholders": {
       "count": {
         "type": "int"

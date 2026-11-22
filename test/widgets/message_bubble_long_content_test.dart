@@ -31,9 +31,11 @@ void main() {
     WidgetTester tester,
     Message message, {
     required bool isLatestMessage,
+    bool isMyMessage = false,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
+        locale: const Locale('en'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
@@ -42,7 +44,7 @@ void main() {
           body: SingleChildScrollView(
             child: MessageBubble(
               message: message,
-              isMyMessage: false,
+              isMyMessage: isMyMessage,
               isLatestMessage: isLatestMessage,
             ),
           ),
@@ -140,5 +142,20 @@ void main() {
     );
     expect(collapsed.collapsedLabel, contains('${content.runes.length}'));
     expect(collapsed.collapsedLabel, isNot(contains('${content.length}')));
+  });
+
+  testWidgets('长用户消息的折叠标签用通用措辞，不说 answer', (tester) async {
+    await pumpBubble(
+      tester,
+      longAnswer(),
+      isLatestMessage: false,
+      isMyMessage: true,
+    );
+
+    final collapsed = tester.widget<CollapsibleMessageBubble>(
+      find.byType(CollapsibleMessageBubble),
+    );
+    expect(collapsed.collapsedLabel, contains('Show full message'));
+    expect(collapsed.collapsedLabel, isNot(contains('answer')));
   });
 }

@@ -1070,7 +1070,7 @@ class MessageBubble extends StatelessWidget {
               ? CollapsibleMessageBubble(
                   title: AppLocalizations.of(context).widget_details,
                   collapsedLabel:
-                      AppLocalizations.of(context).widget_expandFullAnswer(
+                      AppLocalizations.of(context).widget_expandFullMessage(
                     displayText.runes.length,
                   ),
                   collapsedPreview: collapsedPreviewOf(displayText),
@@ -1124,7 +1124,7 @@ class MessageBubble extends StatelessWidget {
           return CollapsibleMessageBubble(
             title: AppLocalizations.of(context).widget_details,
             collapsedLabel:
-                AppLocalizations.of(context).widget_expandFullAnswer(
+                AppLocalizations.of(context).widget_expandFullMessage(
               displayText.runes.length,
             ),
             collapsedPreview: collapsedPreviewOf(displayText),

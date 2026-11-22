@@ -590,7 +590,10 @@ mixin _LoadOps on _ChatControllerBase {
     unawaited(replayOpenInteractionsAfterLoad());
     await _refreshHasMoreOlderMessages();
     _notify();
-    _emit(RequestScrollToBottomEvent(force: true));
+    // 这段历史是进页后异步补回来的，用户可能已经往上翻旧消息了。和首屏加载
+    // 用同一口径：force 会把 _isUserScrolledUp 清掉并强制跳到底部，把人从正在
+    // 读的位置拽走。
+    _emit(RequestScrollToBottomEvent(force: !isUserScrolledUp));
     return true;
   }
 

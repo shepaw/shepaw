@@ -599,6 +599,16 @@ class PeerHistoryMessage {
   }
 }
 
+/// 共用 `syncHistory` flight 时合并各调用方带来的会话时间锚点：只允许升级到
+/// 更晚的时间，不能把已经拿到的锚点降级，也不能用 null 抹掉它。首屏 prefetch
+/// 通常不带锚点，后到的 incremental 那趟带，取较晚的一份才不会让镜像行的
+/// 合成时间落到本机较新消息之后。
+DateTime? mergeSyncHistoryAnchor(DateTime? current, DateTime? incoming) {
+  if (incoming == null) return current;
+  if (current == null || incoming.isAfter(current)) return incoming;
+  return current;
+}
+
 /// Assign display timestamps for a synced peer transcript.
 ///
 /// Preference order per message:
@@ -7810,9 +7820,16 @@ class PeerAgentClientService {
   /// Future 后只有一趟真正发请求 / 写库，另一趟拿同一个结果。
   final Map<String, Future<int>> _syncHistoryFlights = {};
 
+  /// 共用 flight 的会话时间锚点。首屏 prefetch 常常不带 `sessionUpdatedAt`，
+  /// 而 incremental 那趟带；若 prefetch 先抢到 flight，正在跑的那趟会退化成
+  /// `DateTime.now()`，镜像行可能排到本机较新的消息后面。后到的调用方把锚点
+  /// 写进这里，写库前再读一次即可拿到较准的时间。
+  final Map<String, DateTime> _syncHistoryAnchors = {};
+
   void _removeSyncHistoryFlight(String key, Future<int> future) {
     if (identical(_syncHistoryFlights[key], future)) {
       _syncHistoryFlights.remove(key);
+      _syncHistoryAnchors.remove(key);
     }
   }
 
@@ -7844,6 +7861,13 @@ class PeerAgentClientService {
     final remoteSessionId =
         remoteSessionIdFromChannelId(channelId) ?? channelId;
     final key = '$peerId::$remoteAgentId::$remoteSessionId';
+    if (sessionUpdatedAt != null) {
+      final anchor = mergeSyncHistoryAnchor(
+        _syncHistoryAnchors[key],
+        sessionUpdatedAt,
+      );
+      if (anchor != null) _syncHistoryAnchors[key] = anchor;
+    }
     final running = _syncHistoryFlights[key];
     if (running != null) {
       final written = await running;
@@ -7860,7 +7884,7 @@ class PeerAgentClientService {
       channelId: channelId,
       userId: userId,
       userName: userName,
-      sessionUpdatedAt: sessionUpdatedAt,
+      sessionUpdatedAtOf: () => _syncHistoryAnchors[key],
       onFirstPageDone: onFirstPageDone,
       remoteSessionId: remoteSessionId,
     );
@@ -7881,7 +7905,7 @@ class PeerAgentClientService {
     required String channelId,
     required String userId,
     required String userName,
-    required DateTime? sessionUpdatedAt,
+    required DateTime? Function() sessionUpdatedAtOf,
     required Future<void> Function(int written)? onFirstPageDone,
     required String remoteSessionId,
   }) async {
@@ -7896,6 +7920,9 @@ class PeerAgentClientService {
       cursor: stored?.cursor,
     );
     String? cursor = request.cursor;
+    // 上面几次 DB await 给了「共用 flight 的后到调用方」补锚点的机会；整趟只
+    // 在这里取一次，避免多页回放前后页用不同的合成时间基准。
+    final sessionAnchor = sessionUpdatedAtOf();
 
     var written = 0;
     var pageIndex = 0;
@@ -7929,7 +7956,7 @@ class PeerAgentClientService {
                 userId: userId,
                 userName: userName,
                 keepLocalRead: keepLocalRead,
-                sessionUpdatedAt: sessionUpdatedAt,
+                sessionUpdatedAt: sessionAnchor,
                 pageReadOnly: page.readOnly || page.archived,
                 pageReadCount: page.readCount,
                 pageReadAt: page.readAt,
@@ -7976,7 +8003,7 @@ class PeerAgentClientService {
               userId: userId,
               userName: userName,
               keepLocalRead: keepLocalRead,
-              sessionUpdatedAt: sessionUpdatedAt,
+              sessionUpdatedAt: sessionAnchor,
               floorIds: needsCleanup ? seenIds : null,
               pageReadOnly: page.readOnly || page.archived,
               pageReadCount: page.readCount,

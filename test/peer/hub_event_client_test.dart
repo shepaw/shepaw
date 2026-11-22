@@ -1903,10 +1903,11 @@ void main() {
     );
 
     final incoming = StreamController<PeerControlEvent>.broadcast();
+    final store = MemoryHubSeqStore();
     final client = HubEventClient(
       events: incoming.stream,
       send: (_, __) async => true,
-      seqStore: MemoryHubSeqStore(),
+      seqStore: store,
       fingerprintOf: (_) async => 'fp-upgrade-$suffix',
     );
     client.start();
@@ -1935,20 +1936,21 @@ void main() {
       ));
     }
 
-    Future<void> drain() async {
-      for (var i = 0; i < 30; i++) {
+    Future<void> drain(int minSeq) async {
+      for (var i = 0; i < 40; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
+        if ((store.values['fp-upgrade-$suffix'] ?? 0) >= minSeq) break;
       }
     }
 
     // 更短的迟到快照不能把已有正文退回。
     emitCreated(1, '更短的旧快照');
-    await drain();
+    await drain(1);
     expect((await db.getMessageById(rowId))?['content'], partial);
 
     // 终态全文必须补进来。
     emitCreated(2, full);
-    await drain();
+    await drain(2);
     final row = await db.getMessageById(rowId);
     expect(row?['content'], full);
     final meta = jsonDecode(row!['metadata'] as String) as Map<String, dynamic>;
