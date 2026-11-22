@@ -37,47 +37,60 @@ class HostModelCatalog extends ChangeNotifier {
   /// 有主机登录态；没有时页面应退回本机注册表。
   bool get hasHost => _hostPeerId.isNotEmpty;
 
-  /// 页面首次进入时调用。已经加载过就不重复打主机。
+  /// 页面首次进入时调用。
+  ///
+  /// 登录态可能比页面晚到（冷启动从磁盘恢复），也可能中途换账号；已经
+  /// 加载过就只在主机 id 变了时重读，避免一直沿用第一份空会话。
   Future<void> ensureLoaded() async {
-    if (_started) return;
+    if (_loading) return;
+    if (_started) {
+      final session = await PouchSessionStore.readActive();
+      final hostPeerId = session?.hostPeerId.trim() ?? '';
+      if (hostPeerId == _hostPeerId) return;
+    }
     _started = true;
     await refresh();
   }
 
   Future<void> refresh() async {
-    if (!appliesToThisDevice) return;
-    final session = await PouchSessionStore.readActive();
-    final hostPeerId = session?.hostPeerId.trim() ?? '';
-    if (hostPeerId.isEmpty) {
-      _hostPeerId = '';
-      _models = const [];
-      _offline = false;
+    if (!appliesToThisDevice || _loading) return;
+    _loading = true;
+    try {
+      final session = await PouchSessionStore.readActive();
+      // 通知放到第一次 await 之后：ensureLoaded 可能从 build 里调用，同步
+      // notifyListeners 会在 build 中触发重建。
+      notifyListeners();
+      final hostPeerId = session?.hostPeerId.trim() ?? '';
+      _hostPeerId = hostPeerId;
+      if (hostPeerId.isEmpty) {
+        _models = const [];
+        _offline = false;
+        return;
+      }
+
+      final outcome = await PeerAgentClientService.instance.fetchModelsResult(
+        peerId: hostPeerId,
+        remoteAgentId: SheService.sheId,
+      );
+      if (outcome.completed) {
+        _models = List.unmodifiable(outcome.list.models);
+        _offline = false;
+      } else {
+        // 主机离线时先用本机缓存（聊天框写下的那份），没有缓存才算真的读不到。
+        if (_models == null) {
+          final cached = await PeerAgentClientService.instance
+              .cachedModels(SheService.sheId);
+          if (cached != null) _models = List.unmodifiable(cached.models);
+        }
+        _offline = _models == null;
+      }
+    } catch (_) {
+      // 会话文件损坏、发送路径异常都别把页面卡在加载中；有旧名单就继续用。
+      if (_models == null) _offline = true;
+    } finally {
       _loading = false;
       notifyListeners();
-      return;
     }
-    _hostPeerId = hostPeerId;
-    _loading = true;
-    notifyListeners();
-
-    final outcome = await PeerAgentClientService.instance.fetchModelsResult(
-      peerId: hostPeerId,
-      remoteAgentId: SheService.sheId,
-    );
-    if (outcome.completed) {
-      _models = List.unmodifiable(outcome.list.models);
-      _offline = false;
-    } else {
-      // 主机离线时先用本机缓存（聊天框写下的那份），没有缓存才算真的读不到。
-      if (_models == null) {
-        final cached = await PeerAgentClientService.instance
-            .cachedModels(SheService.sheId);
-        if (cached != null) _models = List.unmodifiable(cached.models);
-      }
-      _offline = _models == null;
-    }
-    _loading = false;
-    notifyListeners();
   }
 
   /// 新增（[id] 为空）或更新（[id] 是名单条目 id）一条。
@@ -112,7 +125,14 @@ class HostModelCatalog extends ChangeNotifier {
       peerId: peerId,
       id: id,
     );
-    if (result.ok) await refresh();
+    if (!result.ok) return result;
+    // 主机已经删掉了。先本地摘掉，后面刷新失败也不会留着已删的卡片。
+    final current = _models;
+    if (current != null) {
+      _models = List.unmodifiable(current.where((model) => model.value != id));
+      notifyListeners();
+    }
+    await refresh();
     return result;
   }
 }

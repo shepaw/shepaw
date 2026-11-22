@@ -225,14 +225,16 @@ class _ModelManagementScreenState
     final colorScheme = Theme.of(context).colorScheme;
     final useHost = _useHostCatalog;
     final catalog = HostModelCatalog.instance;
+    // 还没读完登录态/主机名单时，先别让用户以为可以按本机注册表新增。
+    final hostPending =
+        _hostMode && catalog.models == null && !catalog.offline;
     final defs =
         useHost ? _hostDefinitions() : ModelRegistry.instance.definitions;
 
     Widget body;
     if (useHost && catalog.offline && defs.isEmpty && !catalog.loading) {
       body = _buildOfflineState(colorScheme, l10n);
-    } else if (_hostMode && catalog.models == null && !catalog.offline) {
-      // 首次进页面时还没读完登录态/主机名单，先别闪一下本机空列表。
+    } else if (hostPending) {
       body = const Center(child: CircularProgressIndicator());
     } else {
       body = ListView(
@@ -284,7 +286,7 @@ class _ModelManagementScreenState
             : null,
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: () => _addOrEdit(),
+        onPressed: hostPending ? null : () => _addOrEdit(),
         child: const Icon(Icons.add),
       ),
       body: body,
