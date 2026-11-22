@@ -1,8 +1,8 @@
 # Shepaw AI 应用规范 v0
 
-> 状态：Draft v0.2（对齐决策 D1–D8）
+> 状态：Draft v0.2（对齐决策 D1–D9）
 > 日期：2026-11-22
-> 配套：`docs/ai_app_platform_rfc.md`、`docs/ai_app_decisions.md`
+> 配套：`docs/ai_app_platform_rfc.md`、`docs/ai_app_decisions.md`、`docs/ai_app_capability_matrix.md`
 > JSON Schema：`docs/schemas/app.schema.json`、`docs/schemas/page.schema.json`、`docs/schemas/action.schema.json`
 > 一致性用例：`docs/schemas/binding-conformance.json`、`docs/schemas/component-cases.json`
 
@@ -605,6 +605,26 @@ my-app/
 | `device.camera` | high | 相机 |
 | `device.location` | high | 定位 |
 | `device.file` | high | 文件选择 |
+| `device.gallery` | medium | 相册选择器 |
+| `device.microphone` | high | 麦克风/录音 |
+| `media.play` | high | 播放本地/远程音频，返回 `session_id` |
+| `media.session` | high | 后台播放、锁屏控制、音频焦点 |
+| `media.stream` | high | HLS/分段流；域名白名单 + 带宽配额 |
+| `media.cache` | medium | 媒体离线缓存，独立配额 |
+| `speech.tts` | medium | 文本转语音 |
+| `speech.asr` | high | 语音转文字 |
+| `notification.local` | medium | 本地通知，每应用独立通道 |
+| `notification.push` | high | 平台推送，需用户订阅 |
+| `schedule.local` | medium | 本地定时任务，受 OS 限制 |
+| `background.sync` | high | 后台同步，有每日配额 |
+| `document.import` | medium | TXT/MD → 章节；EPUB/PDF 后续 |
+| `identity.current` | low | 当前用户/设备标识，不含凭据 |
+| `payment.request` | critical | 平台支付，不接触支付凭据 |
+| `map.open` / `map.route` | medium | 打开地图、路线规划 |
+| `search.platform` | low | 平台内搜索 |
+| `analytics.app` | low | 应用自有埋点，用户可关闭 |
+
+完整能力矩阵、授权粒度和交付波次见 `docs/ai_app_capability_matrix.md`。
 
 ### 7.2 声明方式
 
@@ -621,12 +641,34 @@ my-app/
 - 未声明的能力调用直接拒绝，返回 `E_PERMISSION_DENIED`。
 - 声明了也要经过用户授权（中高风险）。
 
+**能力包与信任分级（决策 D9）：**
+
+- 安装页按 `core` / `capture` / `media` / `reading` / `social` / `location` / `commerce` 聚合展示，底层仍逐 capability 授权；
+- `official` / `community` / `unreviewed` 三级信任：未审核应用默认关闭 `media.session`、`notification.push`、`background.sync` 等常驻能力；
+- 高风险能力保留用户可见确认；提前申请 OS 权限不替代应用级授权。
+
 ### 7.3 默认拒绝
 
 - 无 `network.allow` → 所有网络调用拒绝。
 - 无 `pouch.*` → 只能访问 `app:<app_id>` 自己的空间。
 - 无 `agent.chat` → agent 动作不可用。
+- 无 `media.play` → 所有播放调用拒绝。
+- 无 `notification.local` → 通知调用拒绝，应用仍可打开。
 - 安装时展示权限，用户可逐项拒绝；拒绝后应用仍可打开，但相关功能报错。
+
+### 7.4 资源仲裁
+
+| 资源 | 规则 |
+|---|---|
+| 音频焦点 | 同一时间一个前台会话；切换时 pause/duck；锁屏归因到应用 |
+| 相机 / 麦克风 | 独占；进入后台立即释放 |
+| 通知 | 每应用独立通道，默认每天 5 条上限 |
+| 后台任务 | 每应用每日配额；受 OS 限制，不承诺实时 |
+| 媒体缓存 | 独立配额，默认 500MB，用户可清理 |
+| 网络 | 每应用带宽/频率配额；流媒体单独计量 |
+| 存储 | 默认 20MB，可配置到 200MB |
+
+资源仲裁由主机策略下发、App 执行；拒绝时返回 `E_RESOURCE_BUSY` 或 `E_QUOTA_EXCEEDED`。
 
 ---
 
@@ -768,6 +810,8 @@ my-app/
 | `E_ACTION_INVALID` | 动作定义不合法 |
 | `E_PERMISSION_MISSING` | 能力未声明 |
 | `E_PERMISSION_DENIED` | 用户拒绝/策略拒绝 |
+| `E_CAPABILITY_UNSUPPORTED` | 当前主机版本不支持该能力 |
+| `E_RESOURCE_BUSY` | 音频/相机/麦克风被占用 |
 | `E_NETWORK_DENIED` | 域名不在白名单 |
 | `E_QUOTA_EXCEEDED` | 存储/调用配额超限 |
 | `E_TEST_FAILED` | 回归测试失败 |

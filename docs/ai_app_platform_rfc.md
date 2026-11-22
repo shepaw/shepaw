@@ -1,9 +1,9 @@
 # AI 原生应用平台改造 RFC
 
-> 状态：Draft v0.2（D1–D8 已接受）
+> 状态：Draft v0.2（D1–D9 已接受）
 > 日期：2026-11-22
 > 适用仓库：App `shepaw`、主机 `shepaw-cli`
-> 关联文档：`docs/ai_app_decisions.md`、`docs/ai_app_spec_v0.md`、`docs/schemas/app.schema.json`、`docs/schemas/page.schema.json`、`docs/schemas/action.schema.json`、`docs/schemas/binding-conformance.json`、`docs/schemas/component-cases.json`
+> 关联文档：`docs/ai_app_decisions.md`、`docs/ai_app_spec_v0.md`、`docs/ai_app_capability_matrix.md`、`docs/schemas/app.schema.json`、`docs/schemas/page.schema.json`、`docs/schemas/action.schema.json`、`docs/schemas/binding-conformance.json`、`docs/schemas/component-cases.json`
 
 ---
 
@@ -539,6 +539,16 @@ pouch://<pouch_id>/apps/<app_id>/
 | `net.request` | 主机 | high | 域名白名单 |
 | `events.subscribe` | 主机 | medium | 按命名空间 |
 | `device.camera/location/file` | App | high | OS 权限 + 用户确认 |
+| `device.gallery/microphone` | App | medium / high | 相册选择器、录音 |
+| `document.import` | 主机 | medium | TXT/MD → 章节；EPUB/PDF 后续 |
+| `media.play/session/cache` | App | high | 播放、后台、离线缓存；会话制 |
+| `media.stream` | App | high | HLS/分段流；域名白名单 + 带宽配额 |
+| `speech.tts/asr` | App | medium / high | 朗读、语音输入 |
+| `notification.local` / `schedule.local` | App | medium | 每应用通道、每日配额 |
+| `notification.push` / `background.sync` | 平台 | high | 需审核 + 用户订阅 |
+| `payment.request` / `map.*` | 平台 | critical / medium | Phase 4，平台代理 |
+
+完整的 provider、授权粒度、波次和品类覆盖见 `docs/ai_app_capability_matrix.md`（决策 D9）。
 
 ### 8.2 授权模型
 
@@ -557,6 +567,14 @@ pouch://<pouch_id>/apps/<app_id>/
 - 回滚后的有效授权 = grant ∩ 目标版本 permissions，不自动补授；
 - `flow.start` / `instructions.run` 的有效权限 = 应用权限 ∩ 目标自身权限；
 - agent 动作的有效工具 = 声明 `tools` ∩ 应用权限，且会话与用户主会话隔离。
+
+**能力包与信任分级（决策 D9）：**
+
+- 安装页按能力包展示（`core` / `capture` / `media` / `reading` / `social` / `location` / `commerce`），底层仍逐 capability 授权；
+- `official` / `community` / `unreviewed` 三级信任：未审核应用默认关闭后台、通知、媒体会话等常驻能力；
+- 高风险能力保留用户可见确认，提前申请 OS 权限不能替代应用级授权；
+- 资源仲裁：音频单会话、相机/麦克风独占、每应用通知通道、后台任务配额、媒体缓存独立配额、网络限流；
+- 任何主流品类无法实现，登记为平台能力缺口，进入下一波次，而不是让应用作者绕路。
 
 ### 8.3 安全边界
 
@@ -782,13 +800,15 @@ app.publish
 - 版本、签名、索引；
 - 分享链接/二维码；
 - 安装、权限、卸载、更新、回滚；
-- 先支持自己/群/好友。
+- 先支持自己/群/好友；
+- 能力 Wave 1：媒体播放/后台/缓存、本地通知、定时任务、文档导入（TXT/MD）、相册/麦克风。
 
 **验收：**
 
 - 第二个用户能安装并使用第一个用户发布的应用；
 - 权限拒绝后能力调用被拦截；
-- 审计可查。
+- 审计可查；
+- 打卡能自动提醒，读书能导入 TXT/MD，音乐能后台播放本地/远程音频。
 
 ### Phase 2.5（2–3 周）：公开分发最小闭环
 
@@ -815,7 +835,8 @@ app.publish
 - 文件 / 储物袋 → 文件系统应用；
 - 指令集 → 指令集系统应用；
 - `cli-tools` 标记 deprecated；
-- 首页保留聊天为主，旁边提供“我的应用 / 应用发现”；旧入口保留迁移提示，不直接删除。
+- 首页保留聊天为主，旁边提供“我的应用 / 应用发现”；旧入口保留迁移提示，不直接删除；
+- 能力 Wave 2：流媒体、TTS/ASR、推送、后台同步、身份、传感器、蓝牙、EPUB/PDF 导入。
 
 **验收：**
 
@@ -827,7 +848,8 @@ app.publish
 
 - 完整市场（搜索/排序/评论/推荐/付费）；
 - AI 维护闭环；
-- 计费/配额。
+- 计费/配额；
+- 能力 Wave 3：支付、地图、平台搜索、NFC、健康数据、App Service。
 
 > T2 QuickJS 游戏运行时已独立立项（决策 D8），不在此阶段；本 RFC 只保留 `runtime: scripted` 与 `canvas` 接口。
 
@@ -845,6 +867,8 @@ app.publish
 | Phase 4 | 3–4 人 | 3–4 个月 |
 | 完整平台（不含 T2） | 6–10 人 | 12–18 个月 |
 
+> 能力 Wave 1–3 的工作量已计入对应阶段；如果要与分发/迁移并行推进，需要额外 1–2 名原生（iOS/Android）与平台服务工程师。媒体、推送、支付这类能力不能只算前端工作量。
+
 ---
 
 ## 15. 风险与开放问题
@@ -858,7 +882,8 @@ app.publish
 - D5：公开分发最小闭环（复用 `channel`，Phase 2.5）；
 - D6：组件范围与两层校验；
 - D7：命名与 URI 规范；
-- D8：首页保留聊天 + 应用入口，旧 surface 做成系统应用，T2 独立立项。
+- D8：首页保留聊天 + 应用入口，旧 surface 做成系统应用，T2 独立立项；
+- D9：能力完备优先、授权最小化，按品类补齐能力并分波次交付。
 
 | 风险 | 应对 |
 |---|---|
@@ -868,6 +893,9 @@ app.publish
 | 实时预览延迟 | 草稿事件 + 全量替换优先 |
 | iOS 审核（动态代码） | Phase 0–3 不做脚本；T2 独立立项时评估 4.7/3.3.2 |
 | T2 独立立项后接口漂移 | 本 RFC 只保留 `runtime: scripted` 与 `canvas` 契约，T2 项目复用同一 `app.schema.json` |
+| 能力开放后滥用（后台播放、通知轰炸） | 信任分级 + 资源仲裁 + 配额 + 审核；未审核应用默认关闭常驻能力 |
+| 能力面铺太大拖慢主线 | 按 Wave 1/2/3 交付，每波次同时交付网关、授权、审计和验收 |
+| 品类覆盖不足 | 能力缺口登记为平台缺陷，按影响面排期，不要求应用作者绕路 |
 | 模型成本 | 默认安装者模型；作者服务需显式声明 |
 | Prompt 注入/数据外泄 | 工具最小化、scope 隔离、审计 |
 | 旧功能迁移失控 | 绞杀者、保留旧入口、数据兼容 |
@@ -908,7 +936,11 @@ app.publish
 
 ### 16.4 相关文档
 
+- `docs/ai_app_decisions.md`
 - `docs/ai_app_spec_v0.md`
+- `docs/ai_app_capability_matrix.md`
 - `docs/schemas/app.schema.json`
 - `docs/schemas/page.schema.json`
 - `docs/schemas/action.schema.json`
+- `docs/schemas/binding-conformance.json`
+- `docs/schemas/component-cases.json`

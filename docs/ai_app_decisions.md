@@ -1,7 +1,7 @@
 # AI 应用平台决策记录
 
 > 日期：2026-11-22
-> 状态：D1–D8 已接受（Accepted）
+> 状态：D1–D9 已接受（Accepted）
 > 关联：`docs/ai_app_platform_rfc.md`、`docs/ai_app_spec_v0.md`
 > 说明：本文件记录已经拍板、会约束代码与 schema 的决策；未决项仍留在 RFC §15。
 
@@ -241,3 +241,44 @@
 - 首页导航结构确定，Phase 0 不需要为“应用网格 vs 聊天”做 A/B。
 - T2 的项目计划、人力与发布节奏不进入本 RFC 的工作量统计。
 - 风险表里的“首批 5 个应用”仍是产品待办，但不是技术前置条件。
+
+---
+
+## D9：能力完备优先，授权最小化
+
+**状态：Accepted**
+**影响：RFC §8、§13、§16；Spec §7；能力网关；能力矩阵**
+
+### 目标
+
+平台能力面目标是对齐原生 App 的主流品类。任何“这个品类做不了”都视为平台缺陷，而不是让应用作者绕路或降低产品目标。
+
+“完整”不等于“无限制”：所有能力必须经过能力网关，具备授权、审计、配额、资源仲裁和撤销；不把设备句柄、网络连接或长期令牌直接交给小程序。
+
+### 决策
+
+1. 能力分三层：设备能力（App 原生提供）、主机能力（storage / pouch / Agent / Flow / 网络）、平台服务（身份、推送、支付、地图、搜索、CDN、定时任务）。
+2. 每个能力必须声明：provider、风险等级、授权粒度、可撤销性、审计事件、配额、生命周期。
+3. 能力包只用于安装页聚合展示和预授权；底层仍按 capability 逐项授权。
+4. 信任分级：`official` / `community` / `unreviewed`。未审核应用默认关闭后台、通知、媒体会话等常驻能力，审核后开放。
+5. 高风险能力保留用户可见确认；中风险可记住选择；低风险默认允许。提前申请 OS 权限不能替代应用级授权。
+6. 资源仲裁：音频单会话、相机/麦克风独占、每应用通知通道、后台任务配额、媒体缓存独立配额、网络限流。
+7. 平台服务优先于每应用自建后端；Phase 4 的 App Service 只作为例外。
+8. 能力缺口流程：任何主流品类无法实现，登记为平台缺陷并排入下一波次。
+
+### 交付波次
+
+| 波次 | 能力 |
+|---|---|
+| Wave 1 | `media.play/session/cache`、`notification.local`、`schedule.local`、`document.import`（TXT/MD）、`device.gallery`、`device.microphone`、`analytics.app` |
+| Wave 2 | `media.stream`、`speech.tts/asr`、`notification.push`、`background.sync`、`identity.current`、`device.sensors`、`device.bluetooth`、`document.import`（EPUB/PDF） |
+| Wave 3 | `payment.request`、`map.*`、`search.platform`、`device.nfc`、`device.health`、App Service |
+
+完整清单、能力包、信任分级、资源仲裁和品类覆盖见 `docs/ai_app_capability_matrix.md`。
+
+### 后果
+
+- 能力表从“够用就好”改为“按品类覆盖”，缺口有登记和排期流程。
+- 安装页按能力包展示，但授权记录仍是逐 capability 的。
+- 音频、通知、后台任务必须先有仲裁和审计，才允许开放给应用。
+- 平台服务的建设进入主线，不再假设每个应用自己解决登录、推送、支付。
