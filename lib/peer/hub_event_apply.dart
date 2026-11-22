@@ -1,6 +1,34 @@
 /// 主机事件日志在客户端上的纯规则：游标、缺口、重置、消息去重。
 library;
 
+/// 主机重复写同一条消息正文时记在 `metadata` 里的版本（事件 seq）。
+/// 用它可以区分「同一 id 的哪一代快照」，不必只靠正文长短猜。
+const String hubContentSeqMetaKey = 'hub_content_seq';
+
+/// 要不要用这次事件的正文覆盖已有正文。
+///
+/// `message.created` 是终态行（[finalSnapshot] = true）：更新的一代直接取胜，
+/// 哪怕正文更短——主机订正 / 脱敏、或重试换了新答案都该显示新的一份。
+/// `message.updated` 是 durable 进度快照，节流后可能落后于在线设备已经出字的
+/// 正文，仍按「只升不降」比较长度，只是旧一代（seq 更小）一律不收。
+///
+/// 两边缺任一版本（老行、旧主机、流式 chunk 写过的行）时一律退回长度口径，
+/// 保持旧行为，不把已经出字的正文往回覆盖。
+bool shouldReplaceHubContent({
+  required int existingLength,
+  required int incomingLength,
+  required int? existingSeq,
+  required int? incomingSeq,
+  required bool finalSnapshot,
+}) {
+  if (existingSeq != null && incomingSeq != null) {
+    // 重置 / events_sync 回放拿到的旧一代快照，即便更长也不能盖回新答案。
+    if (incomingSeq < existingSeq) return false;
+    if (finalSnapshot && incomingSeq > existingSeq) return true;
+  }
+  return incomingLength > existingLength;
+}
+
 class HubEvent {
   const HubEvent({
     required this.seq,

@@ -1480,6 +1480,30 @@ class HubEventClient {
     }
   }
 
+  /// 这行正文是主机哪一代事件写下的。老行 / 流式 chunk 写过的行没有标记，
+  /// 返回 null，由 [shouldReplaceHubContent] 退回长度口径。
+  static int? _contentSeqOf(Map<String, dynamic>? row) {
+    final raw = row?['metadata'];
+    if (raw is! String || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        final value = decoded[hubContentSeqMetaKey];
+        if (value is int) return value;
+        if (value is num) return value.toInt();
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> _stampContentSeq(
+    LocalDatabaseService db,
+    String id,
+    int seq,
+  ) async {
+    await db.mergeMessageMetadata(id, {hubContentSeqMetaKey: seq});
+  }
+
   Future<void> _insertMessage(String peerId, HubEvent event) async {
     final data = event.data;
     final id = data['id'] as String? ?? '';
@@ -1543,11 +1567,21 @@ class HubEventClient {
       // 多次 end_turn、或手机离线后 events_sync 重放终态消息，都会让同一条
       // 消息先短后长。旧逻辑只合并 metadata、不碰 content，终态全文会被
       // ConflictAlgorithm.ignore 丢掉，气泡永远停在半段（看起来被截断）。
-      // 与 message.updated 保持同一口径：只升不降，取更长的那份。
+      // 终态行按事件 seq 分代：新的一代取胜（哪怕更短，例如主机订正 / 脱敏），
+      // 重置后回放的旧一代一律不收；没有版本标记的老行仍按长度只升不降。
       // 用户消息不参与：本机发出的原文可能比主机回带回隐式前缀的版本更干净。
       final existingContent = existing['content'] as String? ?? '';
-      if (senderType != 'user' && incomingContent.length > existingContent.length) {
+      final takeIncoming = senderType != 'user' &&
+          shouldReplaceHubContent(
+            existingLength: existingContent.length,
+            incomingLength: incomingContent.length,
+            existingSeq: _contentSeqOf(existing),
+            incomingSeq: event.seq,
+            finalSnapshot: true,
+          );
+      if (takeIncoming) {
         await db.updateMessage(messageId: id, content: incomingContent);
+        await _stampContentSeq(db, id, event.seq);
       }
     }
     await db.deleteMessagesByIds(collapse.deleteIds);
@@ -1563,6 +1597,14 @@ class HubEventClient {
               AppLifecycleService().shouldSuppressNotification(channelId))
           ? 1
           : 0;
+      // 首次落库就记下这一代的事件 seq，后面同 id 的订正 / 旧代回放才有版本
+      // 可比。用户消息不记：主机回传的用户行可能带隐式前缀，本来就不参与升级。
+      final insertMetadata = senderType != 'user'
+          ? <String, dynamic>{
+              ...?collapse.metadata,
+              hubContentSeqMetaKey: event.seq,
+            }
+          : collapse.metadata;
       try {
         await db.createMessage(
           id: id,
@@ -1572,7 +1614,7 @@ class HubEventClient {
           senderName: target.senderName,
           content: data['content'] as String? ?? '',
           messageType: data['type'] as String? ?? 'text',
-          metadata: collapse.metadata,
+          metadata: insertMetadata,
           replyToId: replyToIdInLocalForm(
             data['reply_to'] as String?,
             hostWrapsIds: hostWrapsIds,
@@ -1761,13 +1803,21 @@ class HubEventClient {
       //
       // 但兜底 finalize 保留下来的常常只是「离线前那半段」：正文是在手机
       // 断连期间生成的，重连回放的 durable 快照已经累计到全文。这里只把
-      // 更长的正文补进已保留的行，不复活 live turn、不动 metadata（保留
-      // finalized 标记）、不重建计时器，气泡不会被重置成 streaming。
+      // 更长的（且不是上一代的）正文补进已保留的行，不复活 live turn、
+      // 不动终态状态（finalized 标记保留）、不重建计时器。
       final settled = await db.getMessageById(id);
       if (settled != null) {
         final settledContent = settled['content'] as String? ?? '';
-        if (content.length > settledContent.length) {
+        final takeIncoming = shouldReplaceHubContent(
+          existingLength: settledContent.length,
+          incomingLength: content.length,
+          existingSeq: _contentSeqOf(settled),
+          incomingSeq: event.seq,
+          finalSnapshot: false,
+        );
+        if (takeIncoming) {
           await db.updateMessage(messageId: id, content: content);
+          await _stampContentSeq(db, id, event.seq);
           final settledChannel = settled['channel_id'] as String? ?? '';
           if (settledChannel.isNotEmpty) {
             _notify(settledChannel);
@@ -1799,9 +1849,12 @@ class HubEventClient {
         senderType: 'agent',
         senderName: target.senderName,
         content: content,
-        metadata: metadata is Map
-            ? Map<String, dynamic>.from(metadata)
-            : const {'status': 'streaming'},
+        metadata: <String, dynamic>{
+          ...(metadata is Map
+              ? Map<String, dynamic>.from(metadata)
+              : const {'status': 'streaming'}),
+          hubContentSeqMetaKey: event.seq,
+        },
         conflictAlgorithm: ConflictAlgorithm.ignore,
       );
       _markPlaceholderChannel(channelId);
@@ -1816,24 +1869,36 @@ class HubEventClient {
       _notify(channelId);
       return;
     }
+    final existingContent = existing?['content'] as String? ?? '';
+    final existingSeq = _contentSeqOf(existing);
     var next = metadata is Map ? Map<String, dynamic>.from(metadata) : null;
     if (next != null) {
       next = metadataPreservingProgress(
         incoming: next,
         existingMetadataJson: existing?['metadata'] as String?,
       );
+      // 整份回写 metadata 会抹掉版本标记，补回来；接受新正文后
+      // _stampContentSeq 再把它升级到这一代。
+      if (next != null && existingSeq != null) {
+        next[hubContentSeqMetaKey] = existingSeq;
+      }
     }
     // durable 进度是「到发事件那一刻为止」的快照，节流会让它落后于在线设备
     // 已经刷进 DB 的正文；旧版主机还可能只发截断后的尾部。一律用较长的一份，
-    // 绝不把已经出字的正文往回覆盖。
-    final existingContent = existing?['content'] as String? ?? '';
+    // 绝不把已经出字的正文往回覆盖；另外按事件 seq 挡掉重置后回放的旧一代。
+    final takeIncoming = shouldReplaceHubContent(
+      existingLength: existingContent.length,
+      incomingLength: content.length,
+      existingSeq: existingSeq,
+      incomingSeq: event.seq,
+      finalSnapshot: false,
+    );
     await db.updateMessage(
       messageId: id,
-      content: content.length > existingContent.length
-          ? content
-          : existingContent,
+      content: takeIncoming ? content : existingContent,
       metadata: next,
     );
+    if (takeIncoming) await _stampContentSeq(db, id, event.seq);
     if (isPlaceholder) {
       _markPlaceholderChannel(notifyChannel);
       final rowChannel = notifyChannel.isNotEmpty
@@ -2492,9 +2557,12 @@ class HubEventClient {
         final db = getIt<LocalDatabaseService>();
         // A7-1：给保留下来的占位打标记。之后同频道的无关 agent 消息扫描占位
         // 时要跳过它；只有这个回合自己的最终回复才把它换成完整答案。
-        await db.updateMessageMetadata(
+        // 只打标记，别整份盖掉 metadata：进度、附件、以及正文版本
+        // (hub_content_seq) 都还要留给之后的回放对账。status 一起收成 done，
+        // 避免 finalized 行又被当成 streaming 占位。
+        await db.mergeMessageMetadata(
           liveTurnPlaceholderId(turnId),
-          const {'finalized': true},
+          const {'finalized': true, 'status': 'done'},
         );
         if (await db.getMessageById(liveTurnPlaceholderId(turnId)) != null) {
           _rememberFinalizedRetainedTurn(turnId);

@@ -59,4 +59,125 @@ void main() {
     expect(shouldInsertMessage(true), isFalse);
     expect(liveTurnPlaceholderId('t1'), 'hub-live-t1');
   });
+
+  group('shouldReplaceHubContent', () {
+    bool replace({
+      required int existingLength,
+      required int incomingLength,
+      int? existingSeq,
+      int? incomingSeq,
+      required bool finalSnapshot,
+    }) =>
+        shouldReplaceHubContent(
+          existingLength: existingLength,
+          incomingLength: incomingLength,
+          existingSeq: existingSeq,
+          incomingSeq: incomingSeq,
+          finalSnapshot: finalSnapshot,
+        );
+
+    test('终态行：新的一代取胜，哪怕正文更短（订正 / 脱敏）', () {
+      expect(
+        replace(
+          existingLength: 500,
+          incomingLength: 80,
+          existingSeq: 10,
+          incomingSeq: 11,
+          finalSnapshot: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('终态行：重置后回放的旧一代一律不收，哪怕更长', () {
+      expect(
+        replace(
+          existingLength: 80,
+          incomingLength: 5000,
+          existingSeq: 100,
+          incomingSeq: 3,
+          finalSnapshot: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('终态行：同一代重复事件不覆盖（更短的重复帧）', () {
+      expect(
+        replace(
+          existingLength: 500,
+          incomingLength: 80,
+          existingSeq: 10,
+          incomingSeq: 10,
+          finalSnapshot: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('durable 进度：新的一代但更短也不回退本机已出字正文', () {
+      expect(
+        replace(
+          existingLength: 500,
+          incomingLength: 80,
+          existingSeq: 10,
+          incomingSeq: 11,
+          finalSnapshot: false,
+        ),
+        isFalse,
+      );
+      expect(
+        replace(
+          existingLength: 500,
+          incomingLength: 800,
+          existingSeq: 10,
+          incomingSeq: 11,
+          finalSnapshot: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('durable 进度：旧一代更长的快照也不收', () {
+      expect(
+        replace(
+          existingLength: 80,
+          incomingLength: 5000,
+          existingSeq: 100,
+          incomingSeq: 3,
+          finalSnapshot: false,
+        ),
+        isFalse,
+      );
+    });
+
+    test('缺版本标记（老行 / 旧主机）退回长度口径', () {
+      expect(
+        replace(
+          existingLength: 500,
+          incomingLength: 80,
+          finalSnapshot: true,
+        ),
+        isFalse,
+      );
+      expect(
+        replace(
+          existingLength: 80,
+          incomingLength: 500,
+          existingSeq: 10,
+          finalSnapshot: true,
+        ),
+        isTrue,
+      );
+      expect(
+        replace(
+          existingLength: 80,
+          incomingLength: 500,
+          incomingSeq: 10,
+          finalSnapshot: false,
+        ),
+        isTrue,
+      );
+    });
+  });
 }

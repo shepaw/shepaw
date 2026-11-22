@@ -2133,4 +2133,304 @@ void main() {
         reason: '不能重新挂 30s 兜底计时器、复活 live turn');
     await incoming.close();
   });
+
+  // P2-1：正文按事件 seq 分代，不再只靠长度猜哪一份是新的。
+  test('终态 message.created 新的一代哪怕更短也取胜（主机订正 / 脱敏）', () async {
+    final db = LocalDatabaseService();
+    final suffix = DateTime.now().microsecondsSinceEpoch + 101;
+    final channelId = 'dm_redaction_$suffix';
+    final agentId = 'agent-redaction-$suffix';
+    final rowId = 'a-redaction-$suffix';
+    final original = '原始回答，包含一段后来被主机脱敏的内容。' * 20;
+    const redacted = '订正后的短回答。';
+
+    await db.createChannel(
+      Channel.withMemberIds(
+        id: channelId,
+        name: 'Redaction',
+        type: 'dm',
+        memberIds: ['user', agentId],
+      ),
+      'user',
+    );
+
+    final incoming = StreamController<PeerControlEvent>.broadcast();
+    final store = MemoryHubSeqStore();
+    final client = HubEventClient(
+      events: incoming.stream,
+      send: (_, __) async => true,
+      seqStore: store,
+      fingerprintOf: (_) async => 'fp-redaction-$suffix',
+    );
+    client.start();
+    addTearDown(client.dispose);
+
+    void emitCreated(int seq, String content) {
+      incoming.add(PeerControlEvent(
+        peerId: 'peer-1',
+        data: {
+          'type': 'hub_event',
+          'event': {
+            'seq': seq,
+            'kind': 'message.created',
+            'channel_id': channelId,
+            'agent_id': agentId,
+            'data': {
+              'id': rowId,
+              'channel_id': channelId,
+              'agent_id': agentId,
+              'content': content,
+              'type': 'text',
+              'from': {'id': agentId, 'type': 'agent', 'name': 'A'},
+            },
+          },
+        },
+      ));
+    }
+
+    Future<void> drain(int minSeq) async {
+      for (var i = 0; i < 40; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        if ((store.values['fp-redaction-$suffix'] ?? 0) >= minSeq) break;
+      }
+    }
+
+    emitCreated(1, original);
+    await drain(1);
+    expect((await db.getMessageById(rowId))?['content'], original);
+
+    emitCreated(2, redacted);
+    await drain(2);
+    final row = await db.getMessageById(rowId);
+    expect(row?['content'], redacted, reason: '新的一代是权威，不能被旧长度挡住');
+    final meta = jsonDecode(row!['metadata'] as String) as Map<String, dynamic>;
+    expect(meta[hubContentSeqMetaKey], 2, reason: '版本要跟着升级');
+    await incoming.close();
+  });
+
+  test('重置后回放的旧一代终态快照不盖回新答案', () async {
+    final db = LocalDatabaseService();
+    final suffix = DateTime.now().microsecondsSinceEpoch + 102;
+    final channelId = 'dm_stale_final_$suffix';
+    final agentId = 'agent-stale-final-$suffix';
+    final rowId = 'a-stale-final-$suffix';
+    const current = '新答案（短）';
+    final stale = '上一代被丢弃的长答案。' * 200;
+
+    await db.createChannel(
+      Channel.withMemberIds(
+        id: channelId,
+        name: 'Stale Final',
+        type: 'dm',
+        memberIds: ['user', agentId],
+      ),
+      'user',
+    );
+    await db.createMessage(
+      id: rowId,
+      channelId: channelId,
+      senderId: agentId,
+      senderType: 'agent',
+      senderName: 'A',
+      content: current,
+      metadata: const {'status': 'done', hubContentSeqMetaKey: 100},
+    );
+
+    final incoming = StreamController<PeerControlEvent>.broadcast();
+    final store = MemoryHubSeqStore();
+    final client = HubEventClient(
+      events: incoming.stream,
+      send: (_, __) async => true,
+      seqStore: store,
+      fingerprintOf: (_) async => 'fp-stale-final-$suffix',
+    );
+    client.start();
+    addTearDown(client.dispose);
+
+    // 游标已被主机重置，旧事件以 seq=1 重新回放；比库里那代（100）旧。
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {
+        'type': 'hub_event',
+        'event': {
+          'seq': 1,
+          'kind': 'message.created',
+          'channel_id': channelId,
+          'agent_id': agentId,
+          'data': {
+            'id': rowId,
+            'channel_id': channelId,
+            'agent_id': agentId,
+            'content': stale,
+            'type': 'text',
+            'from': {'id': agentId, 'type': 'agent', 'name': 'A'},
+          },
+        },
+      },
+    ));
+    for (var i = 0; i < 40; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      if ((store.values['fp-stale-final-$suffix'] ?? 0) >= 1) break;
+    }
+
+    final row = await db.getMessageById(rowId);
+    expect(row?['content'], current, reason: '旧一代更长也不能盖回新答案');
+    final meta = jsonDecode(row!['metadata'] as String) as Map<String, dynamic>;
+    expect(meta[hubContentSeqMetaKey], 100, reason: '版本不能被旧事件降级');
+    await incoming.close();
+  });
+
+  test('durable 进度的旧一代长快照不收，且版本标记不被整份回写抹掉', () async {
+    final db = LocalDatabaseService();
+    final suffix = DateTime.now().microsecondsSinceEpoch + 103;
+    final channelId = 'psess_stale_progress_$suffix';
+    final agentId = 'agent-stale-progress-$suffix';
+    final turnId = 'flow-stale-$suffix-a1';
+    final placeholderId = 'hub-live-$turnId';
+    const current = '在线设备已经出字的半段';
+    final stale = '上一代被丢弃的长进度。' * 200;
+
+    await db.createChannel(
+      Channel.withMemberIds(
+        id: channelId,
+        name: 'Stale Progress',
+        type: 'dm',
+        memberIds: ['user', agentId],
+      ),
+      'user',
+    );
+    await db.createMessage(
+      id: placeholderId,
+      channelId: channelId,
+      senderId: agentId,
+      senderType: 'agent',
+      senderName: 'A',
+      content: current,
+      metadata: const {'status': 'streaming', hubContentSeqMetaKey: 100},
+    );
+
+    final incoming = StreamController<PeerControlEvent>.broadcast();
+    final store = MemoryHubSeqStore();
+    final client = HubEventClient(
+      events: incoming.stream,
+      send: (_, __) async => true,
+      seqStore: store,
+      fingerprintOf: (_) async => 'fp-stale-progress-$suffix',
+    );
+    client.start();
+    addTearDown(client.dispose);
+
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {
+        'type': 'hub_event',
+        'event': {
+          'seq': 1,
+          'kind': 'message.updated',
+          'channel_id': channelId,
+          'agent_id': agentId,
+          'data': {
+            'id': placeholderId,
+            'channel_id': channelId,
+            'agent_id': agentId,
+            'session_id': 'flow_stale_$suffix',
+            'turn_id': turnId,
+            'content': stale,
+            'metadata': {'status': 'streaming'},
+          },
+        },
+      },
+    ));
+    for (var i = 0; i < 40; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      if ((store.values['fp-stale-progress-$suffix'] ?? 0) >= 1) break;
+    }
+
+    final row = await db.getMessageById(placeholderId);
+    expect(row?['content'], current, reason: '旧一代 durable 快照不能回写正文');
+    final meta = jsonDecode(row!['metadata'] as String) as Map<String, dynamic>;
+    expect(meta[hubContentSeqMetaKey], 100,
+        reason: '整份 metadata 回写不能把版本标记抹掉');
+    expect(meta['status'], 'streaming');
+    await incoming.close();
+  });
+
+  test('已收尾占位拒绝上一代更长的 durable 快照（retry 复用 turn_id）', () async {
+    final db = LocalDatabaseService();
+    final suffix = DateTime.now().microsecondsSinceEpoch + 104;
+    final channelId = 'psess_settled_stale_$suffix';
+    final agentId = 'agent-settled-stale-$suffix';
+    final turnId = 'flow-settled-stale-$suffix-a1';
+    final placeholderId = 'hub-live-$turnId';
+    const current = '重试后的新答案（短）';
+    final stale = '上一代被丢弃的长答案。' * 200;
+
+    await db.createChannel(
+      Channel.withMemberIds(
+        id: channelId,
+        name: 'Settled Stale',
+        type: 'dm',
+        memberIds: ['user', agentId],
+      ),
+      'user',
+    );
+    await db.createMessage(
+      id: placeholderId,
+      channelId: channelId,
+      senderId: agentId,
+      senderType: 'agent',
+      senderName: 'A',
+      content: current,
+      metadata: const {
+        'status': 'done',
+        'finalized': true,
+        hubContentSeqMetaKey: 100,
+      },
+    );
+
+    final incoming = StreamController<PeerControlEvent>.broadcast();
+    final store = MemoryHubSeqStore();
+    final client = HubEventClient(
+      events: incoming.stream,
+      send: (_, __) async => true,
+      seqStore: store,
+      fingerprintOf: (_) async => 'fp-settled-stale-$suffix',
+    );
+    client.start();
+    addTearDown(client.dispose);
+
+    // 不发 turn.finished：靠库里的 finalized 识别已收尾（冷启动路径）。
+    incoming.add(PeerControlEvent(
+      peerId: 'peer-1',
+      data: {
+        'type': 'hub_event',
+        'event': {
+          'seq': 1,
+          'kind': 'message.updated',
+          'channel_id': channelId,
+          'agent_id': agentId,
+          'data': {
+            'id': placeholderId,
+            'channel_id': channelId,
+            'agent_id': agentId,
+            'session_id': 'flow_settled_stale_$suffix',
+            'turn_id': turnId,
+            'content': stale,
+            'metadata': {'status': 'streaming'},
+          },
+        },
+      },
+    ));
+    for (var i = 0; i < 40; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      if ((store.values['fp-settled-stale-$suffix'] ?? 0) >= 1) break;
+    }
+
+    final row = await db.getMessageById(placeholderId);
+    expect(row?['content'], current, reason: '旧一代更长也不能盖回重试后的答案');
+    final meta = jsonDecode(row!['metadata'] as String) as Map<String, dynamic>;
+    expect(meta['finalized'], isTrue);
+    expect(meta[hubContentSeqMetaKey], 100);
+    await incoming.close();
+  });
 }
