@@ -1,9 +1,9 @@
 # AI 原生应用平台改造 RFC
 
-> 状态：Draft v0.1
+> 状态：Draft v0.2（D1–D7 已接受）
 > 日期：2026-11-22
 > 适用仓库：App `shepaw`、主机 `shepaw-cli`
-> 关联文档：`docs/ai_app_decisions.md`、`docs/ai_app_spec_v0.md`、`docs/schemas/app.schema.json`、`docs/schemas/page.schema.json`、`docs/schemas/action.schema.json`、`docs/schemas/binding-conformance.json`
+> 关联文档：`docs/ai_app_decisions.md`、`docs/ai_app_spec_v0.md`、`docs/schemas/app.schema.json`、`docs/schemas/page.schema.json`、`docs/schemas/action.schema.json`、`docs/schemas/binding-conformance.json`、`docs/schemas/component-cases.json`
 
 ---
 
@@ -30,7 +30,7 @@
 | | 现在 | 改造后 |
 |---|---|---|
 | 核心对象 | session / message | app / draft / version / install |
-| 首页 | 聊天、玉简、Flow、联系人、我 | 我的应用 + 用惜宝创建 + 应用商店 |
+| 首页 | 聊天、玉简、Flow、联系人、我 | 我的应用 + 用惜宝创建 + 应用发现 |
 | 扩展方式 | CLI / skills / instructions / flow | 应用包（manifest + 页面 + 动作） |
 | Agent 输出 | 文本 + 8 个固定卡片 | 声明式富交互页面 |
 | 主机角色 | Agent Hub | App Server + Agent Runtime |
@@ -103,7 +103,7 @@
 
 **使用者：**
 
-1. 打开分享链接/二维码/应用商店。
+1. 打开分享链接/二维码/应用发现页。
 2. 看到应用介绍和权限清单。
 3. 安装、授权。
 4. 使用；数据存在自己的空间里。
@@ -121,7 +121,7 @@
 
 - 不做 WXML/WXSS/WXS 兼容。
 - 不做人类开发者的完整 IDE。
-- 不做公开市场、支付、广告（Phase 4 再评估）。
+- 不做完整公开市场、支付、广告（Phase 4 再评估）；Phase 2.5 只做公开索引、安装与下架。
 - 不做 3D、实时多人游戏。
 - 不做“让用户手写代码”的产品定位。
 
@@ -145,7 +145,7 @@
 
 ```
 ┌──────────────────────────── App ────────────────────────────┐
-│ 首页：我的应用 / 用惜宝创建 / 应用商店                       │
+│ 首页：我的应用 / 用惜宝创建 / 应用发现                       │
 │                                                             │
 │ MiniAppCache         已安装包只读缓存、离线读缓存            │
 │ MiniAppHostScreen    宿主壳、生命周期、错误边界              │
@@ -163,7 +163,7 @@
 │ action executor / capability gateway / net proxy            │
 │ grants / publish + sign / install + update + rollback       │
 │ telemetry / feedback / audit                                │
-│ Subject::Miniapp（pouch ACL）                               │
+│ Subject::App（pouch ACL）                                   │
 │ She 工具：app.create/read/write/validate/render/preview/... │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -212,7 +212,7 @@ my-app/
 | `schemaVersion` | 当前为 1 |
 | `id` | 反向域名，全局唯一 |
 | `name` / `version` | 展示名、语义化版本 |
-| `publisher` | 作者身份与公钥 |
+| `publisher` | 作者身份、`keyId` 与公钥（决策 D3） |
 | `runtime` | `declarative` / `scripted` |
 | `pages` | 页面路径映射 |
 | `actions` | 动作定义 |
@@ -310,7 +310,7 @@ crates/api/src/app/
 - `crates/flow`：`flow` 动作后端；
 - `crates/she`：agent 动作后端；
 - `crates/events`：草稿变更、热更新、遥测事件；
-- `crates/pouch/src/v3/acl.rs`：新增 `Subject::Miniapp`。
+- `crates/pouch/src/v3/acl.rs`：新增 `Subject::App`。
 
 **给惜宝的命令（静态目录）：**
 
@@ -387,6 +387,7 @@ CREATE TABLE apps (
   name TEXT NOT NULL,
   latest_version TEXT,
   publisher_id TEXT,
+  publisher_key_id TEXT,
   publisher_public_key TEXT,
   runtime TEXT NOT NULL,
   manifest_json TEXT NOT NULL,
@@ -419,9 +420,31 @@ CREATE TABLE app_grants (
   app_id TEXT NOT NULL,
   capability TEXT NOT NULL,
   decision TEXT NOT NULL,          -- allow / deny / ask
+  granted_version TEXT,
+  capability_set_digest TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
   granted_at INTEGER,
   expires_at INTEGER,
   PRIMARY KEY (app_id, capability)
+);
+
+-- 链接/群分发的 TOFU 绑定（决策 D3）
+CREATE TABLE publisher_pins (
+  publisher_id TEXT NOT NULL,
+  key_id TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  pinned_at INTEGER NOT NULL,
+  PRIMARY KEY (publisher_id, key_id)
+);
+
+CREATE TABLE publisher_key_rotations (
+  publisher_id TEXT NOT NULL,
+  old_key_id TEXT NOT NULL,
+  new_key_id TEXT NOT NULL,
+  new_public_key TEXT NOT NULL,
+  rotation_json TEXT NOT NULL,     -- 旧私钥签名的轮换声明
+  verified_at INTEGER NOT NULL,
+  PRIMARY KEY (publisher_id, old_key_id, new_key_id)
 );
 
 CREATE TABLE app_audit (
@@ -495,7 +518,7 @@ pouch://<pouch_id>/apps/<app_id>/
 
 - 自己：私有 pouch；
 - 群/好友：`group:<gid>:shared/apps/...`；
-- 公开：中央索引（Phase 4）。
+- 公开：`channel` 目录 + `/uploads/apps/<sha256>.zip`（Phase 2.5，决策 D5）；无后端时退化为 `release.shepaw.com/apps/index.json`。
 
 ---
 
@@ -524,15 +547,24 @@ pouch://<pouch_id>/apps/<app_id>/
 - 中高风险逐项询问，可记住“始终允许/仅本次”；
 - 运行时高危能力可再次确认；
 - 用户可在“应用详情”撤销；
-- 应用只能访问 `miniapp:<app_id>` scope 和 manifest 声明的共享 scope。
+- 应用只能访问 `app:<app_id>` scope 和 manifest 声明的共享 scope。
+
+**更新与升级（决策 D4）：**
+
+- grant 绑定 `(app_id, capability)`，并记录 `granted_version` 与能力集摘要；
+- 新版本能力 ⊆ 已授权：静默更新；
+- 出现新增能力：允许安装，但新增能力默认拒绝，在更新页/首次使用时询问；
+- 回滚后的有效授权 = grant ∩ 目标版本 permissions，不自动补授；
+- `flow.start` / `instructions.run` 的有效权限 = 应用权限 ∩ 目标自身权限；
+- agent 动作的有效工具 = 声明 `tools` ∩ 应用权限，且会话与用户主会话隔离。
 
 ### 8.3 安全边界
 
 1. **应用不直连网络/文件/shell。** 所有能力经 Bridge，主机代理。
 2. **Prompt 注入隔离。** agent 动作的 system prompt 与应用数据分离；工具集最小化；输出 schema 校验。
 3. **作者与安装者身份分离。** 应用以安装者身份和授权运行；作者身份只用于签名/溯源。
-4. **签名与 hash。** 发布包签名；安装校验；草稿不签名但标记来源。
-5. **网络白名单。** `net.request` 只允许 manifest 声明的域名；拒绝 IP/私网/重定向到非白名单。
+4. **签名与信任根。** 发布包用 Ed25519 签名；安装时校验文件 hash → `root` → 签名 → `publisher.id ↔ keyId` 绑定（公开分发用 channel attestation，链接/群分发用 TOFU 钉住）→ 撤销列表（决策 D3）。草稿不签名但标记来源。
+5. **网络白名单与 SSRF 防护。** `net.request` 只允许 manifest 声明的域名；主机代发，解析后 pin IP，拒绝私网/链路本地，逐跳校验重定向，按应用限流。
 6. **配额。** 存储、调用频率、并发、模型 token 都要有上限。
 7. **审计。** 所有能力调用落主机 `app_audit`，用户可查。
 8. **下架/熔断。** 主机可远程禁用某个应用版本。
@@ -658,26 +690,33 @@ app.publish
 |---|---|---|
 | 自己 | 私有 pouch | Phase 1 |
 | 群/好友 | `group:<gid>:shared/apps` 或配对共享 | Phase 2 |
-| 公开 | 中央索引/网站 | Phase 4 |
+| 公开（链接可见） | `channel` 目录 + `/uploads/apps/<sha256>.zip`；未审核可凭链接安装 | Phase 2.5 |
+| 公开（列表可见） | `channel` 审核为 `community` / `official` 后进入发现页 | Phase 2.5 |
+
+公开分发的最小闭环见决策 D5：只做索引、安装、下架，不做搜索排序、评论、付费、推荐。Phase 4 再评估完整市场。
 
 ### 11.3 安装
 
 ```
 打开链接/二维码
-  → 拉 manifest + 版本信息
-  → 展示介绍 + 权限
+  → 拉 manifest + 版本信息 + attestation（公开分发）
+  → 下载包到临时目录
+  → 逐文件 hash → 重算 root → 验签
+  → 校验 publisher.id ↔ keyId（attestation / TOFU）
+  → 检查 blocklist、minHostVersion
+  → 展示介绍 + 权限差异
   → 用户确认
-  → 复制包到本地
-  → 写 installs/grants
+  → 复制包到缓存，写 installs/grants/audit
   → 可打开
 ```
 
 ### 11.4 更新与回滚
 
 - 发布新版本 → 安装者收到提示；
-- 可选自动更新（低风险）；
-- 保留旧版本，支持回滚；
-- 主机可标记版本为“不推荐/危险”。
+- 可选自动更新（低风险且无新增权限）；
+- 新增权限不自动授予，更新后首次使用该能力时询问；
+- 保留旧版本，支持回滚；回滚按目标版本权限求交集；
+- 主机可通过 blocklist 标记版本为“不推荐/危险/强制停用”。
 
 ---
 
@@ -751,6 +790,24 @@ app.publish
 - 权限拒绝后能力调用被拦截；
 - 审计可查。
 
+### Phase 2.5（2–3 周）：公开分发最小闭环
+
+**交付：**
+
+- `channel` 新增 apps / app_versions / blocklist / publisher attestation；
+- 公开目录：`GET /api/v1/apps`、`GET /api/v1/apps/:id`、`POST /api/v1/apps`；
+- 撤销列表：`GET /api/v1/app-blocklist`；
+- 包托管：`/uploads/apps/<sha256>.zip`；
+- App 发现页、详情页、安装页（含未审核提示）；
+- blocklist 每日拉取 + 安装/启动时检查；
+- 人工审核与下架流程。
+
+**验收：**
+
+- 陌生用户能通过链接安装并运行一个公开应用；
+- 未审核应用不出现在列表，但可凭链接安装且提示明确；
+- blocklist 命中后安装和启动都被拒绝。
+
 ### Phase 3（2–3 个月）：迁移旧 surface
 
 - 玉简 → 系统应用或保留为数据类型；
@@ -768,7 +825,7 @@ app.publish
 ### Phase 4（持续）：生态
 
 - T2 QuickJS 游戏运行时；
-- 公开索引/市场/审核；
+- 完整市场（搜索/排序/评论/推荐/付费）；
 - AI 维护闭环；
 - 计费/配额。
 
@@ -781,6 +838,7 @@ app.publish
 | Phase 0 | 3–4 人 | 4–6 周 |
 | Phase 1 | 4–5 人 | 6–8 周 |
 | Phase 2 | 4–5 人 | 6–8 周 |
+| Phase 2.5 | 2 人（1 Go + 1 Flutter） | 2–3 周 |
 | Phase 3 | 3–4 人 | 2–3 个月 |
 | Phase 4 / T2 | 3–4 人 | 3–4 个月 |
 | 完整平台 | 6–10 人 | 12–18 个月 |
@@ -789,7 +847,15 @@ app.publish
 
 ## 15. 风险与开放问题
 
-已完成决策：D1（主机是唯一权威后端）、D2（主机求值，App 只做本地路径替换），见 `docs/ai_app_decisions.md`。
+已完成决策见 `docs/ai_app_decisions.md`：
+
+- D1：主机是唯一权威后端，App 只做缓存；
+- D2：主机求值，App 只做本地路径替换；
+- D3：发布者身份与签名信任根（attestation / TOFU、轮换、撤销、id 所有权）；
+- D4：更新、授权与权限升级规则；
+- D5：公开分发最小闭环（复用 `channel`，Phase 2.5）；
+- D6：组件范围与两层校验；
+- D7：命名与 URI 规范。
 
 | 风险 | 应对 |
 |---|---|
@@ -801,17 +867,16 @@ app.publish
 | 模型成本 | 默认安装者模型；作者服务需显式声明 |
 | Prompt 注入/数据外泄 | 工具最小化、scope 隔离、审计 |
 | 旧功能迁移失控 | 绞杀者、保留旧入口、数据兼容 |
-| 范围蔓延 | 明确“不做什么”，Phase 4 前不做市场 |
+| 范围蔓延 | 明确“不做什么”，Phase 4 前不做完整市场 |
 
 **开放问题：**
 
 1. 首批 5 个应用是什么？
 2. 首页是“应用网格”还是“聊天 + 应用入口”？
 3. 玉简/Flow 最终是系统应用还是数据类型？
-4. 公开分发用中央索引还是群共享？
-5. T2 游戏是否单独立项？
-6. 应用 id 的所有权与冲突怎么处理？
-7. 作者删除应用后，已安装用户的版本怎么办？
+4. T2 游戏是否单独立项？
+
+已由决策关闭：公开分发方式（D5）、应用 id 所有权（D3）、作者删除后的处理（D5）。
 
 ---
 
@@ -821,9 +886,16 @@ app.publish
 
 见 `docs/ai_app_spec_v0.md` 的“能力”章节。
 
-### 16.2 组件表（v1）
+### 16.2 组件表（按阶段，决策 D6）
 
-`view / row / column / text / image / button / input / textarea / list / card / scroll / swiper / tabbar / markdown / chat / qr / empty / loading / form`
+| 阶段 | 组件 |
+|---|---|
+| Phase 0 | `view`、`row`、`column`、`text`、`image`、`button`、`input`、`list`、`card`、`scroll`、`empty`、`loading` |
+| Phase 1 | `textarea`、`select`、`checkbox`、`switch`、`form`、`tabs`、`markdown`、`progress`、`divider`、`spacer`、`qr`、`swiper` |
+| Phase 2 评估 | `chart`、`chat` |
+| T2 专属 | `canvas` |
+
+校验分两层：JSON Schema 管语法，`componentRegistry` 管组件必填字段与上下文约束。
 
 ### 16.3 示例应用
 

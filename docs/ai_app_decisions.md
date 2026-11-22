@@ -1,7 +1,7 @@
 # AI 应用平台决策记录
 
 > 日期：2026-11-22
-> 状态：D1、D2 已接受（Accepted）
+> 状态：D1–D7 已接受（Accepted）
 > 关联：`docs/ai_app_platform_rfc.md`、`docs/ai_app_spec_v0.md`
 > 说明：本文件记录已经拍板、会约束代码与 schema 的决策；未决项仍留在 RFC §15。
 
@@ -30,7 +30,7 @@
 | grants（授权） | 主机 SQLite | 安全判定，不能放 App |
 | audit / telemetry | 主机 SQLite | 保留期与脱敏由主机执行 |
 | 包内容、资源 | pouch | 内容寻址，不可变 |
-| 应用私有数据 | pouch（`miniapp:<app_id>`） | 按 scope 隔离 |
+| 应用私有数据 | pouch（`app:<app_id>`） | 按 scope 隔离 |
 | 已安装包副本 | App 本地缓存 | 只读，可随时丢弃 |
 | 页面 `state` / 输入框内容 | App 内存 | 视图状态，需要时作为动作 `input` 传给主机 |
 | 离线写操作 | App 队列 | 联网后提交，主机裁决 |
@@ -91,3 +91,127 @@
 ### 演进
 
 如果 Phase 2 之后出现大量“必须本地实时计算”的场景，再给 App 增加受限求值器（路径 + 运算符），但必须先通过同一份 conformance corpus。不要为了性能提前把完整表达式引擎复制到 App。
+
+---
+
+## D3：发布者身份与签名信任根
+
+**状态：Accepted**
+**影响：Spec §3.3、§10.2；主机 publish / install；channel 目录**
+
+### 决策
+
+1. 发布者身份是 `publisher.id` + `publisher.keyId`；`keyId` 是 Ed25519 公钥指纹（`sha256` 前 8 字节的 hex，16 个字符）。
+2. 签名不再“自带公钥即可信”。安装时必须把 `publisher.id` 与公钥绑定，分两种模式：
+   - **公开分发**：由 `channel` 账号在发布时背书 `publisher.id ↔ publicKey`，索引返回带签名的 attestation；主机校验 attestation。
+   - **链接 / 群分发**：TOFU。首次安装把 `publisher.id + keyId` 钉到主机；后续版本 key 必须一致。
+3. 签名载荷是规范化 JSON（RFC 8785 / JCS）：
+   `{ "schemaVersion", "id", "version", "publisher": { "id", "keyId", "publicKey" }, "permissions", "root" }`。
+4. `signature.json` 字段：`algorithm`、`keyId`、`publicKey`、`root`、`files`、`signedAt`、`signature`、`attestation?`。
+5. 密钥轮换：新公钥 + 由旧私钥签名的 rotation 声明；主机在旧 key 已钉住 / 已背书时接受。旧私钥丢失则只能以新身份重新发布，TOFU 安装会提示重新确认。
+6. 撤销：blocklist 可按 `publisherId` / `keyId` 撤销；命中后拒绝安装、拒绝启动。
+7. 私钥只存在作者主机的系统钥匙串；不进 pouch、不发给 App、不进日志。
+8. 安装校验顺序：逐文件 hash → 重算 `root` → 验签 → 校验发布者绑定（attestation / TOFU）→ 撤销检查 → `minHostVersion` → 权限。
+9. `app.id` 所有权：公开分发下由 channel 账号首次发布时绑定；id 不可转让，除非旧所有者用已绑定密钥签署转让声明。
+
+### 后果
+
+- `app.json` 的 `publisher` 增加 `keyId`；`publicKey` 仍保留用于展示与一致性校验。
+- 主机新增 `publisher_pins`、`publisher_key_rotations` 两张表。
+- `app.publish` 在未配置密钥时拒绝发布；开发者模式可生成临时 key，但标记为 `unattested`。
+
+---
+
+## D4：更新、授权与权限升级
+
+**状态：Accepted**
+**影响：Spec §6.2、§6.3、§7；主机 grants；安装 / 更新流程**
+
+### 决策
+
+1. grant 以 `(app_id, capability)` 为主键，记录 `granted_version` 和 `capability_set_digest`。
+2. 更新时：
+   - 新版本要求的能力 ⊆ 已授权集合：不重新询问；
+   - 出现新增能力：允许安装，但新增能力默认拒绝，在首次使用或更新页询问；
+   - 新版本移除的能力：标记为 inactive，不删除，供回滚使用。
+3. 回滚：有效授权 = 当前 grant ∩ 目标版本 manifest 的 permissions；不回滚授予，也不自动补授。
+4. `flow.start` / `instructions.run`：有效权限 = **应用权限 ∩ 目标 Flow / 指令的权限**，绝不继承目标的全部权限。
+5. `agent` 动作：有效工具 = 声明的 `tools` ∩ 应用权限；Agent 会话与用户主会话隔离，不携带主会话历史、默认工具和记忆。
+6. `net.request`：允许域名 = `network.allow` ∩ 用户授权；主机代发，解析后 pin IP，拒绝私网 / 链路本地，逐跳校验重定向，按应用限流。
+7. 撤销授权立即生效；正在执行的能力调用允许完成，后续调用拒绝。
+
+### 后果
+
+- `app_grants` 增加 `granted_version`、`capability_set_digest`、`active`。
+- 更新 UI 必须展示“新增权限”差异。
+- 发布检查要求 `permissions` 只能增不能悄悄改语义；能力语义变化按新能力处理。
+
+---
+
+## D5：公开分发最小闭环（Phase 2.5）
+
+**状态：Accepted**
+**影响：RFC §11、§13、§14；channel 服务；App 发现页**
+
+### 决策
+
+1. Phase 2.5 新增“公开可见”，不等同于完整商店：只做**索引、安装、下架**，不做搜索排序、评论、付费、推荐。
+2. 复用 `channel` 服务（已有 Gin + DB + admin + `/uploads` + 公开目录模式），新增：
+   - 表：`apps`、`app_versions`、`app_blocklist`、`publisher_keys`、`publisher_attestations`；
+   - 路由：`GET /api/v1/apps?q=&category=&cursor=`、`GET /api/v1/apps/:id`、`POST /api/v1/apps`、`GET /api/v1/app-blocklist`（避免与 `:id` 路由冲突）；
+   - 包：`GET /uploads/apps/<sha256>.zip`。
+3. 无后端时的退路：`release.shepaw.com/apps/index.json` + `packages/<sha256>.zip`；索引只是推荐清单，不构成信任。
+4. 审核状态：`unreviewed` / `community` / `official` / `blocked`。
+   - 公开列表只展示 `community` / `official`；
+   - `unreviewed` 可凭链接安装，但安装页显著提示；
+   - `blocked` 拒绝安装和启动。
+5. `blocklist` 条目：`appId`、`version?`、`publisherId?`、`keyId?`、`severity`（`warn` / `disable`）、`reason`、`updatedAt`。App 每天和每次安装时拉取。
+6. 举报入口最小实现：`POST /api/v1/apps/:id/reports`，进入 admin 队列；Phase 2.5 允许纯人工处理。
+7. 内容责任：公开列表即平台责任；Phase 2.5 上线前必须有下架流程和值守人。
+8. 作者删除 / 下架：`deprecated` 从公开列表移除但已安装用户可继续用；`blocked` 强制停用；不回收已安装包，数据保留。
+
+### 工作量
+
+1 名 Go + 1 名 Flutter，2–3 周（含审核页、发现页、blocklist 拉取与熔断）。
+
+---
+
+## D6：组件范围与校验方式
+
+**状态：Accepted**
+**影响：Spec §4.4；page.schema.json；渲染器；校验器**
+
+### 决策
+
+1. Phase 0 组件（12 个）：`view`、`row`、`column`、`text`、`image`、`button`、`input`、`list`、`card`、`scroll`、`empty`、`loading`。
+2. Phase 1 追加：`textarea`、`select`、`checkbox`、`switch`、`form`、`tabs`、`markdown`、`progress`、`divider`、`spacer`、`qr`、`swiper`。
+3. Phase 2 再评估：`chart`、`chat`。`canvas` 只属于 T2。
+4. **校验分两层**：
+   - JSON Schema 负责语法：类型、枚举、长度、路径、绑定格式；
+   - 组件注册表负责语义：每个组件的必填字段、允许字段、上下文约束（如 `list` 必须有 `items` + `item`，`button` 必须有 `text` 或 `icon`）。
+5. 不在 JSON Schema 里用 27 个 `oneOf` 硬表达组件约束；用 `componentRegistry` 在主机和 App 各实现一次，并由同一份 `docs/schemas/component-cases.json` 约束。
+6. 新增 `key` 字段：列表项模板必须用 `key`（绑定 `item.id`）做稳定 diff。
+7. 输入组件默认非受控：`value` 只用于初始化和程序化重置；渲染器必须保留光标和输入法组合态。
+8. RFC §16.2 与 Spec §4.4 的组件表以本节为准。
+
+### 后果
+
+- `page.schema.json` 增补 `key`、`defaultValue`，保持扁平 `node`；
+- 主机 `validate.rs` 和 App renderer 共享 `componentRegistry` 语义；
+- 组件表按 Phase 标注，AI 的提示词只注入当前 Phase 可用的组件。
+
+---
+
+## D7：命名与 URI 规范
+
+**状态：Accepted**
+**影响：DB、协议、pouch、命令、Flutter 类名、深链**
+
+| 层 | 规范 | 示例 |
+|---|---|---|
+| 领域对象 / 数据库 / pouch / 协议 / 命令 | `app` | `apps`、`app_versions`、`type: "app"`、`app.publish`、`apps/<id>/` |
+| Flutter 文件 / 类 | `miniapp_*` / `MiniApp*` | `miniapp_cache.dart`、`MiniAppRenderer` |
+| 用户可见中文 | AI 应用 | “我的应用” |
+| 深链 | `shepaw://app/<id>` | 预览：`shepaw://app/<id>/preview?draft=<draft_id>` |
+
+不再使用 `miniapp` 作为数据库表名、协议字段名或命令前缀；也不再使用 `shepaw://miniapp/...`。

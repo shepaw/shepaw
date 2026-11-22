@@ -1,0 +1,23 @@
+{
+  "type": "agent",
+  "prompt": "根据用户输入对待办归类，只返回 JSON。",
+  "input": {
+    "text": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "system": "prompts/system.md",
+  "tools": [],
+  "output": {
+    "type": "object",
+    "required": ["category"],
+    "properties": {
+      "category": {
+        "type": "string",
+        "enum": ["工作", "生活", "学习"]
+      }
+    }
+  },
+  "model": "installer"
+}

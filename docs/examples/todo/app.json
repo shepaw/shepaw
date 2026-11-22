@@ -15,7 +15,8 @@
   },
   "actions": {
     "addTodo": "actions/add_todo.json",
-    "removeTodo": "actions/remove_todo.json"
+    "removeTodo": "actions/remove_todo.json",
+    "askAi": "actions/ask_ai.json"
   },
   "ai": {
     "model": "installer",

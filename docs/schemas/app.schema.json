@@ -54,6 +54,10 @@
           "type": "string",
           "maxLength": 64
         },
+        "keyId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        },
         "publicKey": {
           "type": "string",
           "maxLength": 256

@@ -148,6 +148,12 @@
           "type": "string",
           "maxLength": 64
         },
+        "key": {
+          "$ref": "#/definitions/bindableString"
+        },
+        "defaultValue": {
+          "$ref": "#/definitions/value"
+        },
         "children": {
           "type": "array",
           "maxItems": 200,

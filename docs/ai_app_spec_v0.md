@@ -1,9 +1,10 @@
 # Shepaw AI 应用规范 v0
 
-> 状态：Draft v0.1
+> 状态：Draft v0.2（对齐决策 D1–D7）
 > 日期：2026-11-22
-> 配套：`docs/ai_app_platform_rfc.md`
+> 配套：`docs/ai_app_platform_rfc.md`、`docs/ai_app_decisions.md`
 > JSON Schema：`docs/schemas/app.schema.json`、`docs/schemas/page.schema.json`、`docs/schemas/action.schema.json`
+> 一致性用例：`docs/schemas/binding-conformance.json`、`docs/schemas/component-cases.json`
 
 本规范定义“惜宝能写、手机能跑”的应用包。目标是让 AI 用少量结构化文件表达绝大多数应用，并由主机做校验、渲染、测试、发布。
 
@@ -19,7 +20,7 @@
 
 ### 1.2 命名
 
-- 应用 id：反向域名，`^[a-z][a-z0-9]*(\.[a-z][a-z0-9-]*)+$`，发布后不可变。
+- 应用 id：反向域名，`^[a-z][a-z0-9]*(\.[a-z][a-z0-9-]*)+$`，发布后不可变；公开分发下由首次发布的 channel 账号持有，转让需旧密钥签署声明（决策 D3）。
 - 页面/动作名：`^[a-z][a-zA-Z0-9_]*$`。
 - 文件路径：包内相对路径，禁止 `..`、绝对路径、符号链接。
 
@@ -103,6 +104,8 @@
 
 主机与 App 的求值一致性由 `docs/schemas/binding-conformance.json` 约束：每条用例包含表达式、上下文、期望值。两端的 CI 都必须跑通；Phase 1 前扩展到覆盖全部白名单函数。
 
+组件语义校验由 `docs/schemas/component-cases.json` 约束：主机 `componentRegistry` 与 App renderer 对同一节点必须给出相同的接受/拒绝结果。
+
 ---
 
 ## 2. 包结构
@@ -152,6 +155,7 @@ my-app/
   "publisher": {
     "id": "user_123",
     "name": "小惜",
+    "keyId": "9f2c41d8a6b73e05",
     "publicKey": "ed25519:..."
   },
   "runtime": "declarative",
@@ -201,7 +205,7 @@ my-app/
 | `version` | ✅ | SemVer |
 | `description` | | ≤500 字符 |
 | `icon` | | 包内路径，PNG/SVG，≤512KB |
-| `publisher` | ✅ | `id` 必填；`name`、`publicKey` 可选 |
+| `publisher` | ✅ | `id` 必填；`name` 可选；公开分发时 `keyId`、`publicKey` 必填 |
 | `runtime` | ✅ | `declarative` / `scripted` |
 | `entry` | ✅ | 入口页面名 |
 | `pages` | ✅ | 页面名 → 路径，至少 1 个 |
@@ -221,7 +225,7 @@ my-app/
 |---|---|
 | `model` | `installer`（默认）/ `author` / `platform` |
 | `systemPrompt` | 包内 Markdown 路径 |
-| `defaultTools` | 默认允许的 Agent 工具，必须被 `permissions` 覆盖 |
+| `defaultTools` | 默认 Agent 工具，必须被 `permissions` 覆盖；实际生效 = 此处 ∩ 应用权限（决策 D4） |
 | `endpoint` | 仅 `model = author` 时使用，必须 HTTPS |
 | `maxTokensPerCall` | 单次上限，默认 4096 |
 | `maxCallsPerDay` | 每日上限，默认 200 |
@@ -233,6 +237,7 @@ my-app/
 ```json
 {
   "algorithm": "ed25519",
+  "keyId": "9f2c41d8a6b73e05",
   "publicKey": "ed25519:...",
   "root": "sha256:...",
   "files": {
@@ -240,11 +245,17 @@ my-app/
     "pages/home.json": "sha256:..."
   },
   "signedAt": "2026-11-22T10:00:00Z",
-  "signature": "base64:..."
+  "signature": "base64:...",
+  "attestation": { "publisherId": "user_123", "keyId": "9f2c41d8a6b73e05", "issuedBy": "channel", "signature": "base64:..." }
 }
 ```
 
-`root` 是对 `files` 按路径排序后的规范化 JSON 的 SHA-256。安装时逐个校验文件 hash 和签名。
+- `root` 是对 `files` 按路径排序后的规范化 JSON 的 SHA-256。
+- 签名载荷是规范化 JSON（RFC 8785 / JCS）：
+  `{ schemaVersion, id, version, publisher: { id, keyId, publicKey }, permissions, root }`。
+- `keyId` 是公钥指纹（`sha256` 前 8 字节 hex，16 个字符）；`attestation` 仅在公开分发时存在。
+- 安装校验顺序：逐文件 hash → 重算 `root` → 验签 → 校验 `publisher.id ↔ keyId`（attestation / TOFU）→ blocklist → `minHostVersion` → 权限（决策 D3）。
+- 密钥轮换用旧私钥签署 rotation 声明；撤销按 `publisherId` / `keyId` 生效。
 
 ---
 
@@ -344,8 +355,12 @@ my-app/
 | `style` | 背景、圆角、边框、阴影、透明度 |
 | `onTap` / `onLongPress` | 事件 |
 | `id` | 调试/测试定位用 |
+| `key` | 列表项稳定标识，绑定 `item.id`（决策 D6） |
+| `defaultValue` | 输入类组件的初始值；`value` 只用于初始化与程序化重置 |
 
-### 4.4 组件（v0）
+### 4.4 组件（按阶段，决策 D6）
+
+**Phase 0：**
 
 | type | 主要属性 | 说明 |
 |---|---|---|
@@ -355,29 +370,35 @@ my-app/
 | `text` | `text`, `size`, `weight`, `color`, `align`, `maxLines` | 文本 |
 | `image` | `src`, `mode`, `radius` | 包内或 pouch 资源 |
 | `button` | `text`, `variant`, `icon`, `disabled`, `onTap` | `primary` / `secondary` / `text` / `danger` |
-| `input` | `value`, `placeholder`, `keyboard`, `multiline`, `onInput`, `onConfirm` | 单行/多行 |
+| `input` | `value`, `defaultValue`, `placeholder`, `keyboard`, `multiline`, `onInput`, `onConfirm` | 默认非受控；`value` 只用于初始化与重置 |
+| `list` | `items`, `item`, `empty`, `onRefresh`, `onEndReached` | 虚拟列表；`item` 根节点必须有 `key` |
+| `card` | `title`, `subtitle`, `children`, `onTap` | 卡片 |
+| `scroll` | `children`, `direction` | 滚动容器 |
+| `empty` | `text`, `icon` | 空状态 |
+| `loading` | `text` | 加载态 |
+
+**Phase 1：**
+
+| type | 主要属性 | 说明 |
+|---|---|---|
 | `textarea` | 同 `input`，默认多行 | 长文本 |
 | `form` | `children` | 表单容器，提交流程用动作 |
 | `select` | `options`, `value`, `onChange` | `[{label, value}]` |
 | `checkbox` | `checked`, `label`, `onChange` | |
 | `switch` | `checked`, `label`, `onChange` | |
-| `list` | `items`, `item`, `empty`, `onRefresh`, `onEndReached` | 虚拟列表 |
-| `card` | `title`, `subtitle`, `children`, `onTap` | 卡片 |
-| `scroll` | `children`, `direction` | 滚动容器 |
-| `swiper` | `items`, `item`, `autoplay`, `interval` | 轮播 |
 | `tabs` | `tabs`, `active`, `onChange` | 顶部分段 |
 | `markdown` | `text` | 只读 Markdown |
-| `chart` | `kind`, `data`, `x`, `y` | `bar` / `line` / `pie` |
-| `chat` | `agentId`, `sessionId`, `placeholder` | 内嵌聊天 |
-| `qr` | `value`, `size` | 二维码 |
 | `progress` | `value`, `max`, `label` | 进度 |
 | `divider` | `color`, `thickness` | 分隔线 |
 | `spacer` | `size` | 空白 |
-| `empty` | `text`, `icon` | 空状态 |
-| `loading` | `text` | 加载态 |
-| `canvas` | `width`, `height` | 仅 T2 脚本运行时 |
+| `qr` | `value`, `size` | 二维码 |
+| `swiper` | `items`, `item`, `autoplay`, `interval` | 轮播 |
+
+**Phase 2 再评估：** `chart`（`kind` / `data` / `x` / `y`）、`chat`（`agentId` / `sessionId` / `placeholder`）。
+**T2 专属：** `canvas`（`width` / `height`），声明式运行时不可用。
 
 > 组件只做“展示 + 事件”，不做业务逻辑。业务逻辑放动作。
+> 校验分两层：JSON Schema 管语法；`componentRegistry` 管组件必填字段与上下文约束（如 `list` 必须有 `items` + `item`，`button` 必须有 `text` 或 `icon`）。
 
 ### 4.5 样式
 
@@ -515,7 +536,8 @@ my-app/
 
 - `prompt` 必填，≤8000 字符。
 - `output` 是 JSON Schema；主机会校验模型输出，不合规重试一次，再失败报错。
-- `tools` 必须被 `permissions` 覆盖。
+- `tools` 必须被 `permissions` 覆盖；实际可用工具 = 声明 `tools` ∩ 应用权限（决策 D4）。
+- Agent 会话与用户主会话隔离：不携带主会话历史、默认工具和记忆。
 - 不支持在 agent 动作里执行 shell / 任意代码。
 - 默认不携带应用数据；需要时显式放在 `input`。
 
@@ -536,7 +558,8 @@ my-app/
 
 - `flow` 必须是当前用户可见的 Flow。
 - 输入/输出做 schema 校验。
-- Flow 内的 Agent 调用按 Flow 自己的权限执行。
+- 有效权限 = 应用权限 ∩ 目标 Flow 的权限，不继承 Flow 的全部权限（决策 D4）。
+- Flow 内的 Agent 调用再按 Flow 自己的权限与工具集执行。
 
 ### 6.4 动作返回
 
@@ -589,7 +612,7 @@ my-app/
 "permissions": [
   "storage.read",
   "storage.write",
-  "pouch.read:miniapp:com.example.todo",
+  "pouch.read:app:com.example.todo",
   "net.request:api.example.com"
 ]
 ```
@@ -601,7 +624,7 @@ my-app/
 ### 7.3 默认拒绝
 
 - 无 `network.allow` → 所有网络调用拒绝。
-- 无 `pouch.*` → 只能访问 `miniapp:<app_id>` 自己的空间。
+- 无 `pouch.*` → 只能访问 `app:<app_id>` 自己的空间。
 - 无 `agent.chat` → agent 动作不可用。
 - 安装时展示权限，用户可逐项拒绝；拒绝后应用仍可打开，但相关功能报错。
 
@@ -699,13 +722,16 @@ my-app/
 4. 绑定表达式合法；
 5. 测试全过；
 6. 包大小、数量限制满足；
-7. 签名生成成功。
+7. 发布密钥已配置，签名生成成功；
+8. 公开分发时 `publisher.id ↔ keyId` 获得 channel attestation；
+9. 权限相对于上一版本的变化已记录（新增能力不会自动授权）。
 
 ### 10.3 更新
 
 - 安装者收到新版本提示；
-- 低风险变更可自动更新（用户设置）；
-- 旧版本保留，支持回滚；
+- 低风险且无新增权限时可自动更新（用户设置）；
+- 新增权限不自动授予，首次使用时询问（决策 D4）；
+- 旧版本保留，支持回滚；回滚后的有效授权 = grant ∩ 目标版本 permissions；
 - 主机可标记版本 `deprecated` / `blocked`。
 
 ---

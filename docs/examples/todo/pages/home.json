@@ -46,10 +46,34 @@
         ]
       },
       {
+        "type": "row",
+        "gap": 8,
+        "align": "center",
+        "children": [
+          {
+            "type": "button",
+            "text": "AI 建议分类",
+            "variant": "secondary",
+            "onTap": {
+              "action": "askAi",
+              "input": {
+                "text": "${state.draft}"
+              }
+            }
+          },
+          {
+            "type": "text",
+            "text": "${state.category}",
+            "color": "muted"
+          }
+        ]
+      },
+      {
         "type": "list",
         "items": "${state.todos}",
         "item": {
           "type": "card",
+          "key": "${item.id}",
           "children": [
             {
               "type": "row",
