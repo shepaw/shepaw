@@ -476,20 +476,23 @@ class SettingsSections {
           listenable: HostModelCatalog.instance,
           builder: (context, _) {
             final catalog = HostModelCatalog.instance;
-            if (catalog.hasHost || catalog.models == null) {
-              // 进「我的」就预热，不用等打开模型管理页才有数量。
-              unawaited(catalog.ensureLoaded());
-            }
+            // 进「我的」就预热，不用等打开模型管理页才有数量。ensureLoaded
+            // 自己会在登录态变化时重读，所以这里不设「有主机才调用」的前提。
+            unawaited(catalog.ensureLoaded());
             final count = catalog.hasHost
                 ? catalog.models?.length
-                : ModelRegistry.instance.definitions.length;
+                : (catalog.sessionUnavailable
+                    ? null
+                    : ModelRegistry.instance.definitions.length);
             return ListTile(
               leading: const ModelIcon(),
               title: Text(l10n.toolModel_managementTitle),
               subtitle: Text(
-                count == null
-                    ? l10n.common_loading
-                    : l10n.toolModel_count(count),
+                count != null
+                    ? l10n.toolModel_count(count)
+                    : (catalog.sessionUnavailable || catalog.offline)
+                        ? l10n.toolModel_hostOffline
+                        : l10n.common_loading,
               ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => openPage(const ModelManagementScreen()),

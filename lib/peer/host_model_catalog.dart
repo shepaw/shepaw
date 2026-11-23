@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -12,7 +13,10 @@ import 'services/peer_agent_client_service.dart';
 /// 储物袋名单。电脑端主机就在本机，仍以 [ModelRegistry] 为准，所以这里
 /// 只对 Android / iOS 生效。
 class HostModelCatalog extends ChangeNotifier {
-  HostModelCatalog._();
+  HostModelCatalog._() {
+    // 冷启动时登录态可能比页面晚恢复；中途换账号也要换一份名单。
+    PouchSessionStore.loggedIn.addListener(_onLoggedInChanged);
+  }
 
   static final HostModelCatalog instance = HostModelCatalog._();
 
@@ -22,6 +26,8 @@ class HostModelCatalog extends ChangeNotifier {
 
   bool _started = false;
   bool _loading = false;
+  bool _reloadQueued = false;
+  bool _readFailed = false;
   String _hostPeerId = '';
   List<PeerAgentModel>? _models;
   bool _offline = false;
@@ -37,59 +43,127 @@ class HostModelCatalog extends ChangeNotifier {
   /// 有主机登录态；没有时页面应退回本机注册表。
   bool get hasHost => _hostPeerId.isNotEmpty;
 
+  /// 登录态读不出来（文件损坏等）。
+  ///
+  /// 这时不能把手机端退回本机注册表：名单在主机上，写本机也不会同步过去。
+  bool get sessionUnavailable => _readFailed;
+
+  void _onLoggedInChanged() {
+    if (!appliesToThisDevice) return;
+    // 正在进行的那一轮会在提交前重新核对主机 id；这里再排一轮只会白跑。
+    if (_loading) return;
+    unawaited(refresh());
+  }
+
   /// 页面首次进入时调用。
   ///
   /// 登录态可能比页面晚到（冷启动从磁盘恢复），也可能中途换账号；已经
-  /// 加载过就只在主机 id 变了时重读，避免一直沿用第一份空会话。
+  /// 加载过就只在主机 id 变了（或上次读失败）时重读，避免一直沿用第一份
+  /// 空会话。
   Future<void> ensureLoaded() async {
-    if (_loading) return;
+    if (!appliesToThisDevice || _loading) return;
     if (_started) {
-      final session = await PouchSessionStore.readActive();
-      final hostPeerId = session?.hostPeerId.trim() ?? '';
-      if (hostPeerId == _hostPeerId) return;
+      String hostPeerId;
+      try {
+        final session = await PouchSessionStore.readActive();
+        hostPeerId = session?.hostPeerId.trim() ?? '';
+      } catch (_) {
+        // 读失败交给 refresh 落到「主机不可用」，别静默留在本机注册表。
+        await refresh();
+        return;
+      }
+      if (hostPeerId == _hostPeerId && !_readFailed) return;
     }
     _started = true;
+    // 读登录态时可能刚触发了监听里的加载；它会自己核对主机 id，别再排一轮。
+    if (_loading) return;
     await refresh();
   }
 
+  /// 重新拉主机名单。
+  ///
+  /// 加载中再请求不会丢：记下来，当前这轮结束后再跑一轮。写操作后的刷新
+  /// 和登录态变化的刷新因此都能落地，也不会被更早的响应盖掉。
   Future<void> refresh() async {
-    if (!appliesToThisDevice || _loading) return;
+    if (!appliesToThisDevice) return;
+    if (_loading) {
+      _reloadQueued = true;
+      return;
+    }
     _loading = true;
     try {
-      final session = await PouchSessionStore.readActive();
-      // 通知放到第一次 await 之后：ensureLoaded 可能从 build 里调用，同步
-      // notifyListeners 会在 build 中触发重建。
-      notifyListeners();
-      final hostPeerId = session?.hostPeerId.trim() ?? '';
-      _hostPeerId = hostPeerId;
-      if (hostPeerId.isEmpty) {
-        _models = const [];
-        _offline = false;
-        return;
-      }
-
-      final outcome = await PeerAgentClientService.instance.fetchModelsResult(
-        peerId: hostPeerId,
-        remoteAgentId: SheService.sheId,
-      );
-      if (outcome.completed) {
-        _models = List.unmodifiable(outcome.list.models);
-        _offline = false;
-      } else {
-        // 主机离线时先用本机缓存（聊天框写下的那份），没有缓存才算真的读不到。
-        if (_models == null) {
-          final cached = await PeerAgentClientService.instance
-              .cachedModels(SheService.sheId);
-          if (cached != null) _models = List.unmodifiable(cached.models);
-        }
-        _offline = _models == null;
-      }
+      do {
+        _reloadQueued = false;
+        await _loadOnce();
+      } while (_reloadQueued);
     } catch (_) {
       // 会话文件损坏、发送路径异常都别把页面卡在加载中；有旧名单就继续用。
+      _readFailed = true;
       if (_models == null) _offline = true;
     } finally {
       _loading = false;
       notifyListeners();
+    }
+  }
+
+  Future<void> _loadOnce() async {
+    String hostPeerId;
+    try {
+      final session = await PouchSessionStore.readActive();
+      hostPeerId = session?.hostPeerId.trim() ?? '';
+    } catch (_) {
+      _readFailed = true;
+      if (_models == null) _offline = true;
+      return;
+    }
+    _readFailed = false;
+    _hostPeerId = hostPeerId;
+    // 通知放到第一次 await 之后：ensureLoaded 可能从 build 里调用，同步
+    // notifyListeners 会在 build 中触发重建。
+    notifyListeners();
+
+    if (hostPeerId.isEmpty) {
+      if (await _hostChangedSince(hostPeerId)) {
+        _reloadQueued = true;
+        return;
+      }
+      _models = const [];
+      _offline = false;
+      return;
+    }
+
+    final outcome = await PeerAgentClientService.instance.fetchModelsResult(
+      peerId: hostPeerId,
+      remoteAgentId: SheService.sheId,
+    );
+    // 拉取期间换了账号 / 退出登录：这份名单属于旧主机，不能贴到新会话上。
+    if (await _hostChangedSince(hostPeerId)) {
+      _reloadQueued = true;
+      return;
+    }
+    if (outcome.completed) {
+      _models = List.unmodifiable(outcome.list.models);
+      _offline = false;
+    } else {
+      // 主机离线时先用本机缓存（聊天框写下的那份），没有缓存才算真的读不到。
+      if (_models == null) {
+        final cached = await PeerAgentClientService.instance
+            .cachedModels(SheService.sheId);
+        if (cached != null) _models = List.unmodifiable(cached.models);
+      }
+      _offline = _models == null;
+    }
+  }
+
+  /// 这一轮读到的登录态还是不是当前的。
+  ///
+  /// 读不出来按「变了」处理，让下一轮去设置 [sessionUnavailable]。
+  Future<bool> _hostChangedSince(String hostPeerId) async {
+    try {
+      final session = await PouchSessionStore.readActive();
+      return (session?.hostPeerId.trim() ?? '') != hostPeerId;
+    } catch (_) {
+      return true;
     }
   }
 

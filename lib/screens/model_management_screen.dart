@@ -36,8 +36,13 @@ class _ModelManagementScreenState
   /// 手机端：模型名单在主机上，和聊天框的模型 chip 是同一份。
   late final bool _hostMode = HostModelCatalog.appliesToThisDevice;
 
-  bool get _useHostCatalog =>
-      _hostMode && HostModelCatalog.instance.hasHost;
+  bool get _useHostCatalog {
+    if (!_hostMode) return false;
+    final catalog = HostModelCatalog.instance;
+    // 登录态读不出来时也留在主机模式：写本机注册表既不会同步到主机，
+    // 也会让用户以为模型已经保存。
+    return catalog.hasHost || catalog.sessionUnavailable;
+  }
 
   @override
   void initState() {
@@ -286,7 +291,9 @@ class _ModelManagementScreenState
             : null,
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: hostPending ? null : () => _addOrEdit(),
+        onPressed: hostPending || (useHost && catalog.offline)
+            ? null
+            : () => _addOrEdit(),
         child: const Icon(Icons.add),
       ),
       body: body,
