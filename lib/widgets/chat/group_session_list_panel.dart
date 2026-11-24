@@ -703,8 +703,7 @@ class _GroupSessionListContentState extends State<_GroupSessionListContent> {
     final orchestrationRound = orchestration?['round'] as int? ?? 0;
 
     // 第一行 = 首条可展示消息的第一句；Hub 同步的 Scope Card 不参与标题。
-    final rawFirst = firstMessage?['content'] as String?;
-    final firstContent = SessionUtils.sessionTitleFromMessageContent(rawFirst);
+    final firstContent = SessionUtils.sessionTitleFromMessageRow(firstMessage);
     final titleText = firstContent != null
         ? SessionUtils.splitFirstSentence(firstContent).first
         : session.name;

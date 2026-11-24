@@ -558,8 +558,7 @@ class _SessionListContentState extends State<_SessionListContent> {
   /// 列表上这一行的标题：首条消息的第一句，没有就用会话名。
   String _sessionListTitle(Channel session) {
     final preview = _entryFor(session.id).data;
-    final rawFirst = preview?.$1?['content'] as String?;
-    final firstContent = SessionUtils.sessionTitleFromMessageContent(rawFirst);
+    final firstContent = SessionUtils.sessionTitleFromMessageRow(preview?.$1);
     final firstTitle = firstContent == null
         ? null
         : SessionUtils.splitFirstSentence(firstContent).first;
@@ -767,8 +766,7 @@ class _SessionListContentState extends State<_SessionListContent> {
     final isSheBound = session.isSheBoundSession;
     final isBound = isGroupBound || isSheBound;
     // 第一行 = 首条可展示消息的第一句；跳过 Claude 命令伪消息与 Hub Scope Card。
-    final rawFirst = firstMessage?['content'] as String?;
-    final firstContent = SessionUtils.sessionTitleFromMessageContent(rawFirst);
+    final firstContent = SessionUtils.sessionTitleFromMessageRow(firstMessage);
     final firstTitle = firstContent == null
         ? null
         : SessionUtils.splitFirstSentence(firstContent).first;

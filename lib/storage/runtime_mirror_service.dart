@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import '../peer/services/peer_attachment_placement.dart';
 import '../services/local_database_service.dart';
 import '../services/logger_service.dart';
+import '../utils/session_utils.dart';
 import 'device_identity.dart';
 import 'local_store.dart';
 import 'memory_paths.dart';
@@ -333,7 +334,12 @@ class RuntimeMirrorService {
           'sender_id': row['sender_id'],
           'sender_type': row['sender_type'],
           'sender_name': row['sender_name'],
-          'content': row['content'],
+          // 走展示口径：库里若还留着被旧版清洗截短的正文，靠 wire_content 还原
+          // 出全文再写进跨设备上下文，不把 365 字的半截答案扩散给别的设备。
+          'content': SessionUtils.visibleMessageContent(
+            row['content'] as String? ?? '',
+            meta,
+          ),
           'message_type': row['message_type'],
           'created_at': row['created_at'],
           if (meta?['pouch_uri'] != null) 'pouch_uri': meta!['pouch_uri'],

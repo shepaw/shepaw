@@ -290,6 +290,21 @@ void main() {
       expect(out.metadata?['wire_content'], isNull);
     });
 
+    test('正文里的 <app_id> 占位符不触发折叠，也不写 wire_content', () {
+      // 2026-11-23：含 `<app_id>` / `<pouch_id>` 的 1261 字回复被标题口径当成
+      // 「未闭合引擎标签」砍成 365 字落库，气泡再也拿不回全文。
+      const reply = '已按这四条写入 D20。\n\n'
+          '逻辑 scope 仍是 `app:<app_id>`，'
+          'pouch URI 是 `pouch://<pouch_id>/<scope>/<path>`。\n\n'
+          '## 现在真正剩余的待确定\n\n- 首批 5 个应用名单。\n\n'
+          '验证：JSON 解析通过。';
+      final m = PeerHistoryMessage(role: 'agent', content: reply);
+      final out = peerHistoryDisplayFields(m);
+      expect(out.content, reply);
+      expect(out.metadata?['wire_content'], isNull);
+      expect(out.metadata?['ui_hidden'], isNull);
+    });
+
     test('honors Hub protocol metadata without content heuristics', () {
       final m = PeerHistoryMessage.fromJson({
         'role': 'user',

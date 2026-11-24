@@ -1133,8 +1133,8 @@ Map<String, dynamic>? metadataPreservingProgress({
     meta[ChatHistoryContent.historyExcludeMetaKey] = true;
     return (content: wire, metadata: meta);
   }
-  final stripped = SessionUtils.stripHubInternalPromptForDisplay(wire);
-  if (stripped != null && stripped != wire) {
+  final stripped = SessionUtils.stripHubInternalPromptForBody(wire);
+  if (stripped.isNotEmpty && stripped != wire) {
     meta['wire_content'] = wire;
     return (content: stripped, metadata: meta.isEmpty ? null : meta);
   }

@@ -764,8 +764,7 @@ extension ChannelDao on LocalDatabaseService {
         }
       } catch (_) {}
     }
-    final content = row['content'] as String? ?? '';
-    return SessionUtils.sessionTitleFromMessageContent(content) != null;
+    return SessionUtils.sessionTitleFromMessageRow(row) != null;
   }
 
   /// 每个会话最多扫描前多少条消息去找可展示的标题行（与单条

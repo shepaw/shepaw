@@ -29,7 +29,12 @@ class MessageSearchService {
       final db = await _database.database;
 
       String channelFilter = '';
-      List<dynamic> args = ['%$query%'];
+      final pattern = '%$query%';
+      // 两个占位符：content 和 metadata 的搜索词。历史上被旧版清洗截短的行，
+      // 全文只留在 metadata.wire_content 里，仅按 content 过滤会漏掉。放宽条件
+      // 时用字面量限定在少数确实带原文备份的行上，别把每条消息的 thinking
+      // 全文都拖进候选池。
+      List<dynamic> args = [pattern, pattern];
 
       if (channelId != null) {
         channelFilter = 'AND m.channel_id = ?';
@@ -40,21 +45,24 @@ class MessageSearchService {
         args.addAll(channelIds);
       }
 
-      args.add(limit);
+      // 候选池放宽：metadata 里还有 progress_content / 隐式提示块，会带出一些
+      // 假阳性，需要按展示口径复筛后再截取 limit 条。
+      args.add(limit * 4);
 
       String sql = '''
         SELECT m.*, c.name AS channel_name
         FROM messages m
         LEFT JOIN channels c ON m.channel_id = c.id
-        WHERE m.content LIKE ?
+        WHERE (m.content LIKE ?
+          OR (m.metadata LIKE '%wire_content%' AND m.metadata LIKE ?))
         $channelFilter
         ORDER BY m.created_at DESC
         LIMIT ?
       ''';
 
       final List<Map<String, dynamic>> maps = await db.rawQuery(sql, args);
-
-      return maps.map((map) {
+      final results = <MessageSearchResult>[];
+      for (final map in maps) {
         // Parse metadata
         Map<String, dynamic>? metadata;
         if (map['metadata'] != null) {
@@ -71,6 +79,21 @@ class MessageSearchService {
           }
         }
 
+        final stored = map['content'] as String? ?? '';
+        final visible = SessionUtils.visibleMessageContent(stored, metadata);
+        // 只有用户真正能看到的正文命中才算结果：隐藏提示块 / thinking 里出现
+        // 关键词不该把这条消息搜出来。
+        if (!SessionUtils.visibleContentMatches(visible, query)) continue;
+        if (SessionUtils.shouldPersistVisibleContent(stored, visible) &&
+            map['id'] != null) {
+          unawaited(
+            _database.updateMessage(
+              messageId: map['id'] as String,
+              content: visible,
+            ),
+          );
+        }
+
         // Parse reply_to
         String? replyTo = map['reply_to_id'] as String?;
 
@@ -81,17 +104,6 @@ class MessageSearchService {
               .millisecondsSinceEpoch;
         } catch (_) {
           timestampMs = DateTime.now().millisecondsSinceEpoch;
-        }
-
-        final stored = map['content'] as String? ?? '';
-        final visible = SessionUtils.visibleMessageContent(stored, metadata);
-        if (visible != stored && map['id'] != null) {
-          unawaited(
-            _database.updateMessage(
-              messageId: map['id'] as String,
-              content: visible,
-            ),
-          );
         }
 
         final message = Message(
@@ -115,11 +127,13 @@ class MessageSearchService {
           channelName = channelName.substring('Chat with '.length);
         }
 
-        return MessageSearchResult(
+        results.add(MessageSearchResult(
           message: message,
           channelName: channelName,
-        );
-      }).toList();
+        ));
+        if (results.length >= limit) break;
+      }
+      return results;
     } catch (e) {
       LoggerService().error('Error searching messages: $e', tag: 'Search');
       return [];
@@ -178,7 +192,8 @@ class MessageSearchService {
 
         final stored = map['content'] as String? ?? '';
         final visible = SessionUtils.visibleMessageContent(stored, metadata);
-        if (visible != stored && map['id'] != null) {
+        if (SessionUtils.shouldPersistVisibleContent(stored, visible) &&
+            map['id'] != null) {
           unawaited(
             _database.updateMessage(
               messageId: map['id'] as String,
@@ -212,7 +227,8 @@ class MessageSearchService {
         );
       }).toList();
     } catch (e) {
-      LoggerService().error('Error searching messages by date: $e', tag: 'Search');
+      LoggerService()
+          .error('Error searching messages by date: $e', tag: 'Search');
       return [];
     }
   }
@@ -247,7 +263,8 @@ class MessageSearchService {
 
       return maps.map((map) => map['snippet'] as String).toList();
     } catch (e) {
-      LoggerService().error('Error getting search suggestions: $e', tag: 'Search');
+      LoggerService()
+          .error('Error getting search suggestions: $e', tag: 'Search');
       return [];
     }
   }
