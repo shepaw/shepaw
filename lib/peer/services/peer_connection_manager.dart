@@ -88,6 +88,127 @@ class PeerConnectionManager {
   /// 主动重试（可能刚重新配对过），不做后台自动重连。
   final Set<String> _keyMismatchPeers = {};
 
+  /// 主动拨号开始时间（墙钟）。跨息屏累计是刻意的：主机侧确实断了几分钟，
+  /// 单调的 Stopwatch 在 Dart 定时器被冻住时反而漏算。回拨由 [_elapsedSince] 兜住。
+  final Map<String, DateTime> _connectingSince = {};
+
+  /// 拨号代次计数器：**全局单调进程级**，[stop] 不清空。
+  /// 以前是 per-peer 递增且 stop 会.clear()，重启后旧尝试和新尝试会拿到同一个
+  /// gen，旧 finally 就能误清新尝试的 `_connecting`。
+  int _nextConnectGen = 0;
+
+  /// 当前在途拨号的 token（peerId → gen）。wrapper 入口分配，强制复位 / 断开 /
+  /// 删除配对时移除；Dart 取消不了已挂起的 future，靠它让旧 future 一恢复就退出。
+  final Map<String, int> _attemptToken = {};
+
+  /// 最近一次拨号进展。看门狗按「无进展」而非「总时长」判死：准备阶段的
+  /// 平台通道 await 也在监控内，而正常的多端口扫描每个端点都会刷新，不会误杀。
+  final Map<String, DateTime> _connectProgress = {};
+
+  /// 看门狗的内存 peer 缓存。巡检绝不 await 数据库——平台通道挂起正是要兜的故障。
+  final Map<String, PairedPeer> _supervisorPeers = {};
+  bool _peerCacheLoaded = false;
+  bool _refreshingPeerCache = false;
+
+  /// 重连看门狗：周期性检查所有已配对设备，保证「未连接就必有一条重连链」，
+  /// 并强制复位卡死的拨号尝试。
+  ///
+  /// 回前台 / 切网时 [resumeAll] 会清掉全部重连定时器，只押在一次
+  /// fire-and-forget 的拨号上；Android 息屏恢复时那次拨号可能卡在平台通道
+  /// 或 socket.close()，[_connecting] 就永远不复位，之后所有重连守卫都被
+  /// 短路，主机侧表现为「十分钟零 TCP 尝试」，只有杀进程能恢复。
+  Timer? _reconnectSupervisor;
+
+  /// 看门狗巡检周期。巡检是纯同步的 O(peers) 操作，10s 足够轻。
+  static const Duration _supervisorInterval = Duration(seconds: 10);
+
+  /// 拨号「无进展」超过这个时长即视为卡死。单个端点最坏耗时（Channel
+  /// 的 10s 建连 + 20s 握手兜底）约 30s，所以旧的总时长上限会误杀正常
+  /// 多端口扫描；改成按进展计时后，端口扫描每个端点都会刷新时间戳。
+  static const Duration _noProgressTimeout = Duration(seconds: 30);
+
+  /// 准备阶段单个 await 的上限（读库 / 平台通道 / 隧道配置）。
+  static const Duration _prepareStepTimeout = Duration(seconds: 8);
+
+  /// 用户主动点「重试」时，超过这个时长就允许打断在途尝试。
+  static const Duration _manualRetryStuckAfter = Duration(seconds: 12);
+
+  /// 长时间后台回前台：进展早于这个时间就认为息屏前那次拨号已经死了。
+  static const Duration _resumedStuckAfter = Duration(seconds: 5);
+
+  /// 墙钟回拨（NTP 校正 / 时区切换）会让 `now.difference(since)` 变负，
+  /// 卡死检测因此永远不触发。回拨时直接按「已超时」处理：最坏只是多重拨一次。
+  Duration _elapsedSince(DateTime since, DateTime now) =>
+      now.isBefore(since) ? _noProgressTimeout : now.difference(since);
+
+  /// Test seam: 替代看门狗巡检时读取的已配对设备列表，避免单测依赖 SQLite。
+  @visibleForTesting
+  List<PairedPeer>? debugSupervisorPeers;
+
+  /// Test seam: 替代 [resumeAll] 读库的 peer 列表。
+  @visibleForTesting
+  List<PairedPeer>? debugResumePeers;
+
+  /// Test seam: 拦截所有路径上的真实拨号（看门狗 / 定时器 / resumeAll / 手动重试）。
+  @visibleForTesting
+  Future<void> Function(PairedPeer peer)? debugDoConnectOverride;
+
+  /// Test seam: 直接驱动一次看门狗巡检（不依赖真实 Timer / SQLite）。
+  /// 巡检已改为纯同步，读库挂起也不可能被它卡住。
+  @visibleForTesting
+  void debugRunReconnectSupervisor() => _superviseReconnects();
+
+  /// Test seam: 模拟一次卡住的拨号尝试（不要求该 peer 在缓存里）。
+  @visibleForTesting
+  void debugMarkStuckAttempt(String peerId, DateTime since) {
+    _connecting.add(peerId);
+    _connectingSince[peerId] = since;
+    _connectProgress[peerId] = since;
+    final gen = ++_nextConnectGen;
+    _attemptToken[peerId] = gen;
+  }
+
+  @visibleForTesting
+  bool debugIsConnecting(String peerId) => _connecting.contains(peerId);
+
+  @visibleForTesting
+  bool debugHasReconnectTimer(String peerId) =>
+      _reconnectTimers.containsKey(peerId);
+
+  @visibleForTesting
+  bool debugHasPendingAttempt(String peerId) =>
+      _attemptToken.containsKey(peerId);
+
+  /// 全局代次计数；用于验证 stop() 之后不会回退复用。
+  @visibleForTesting
+  int get debugConnectGen => _nextConnectGen;
+
+  @visibleForTesting
+  int debugConnectingGen(String peerId) => _attemptToken[peerId] ?? -1;
+
+  /// 驱动真实的 finally 判定，验证旧代次不会误清新尝试。
+  @visibleForTesting
+  void debugFinishConnectAttempt(String peerId, int gen) =>
+      _finishConnectAttempt(peerId, gen);
+
+  @visibleForTesting
+  void debugMarkKeyMismatch(String peerId) => _keyMismatchPeers.add(peerId);
+
+  @visibleForTesting
+  bool debugIsKeyMismatch(String peerId) =>
+      _keyMismatchPeers.contains(peerId);
+
+  /// 测试里模拟「完整启动完成」，避免 resumeAll 再去跑真实 DB 初始化。
+  @visibleForTesting
+  void debugSetRunning(bool value) {
+    _running = value;
+    _startCompleted = value;
+  }
+
+  @visibleForTesting
+  void debugScheduleReconnect(PairedPeer peer, {Duration? delay}) =>
+      _scheduleReconnect(peer, delay: delay);
+
   /// 入站连接监听（Channel 隧道）
   StreamSubscription? _bridgeSub;
 
@@ -96,6 +217,10 @@ class PeerConnectionManager {
 
   /// 是否已启动
   bool _running = false;
+
+  /// start() 的初始化是否完整跑完。失败时保留 [_running]=true 让看门狗能
+  /// 继续补链，但下次 start() 仍会把入站监听 / 本地服务器重新初始化一遍。
+  bool _startCompleted = false;
 
   /// 上次因「读已关闭的 socket」丢掉废连接的时间。短时间内的重复抛错只处理一次。
   DateTime? _lastClosedSocketRecovery;
@@ -167,48 +292,64 @@ class PeerConnectionManager {
 
   /// 启动管理器：加载所有已配对设备，尝试重连，监听入站连接
   Future<void> start() async {
-    if (_running) return;
+    if (_running && _startCompleted) return;
     _running = true;
 
-    await _storage.ensureTables();
+    // 先起看门狗：下面任何 await 抛错（Android 启动期读库异常很常见，
+    // bootstrap 会吞掉）都不能留下「_running=true 但没有任何兜底」的半启动态。
+    _startReconnectSupervisor();
+    try {
+      await _storage.ensureTables();
 
-    // 确保本地 P2P 服务器运行（接收入站连接）
-    if (!PeerLocalServer.instance.isRunning) {
-      try {
-        await PeerLocalServer.instance.start();
-      } catch (e) {
-        _log.warning('Failed to start local P2P server: $e', tag: _tag);
+      // 确保本地 P2P 服务器运行（接收入站连接）
+      if (!PeerLocalServer.instance.isRunning) {
+        try {
+          await PeerLocalServer.instance.start();
+        } catch (e) {
+          _log.warning('Failed to start local P2P server: $e', tag: _tag);
+        }
       }
-    }
 
-    // 监听入站连接（仅注册一次）
-    _bridgeSub ??= PeerChannelBridge.instance.incomingConnections.listen(
-      _handleIncomingConnection,
-    );
-    _localSub ??= PeerLocalServer.instance.incomingConnections.listen(
-      _handleIncomingConnection,
-    );
+      // 监听入站连接（仅注册一次）
+      _bridgeSub ??= PeerChannelBridge.instance.incomingConnections.listen(
+        _handleIncomingConnection,
+      );
+      _localSub ??= PeerLocalServer.instance.incomingConnections.listen(
+        _handleIncomingConnection,
+      );
 
-    // 加载所有已配对设备，尝试连接
-    final peers = await _storage.loadAllPeers();
-    for (final peer in peers) {
-      if (!peer.isBlocked) {
-        _scheduleReconnect(peer, delay: Duration.zero);
+      // 加载所有已配对设备，尝试连接
+      final peers = await _storage.loadAllPeers();
+      for (final peer in peers) {
+        _supervisorPeers[peer.id] = peer;
+        if (!peer.isBlocked) {
+          _scheduleReconnect(peer, delay: Duration.zero);
+        }
       }
-    }
+      _peerCacheLoaded = true;
+      _startCompleted = true;
 
-    _log.info('PeerConnectionManager started, ${peers.length} peers loaded',
-        tag: _tag);
+      _log.info('PeerConnectionManager started, ${peers.length} peers loaded',
+          tag: _tag);
+    } catch (e) {
+      // 不回滚 _running：看门狗稍后自己按超时重拉一次 peer 列表并补链，
+      // 而不是留下「谁都不管」的死状态。下次 start() 会重跑完整初始化。
+      _log.warning('PeerConnectionManager start failed: $e', tag: _tag);
+      rethrow;
+    }
   }
 
   /// 停止管理器：断开所有连接
   Future<void> stop() async {
     _running = false;
+    _startCompleted = false;
     _bridgeSub?.cancel();
     _bridgeSub = null;
     _localSub?.cancel();
     _localSub = null;
 
+    _reconnectSupervisor?.cancel();
+    _reconnectSupervisor = null;
     for (final timer in _reconnectTimers.values) {
       timer.cancel();
     }
@@ -219,6 +360,14 @@ class PeerConnectionManager {
     _fallbackTimers.clear();
     _reconnectAttempts.clear();
     _connecting.clear();
+    _connectingSince.clear();
+    _connectProgress.clear();
+    _attemptToken.clear();
+    _supervisorPeers.clear();
+    _peerCacheLoaded = false;
+    _refreshingPeerCache = false;
+    // 注意：_nextConnectGen 是进程级单调计数，故意不清——否则 stop→start
+    // 后旧拨号与新拨号会拿到同一个 gen，旧 finally 会误清新状态。
 
     for (final subs in _connectionSubs.values) {
       for (final sub in subs) {
@@ -254,19 +403,55 @@ class PeerConnectionManager {
   ///
   /// 刚恢复的一方此前很可能不可达（息屏 / 后台），对端无法连入，所以这里一律由
   /// 本机「主动发起」连接（ignoreTieBreak），重复连接交给 glare 收敛器处理。
-  Future<void> resumeAll({Duration? backgroundedFor}) async {
-    if (!_running) {
-      await start();
+  /// [fromForeground] 为 true 时才是用户真的亮屏 / 回前台；切网触发的
+  /// resumeAll 不传。只有前者允许清 4403 粘滞标记，避免每次 Wi-Fi 抖动
+  /// 都向密钥失配的主机拨一次并弹一次「请重新配对」。
+  Future<void> resumeAll({
+    Duration? backgroundedFor,
+    bool fromForeground = false,
+  }) async {
+    if (!_running || !_startCompleted) {
+      try {
+        await start();
+      } catch (e) {
+        // 生命周期 / 切网都是 fire-and-forget 调用，不能让初始化异常冒成
+        // 未捕获的 zone 错误；看门狗仍在跑，会继续补链。
+        _log.warning('Retry start during resume failed: $e', tag: _tag);
+      }
       return;
     }
     final forceRefresh = backgroundedFor == null ||
         backgroundedFor > const Duration(seconds: 20);
     _log.info(
       'Resuming peer connections (forceRefresh=$forceRefresh, '
-      'bg=${backgroundedFor?.inSeconds ?? '?'}s)',
+      'bg=${backgroundedFor?.inSeconds ?? '?'}s, fg=$fromForeground)',
       tag: _tag,
     );
-    final peers = await _storage.loadAllPeers();
+    final peers = debugResumePeers ?? await _storage.loadAllPeers();
+    for (final peer in peers) {
+      _supervisorPeers[peer.id] = peer;
+    }
+    if (peers.isNotEmpty) _peerCacheLoaded = true;
+
+    // 长时间后台回来：息屏前挂起的那次拨号必然已经死了（socket 被系统回收、
+    // 平台通道冻结）。不等看门狗下一轮巡检，立刻复位并重拨，才能做到
+    // 「亮屏后几十秒内自动恢复」；看门狗仍作为前台期间的兜底。
+    // 只有真正回前台才做这个快速复位。network_monitor_service 每次切网都
+    // 传一个合成的 1 分钟 backgroundedFor，若也走这里，正处于 8s 平台通道
+    // 读取中的合法拨号会被反复掐断；切网场景交给看门狗按无进展裁决即可。
+    if (fromForeground &&
+        backgroundedFor != null &&
+        backgroundedFor > const Duration(seconds: 20)) {
+      final now = DateTime.now();
+      for (final peer in peers) {
+        final progress = _connectProgress[peer.id];
+        if (progress != null &&
+            _elapsedSince(progress, now) > _resumedStuckAfter) {
+          _forceResetConnectAttempt(peer.id, peer);
+        }
+      }
+    }
+
     for (final peer in peers) {
       if (peer.isBlocked) continue;
       final conn = _connections[peer.id];
@@ -308,12 +493,15 @@ class PeerConnectionManager {
         );
       }
 
-      // 取消遗留定时器、重置退避，准备立即主动发起
+      // 取消遗留定时器、重置退避，准备立即主动发起。
+      // 只有真正回前台才给 4403 一次机会（可能刚在主机上重新配过对）；
+      // 切网触发的 resumeAll 不清，保持「停下来等用户重新配对」的语义。
       _reconnectTimers[peer.id]?.cancel();
       _reconnectTimers.remove(peer.id);
       _fallbackTimers[peer.id]?.cancel();
       _fallbackTimers.remove(peer.id);
       _reconnectAttempts.remove(peer.id);
+      if (fromForeground) _keyMismatchPeers.remove(peer.id);
 
       // 关闭可能已半开失效的旧连接，强制重建（否则 _doConnect 会因「已连接」跳过）。
       // 探活期间连接可能已被入站替换 —— _dropStaleConnection 内部会核对身份。
@@ -321,6 +509,10 @@ class PeerConnectionManager {
         await _dropStaleConnection(peer.id, conn);
       }
 
+      // 旧写法只 fire-and-forget 发一次拨号，把恢复全押在它身上：一旦这次
+      // 拨号卡在无超时的 await（Android 息屏恢复时常见），定时器已全被
+      // cancel，App 就永久停在「主机离线」。先排一条保底重连链再拨号。
+      _ensureReconnectChain(peer);
       // 主动发起（忽略 tie-break）。不 await，让各 peer 并发连接。
       _doConnect(peer, ignoreTieBreak: true);
     }
@@ -356,6 +548,19 @@ class PeerConnectionManager {
       return; // 已连接
     }
 
+    // 用户主动点「重试」时，若上一次拨号已经卡住，必须能立刻打断。
+    // 否则 connectToPeer 只会在 _connecting 上干等 25s 再抛「请重试」，
+    // 这正是「显示主机离线、点重试也没用」的直接原因。
+    _keyMismatchPeers.remove(peer.id);
+    // 用户显式拿这个 peer 来连，说明它有效：解除可能的「已删除」缓存判断。
+    _supervisorPeers[peer.id] = peer;
+    final since = _connectingSince[peer.id];
+    if (_connecting.contains(peer.id) &&
+        since != null &&
+        _elapsedSince(since, DateTime.now()) > _manualRetryStuckAfter) {
+      _forceResetConnectAttempt(peer.id, peer);
+    }
+
     // 配对刚结束时，后台已经在连。外网比局域网慢，这里直接返回的话登录页会
     // 在连上之前就报「无法连接」，储物袋名字也就取不到。
     if (!_connecting.contains(peer.id)) {
@@ -365,7 +570,10 @@ class PeerConnectionManager {
         connectionTraceTrigger: 'user',
       );
     }
-    if (_connecting.contains(peer.id)) {
+    // 准备阶段还没有写 _connecting，但 _attemptToken 已经在途；这个窗口
+    // 也必须等，否则「后台刚起飞、用户立刻点连接」会误报无法连接。
+    if (_connecting.contains(peer.id) ||
+        _attemptToken.containsKey(peer.id)) {
       await _waitForConnectAttempt(peer.id);
     }
 
@@ -385,9 +593,24 @@ class PeerConnectionManager {
 
   Future<void> _waitForConnectAttempt(String peerId) async {
     final deadline = DateTime.now().add(const Duration(seconds: 25));
-    while (_connecting.contains(peerId) && DateTime.now().isBefore(deadline)) {
+    while ((_connecting.contains(peerId) ||
+            _attemptToken.containsKey(peerId)) &&
+        DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
+  }
+
+  /// 作废某个 peer 的所有在途拨号状态。
+  ///
+  /// disconnectPeer / removePeer 关掉了 conn 却留下 `_connecting` 时，旧的
+  /// fire-and-forget 拨号会在已关闭的 conn 上继续跑，并把新一代的状态清掉。
+  /// 这里统一放开守卫并推进代次，让旧 future 一恢复就被判为过期。
+  void _invalidateAttempt(String peerId) {
+    _connecting.remove(peerId);
+    _connectingSince.remove(peerId);
+    _connectProgress.remove(peerId);
+    _attemptToken.remove(peerId);
+    ++_nextConnectGen;
   }
 
   /// 断开与指定 peer 的连接
@@ -397,6 +620,7 @@ class PeerConnectionManager {
     _fallbackTimers[peerId]?.cancel();
     _fallbackTimers.remove(peerId);
     _reconnectAttempts.remove(peerId);
+    _invalidateAttempt(peerId);
     _cancelConnectionSubs(peerId);
 
     final conn = _connections.remove(peerId);
@@ -472,6 +696,8 @@ class PeerConnectionManager {
     if (_connecting.contains(peerId)) return;
     final peer = await _storage.getPeerById(peerId);
     if (peer == null || peer.isBlocked) return;
+    // 这条路径本身也是缓存自愈的一条：从库里读到了就登记，后续巡检不再依赖读库。
+    _supervisorPeers[peerId] = peer;
     _reconnectAttempts.remove(peerId);
     _scheduleReconnect(peer, delay: Duration.zero);
   }
@@ -587,6 +813,118 @@ class PeerConnectionManager {
     final attempts = _reconnectAttempts[peerId] ?? 0;
     if (attempts > 0 && _reconnectTimers.containsKey(peerId)) return;
     unawaited(_triggerImmediateReconnect(peerId));
+  }
+
+  // ── 重连看门狗 ───────────────────────────────────────────────────────
+
+  void _startReconnectSupervisor() {
+    _reconnectSupervisor?.cancel();
+    _reconnectSupervisor = Timer.periodic(
+      _supervisorInterval,
+      (_) => _superviseReconnects(),
+    );
+  }
+
+  /// 只在缓存尚未就绪时补一次读库，且绝不阻塞巡检本身。
+  /// 启动期读库抛错被 bootstrap 吞掉后，靠这条路径自愈。
+  void _maybeRefreshPeerCache() {
+    if (_peerCacheLoaded || _refreshingPeerCache || !_running) return;
+    if (debugSupervisorPeers != null) return;
+    _refreshingPeerCache = true;
+    unawaited(
+      _storage.loadAllPeers().timeout(const Duration(seconds: 3)).then((peers) {
+        for (final peer in peers) {
+          _supervisorPeers[peer.id] = peer;
+        }
+        _peerCacheLoaded = true;
+      }).catchError((Object _) {}).whenComplete(() {
+        _refreshingPeerCache = false;
+      }),
+    );
+  }
+
+  /// 巡检一次：**纯同步**，不 await 数据库 / 平台通道 / 任何单次拨号。
+  ///
+  /// 评审指出旧实现第一步 `await _storage.getPeerById` 挂起时，整个巡检
+  /// 停在那里，连「给所有离线设备补链」都走不到；而平台通道挂起正是要兜
+  /// 的故障。现在复位只看内存记账，补链只读内存缓存，读库失败/挂起都
+  /// 影响不到这两步。
+  void _superviseReconnects() {
+    if (!_running) return;
+    _maybeRefreshPeerCache();
+    final now = DateTime.now();
+
+    // 1) 复位「无进展」的拨号尝试。没有 peer 对象也能复位——删除配对
+    // 后残留的记账同样要清掉，不能依赖读库是否查得到。
+    for (final entry in _connectProgress.entries.toList()) {
+      if (_elapsedSince(entry.value, now) < _noProgressTimeout) continue;
+      _forceResetConnectAttempt(entry.key);
+    }
+
+    // 2) 补链。
+    final peers = debugSupervisorPeers ?? _supervisorPeers.values.toList();
+    for (final peer in peers) {
+      if (peer.isBlocked) continue;
+      _ensureReconnectChain(peer);
+    }
+  }
+
+  bool _isKnownPeer(String peerId) {
+    final injected = debugSupervisorPeers;
+    if (injected != null) {
+      for (final peer in injected) {
+        if (peer.id == peerId) return true;
+      }
+      return false;
+    }
+    return _supervisorPeers.containsKey(peerId);
+  }
+
+  /// 保证这个 peer 只要没连上，就一定存在一条「未来会触发」的重连链。
+  void _ensureReconnectChain(PairedPeer peer) {
+    if (!_running) return;
+    // 已删除配对：stale 定时器 / 旧拨号的 finally 都不能再把链拉起来。
+    if (!_isKnownPeer(peer.id)) return;
+    final conn = _connections[peer.id];
+    if (conn != null && conn.state == PeerConnectionState.connected) return;
+    if (_keyMismatchPeers.contains(peer.id)) return;
+    if (_reconnectTimers.containsKey(peer.id) ||
+        _fallbackTimers.containsKey(peer.id)) {
+      return;
+    }
+    if (_connecting.contains(peer.id)) {
+      // 有在途尝试：卡死检测会复位它，但仍排一条保底定时器，避免连
+      // 「未来的触发点」都没有。
+      _scheduleReconnect(peer, delay: _supervisorInterval);
+      return;
+    }
+    _log.info('Reconnect chain missing for ${peer.deviceName}; re-arming',
+        tag: _tag);
+    // 不传 delay，走既有的 2s→30s 指数退避。用 Duration.zero 会在存储/平台
+    // 通道持续抛错的异常路径上形成零延迟重试循环。
+    _scheduleReconnect(peer);
+  }
+
+  /// 强制复位卡死的拨号尝试：放开 [_connecting] 守卫、丢掉半成品连接，
+  /// 并立刻排一次重连。[peer] 可以不传，此时从内存缓存里取。
+  void _forceResetConnectAttempt(String peerId, [PairedPeer? peer]) {
+    peer ??= _supervisorPeers[peerId];
+    _log.warning(
+      'Connect attempt to ${peer?.deviceName ?? peerId} made no progress for '
+      '${_noProgressTimeout.inSeconds}s; forcing reconnect',
+      tag: _tag,
+    );
+    _invalidateAttempt(peerId);
+    final conn = _connections[peerId];
+    if (conn != null && conn.state != PeerConnectionState.connected) {
+      _connections.remove(peerId);
+      _cancelConnectionSubs(peerId);
+      unawaited(conn.close().then((_) {}, onError: (Object _) {}));
+    }
+    _reconnectTimers[peerId]?.cancel();
+    _reconnectTimers.remove(peerId);
+    _reconnectAttempts.remove(peerId);
+    if (peer != null) _ensureReconnectChain(peer);
   }
 
   /// dart:io 在 TLS 读事件已经排队后关掉 socket，异常不会进 WebSocket 的
@@ -726,12 +1064,15 @@ class PeerConnectionManager {
     }
     await disconnectPeer(peerId);
     await _storage.removePeer(peerId);
-    // 清理重连/回退状态，避免删除后又被定时器拉起
+    // 清理重连/回退状态，避免删除后又被定时器拉起。
+    // disconnectPeer 已作废在途拨号；这里再把 peer 从看门狗缓存里摘掉，
+    // 否则旧拨号恢复后 wrapper 的 finally 会用 stale peer 无限重拨已删主机。
+    _supervisorPeers.remove(peerId);
     _reconnectTimers.remove(peerId)?.cancel();
     _fallbackTimers.remove(peerId)?.cancel();
     _reconnectAttempts.remove(peerId);
     _keyMismatchPeers.remove(peerId);
-    _connecting.remove(peerId);
+    _invalidateAttempt(peerId);
     _log.info('Peer removed: $peerId', tag: _tag);
     notifyPeerListChanged();
     final hub = fingerprint?.trim() ?? '';
@@ -878,6 +1219,9 @@ class PeerConnectionManager {
       return;
     }
     var peer = matchedPeer;
+    // 入站连接也是「这个 peer 确实存在」的证据：启动期读库失败时靠它把
+    // 看门狗缓存补上，之后断线才有重连链。
+    _supervisorPeers[peer.id] = peer;
     final cliLoopback = await localCliDialEndpoint(peer.fingerprint);
     if (cliLoopback != null && peer.localEndpoint != cliLoopback) {
       await _storage.updateLocalEndpoint(peer.id, cliLoopback);
@@ -1234,9 +1578,16 @@ class PeerConnectionManager {
     PairedPeer peer, {
     required String url,
     required String transport,
+    required int token,
     bool persistOnSuccess = false,
   }) async {
     if (conn.isClosed) return false;
+    // 必须核对「调用方那次拨号」的代次，不能只看当前有没有 token：
+    // 旧拨号被作废、新拨号已开始时，读 _attemptToken 会拿到新 token，
+    // 旧拨号就会拿着旧 conn 继续试端口并污染新连接。
+    if (!_isCurrentAttempt(peer.id, token)) return false;
+    // 每个端点都刷新一次进展：正常的多端口扫描不会被「无进展」看门狗误杀。
+    _touchConnectProgress(peer.id, token);
     if (_isOwnLocalEndpoint(url)) {
       _log.debug(
         'Skip $transport for ${peer.deviceName}: own PeerLocalServer',
@@ -1305,6 +1656,17 @@ class PeerConnectionManager {
     return myFingerprint.compareTo(peerFingerprint) < 0;
   }
 
+  bool _isCurrentAttempt(String peerId, int token) =>
+      _attemptToken[peerId] == token;
+
+  /// 刷新「本次拨号仍在推进」的时间戳。只有代次匹配才刷新，避免被作废的
+  /// 旧 future 恢复后一直把进展时间续着、卡死检测永不触发。
+  void _touchConnectProgress(String peerId, int token) {
+    if (_isCurrentAttempt(peerId, token)) {
+      _connectProgress[peerId] = DateTime.now();
+    }
+  }
+
   /// 执行连接（优先内网直连，失败后回退 Channel）。
   ///
   /// [connectionTraceTrigger] 非空时才写入 traces。后台 scheduled / fallback
@@ -1314,26 +1676,97 @@ class PeerConnectionManager {
     bool ignoreTieBreak = false,
     String? connectionTraceTrigger,
   }) async {
-    // 使用存储中的最新端点：localEndpoint 可能已被入站连接学习并刷新为对端
-    // 当前 IP，避免一直用换网前的旧地址反复超时。
-    final fresh = await _storage.getPeerById(peer.id);
+    final override = debugDoConnectOverride;
+    if (override != null) {
+      await override(peer);
+      return;
+    }
+
+    // 已删除配对：stale 定时器 / 旧拨号的 finally 都不能再把它拉起来。
+    if (!_isKnownPeer(peer.id)) return;
+
+    // 防重入提前到准备阶段之前。以前 _connecting 只在准备阶段末尾才写，
+    // 多个触发点会在准备阶段并发跑；只查 _connecting 还不够——正在准备
+    // 阶段的尝试只有 _attemptToken，重连定时器若新开一次就会覆盖 token、
+    // 把那次「慢但有效」的准备直接作废。让看门狗按无进展规则去裁决它。
+    if (_connecting.contains(peer.id) ||
+        _attemptToken.containsKey(peer.id)) {
+      _ensureReconnectChain(peer);
+      return;
+    }
+
+    final now = DateTime.now();
+    final token = ++_nextConnectGen;
+    _attemptToken[peer.id] = token;
+    _connectProgress[peer.id] = now;
+    try {
+      await _doConnectInner(
+        peer,
+        token: token,
+        ignoreTieBreak: ignoreTieBreak,
+        connectionTraceTrigger: connectionTraceTrigger,
+      );
+    } catch (e) {
+      // 准备阶段的读库 / 平台通道超时会一路冒到这里。resumeAll 和 Timer
+      // 回调都是 fire-and-forget，不接住就变成未捕获的 zone 异常；
+      // connectToPeer 也不该把 TimeoutException 直接抛给 UI。
+      // finally 会负责补链。
+      _logConnectFailure(peer, e);
+    } finally {
+      if (_isCurrentAttempt(peer.id, token)) {
+        _attemptToken.remove(peer.id);
+        _connectProgress.remove(peer.id);
+        _connectingSince.remove(peer.id);
+      }
+      // 无论成功、失败，还是在 _connecting.add 之前就抛异常，都保证
+      // 「只要没连上，就必有一条重连链」。旧的 early return 有 4 处，
+      // 其中 3 处不排任何定时器，是重连链断绝的入口。
+      _ensureReconnectChain(peer);
+    }
+  }
+
+  Future<void> _doConnectInner(
+    PairedPeer peer, {
+    required int token,
+    bool ignoreTieBreak = false,
+    String? connectionTraceTrigger,
+  }) async {
+    // 准备阶段的每个 await 都加上限。以前它们（读库 / 平台通道 / 隧道配置）
+    // 既没有超时也没有代次记账，卡住时看门狗看不见、每次定时器还会再堆一个
+    // 永不返回的 future。代次检查让被作废的旧 future 一恢复就退出。
+    final fresh = await _storage
+        .getPeerById(peer.id)
+        .timeout(_prepareStepTimeout);
+    if (!_isCurrentAttempt(peer.id, token)) return;
+    _touchConnectProgress(peer.id, token);
+    // 配对已从库里删掉：别再拿内存里的旧端点无限拨号。
+    if (fresh == null && !_isKnownPeer(peer.id)) return;
     if (fresh != null) peer = fresh;
     final rawChannel = peer.channelEndpoint;
     if (rawChannel != null && rawChannel.isNotEmpty) {
       final dial = dialableChannelUrl(rawChannel);
       if (dial != rawChannel) {
+        // 写操作不加 .timeout()：超时只让 await 抛错，取消不了底层 sqflite
+        // 写入，迟到的写会把新学到的端点覆盖回旧值。真挂住时由看门狗
+        // 按「无进展 30s」复位，不会永久卡死。
         await _storage.updateChannelEndpoint(peer.id, dial);
         peer = peer.copyWith(channelEndpoint: dial);
       }
     }
-    final cliLoopback = await localCliDialEndpoint(peer.fingerprint);
+    if (!_isCurrentAttempt(peer.id, token)) return;
+    final cliLoopback = await localCliDialEndpoint(peer.fingerprint)
+        .timeout(_prepareStepTimeout);
+    if (!_isCurrentAttempt(peer.id, token)) return;
+    _touchConnectProgress(peer.id, token);
     if (cliLoopback != null) {
       ignoreTieBreak = true;
       if (peer.localEndpoint != cliLoopback) {
+        // 同上：写操作不加 .timeout()，避免被弃跑的迟到写覆盖新端点。
         await _storage.updateLocalEndpoint(peer.id, cliLoopback);
         peer = peer.copyWith(localEndpoint: cliLoopback);
       }
     }
+    if (!_isCurrentAttempt(peer.id, token)) return;
 
     // 如果已有活跃连接，跳过
     final existing = _connections[peer.id];
@@ -1367,8 +1800,14 @@ class PeerConnectionManager {
     // - 我方可达而对端不可达 → 让对端主动连我，我仅作 fallback 兜底
     // - 两者可达性相同（都可达 / 都不可达）→ 退回指纹比较，指纹较小者发起
     if (!ignoreTieBreak) {
-      final myFingerprint = (await NoiseIdentity.loadOrCreate()).fingerprintHex;
-      final iAmReachable = await _isSelfReachable();
+      final myFingerprint = (await NoiseIdentity.loadOrCreate()
+              .timeout(_prepareStepTimeout))
+          .fingerprintHex;
+      if (!_isCurrentAttempt(peer.id, token)) return;
+      final iAmReachable =
+          await _isSelfReachable().timeout(_prepareStepTimeout);
+      if (!_isCurrentAttempt(peer.id, token)) return;
+      _touchConnectProgress(peer.id, token);
       final peerReachable = peer.channelEndpoint != null;
 
       final bool shouldInitiate;
@@ -1392,8 +1831,14 @@ class PeerConnectionManager {
     }
 
     // 二次检查：tie-break 期间可能有别的尝试已进入连接中
-    if (_connecting.contains(peer.id)) return;
+    if (_connecting.contains(peer.id) ||
+        !_isCurrentAttempt(peer.id, token)) {
+      return;
+    }
+    final gen = token;
     _connecting.add(peer.id);
+    _connectingSince[peer.id] = DateTime.now();
+    _connectProgress[peer.id] = DateTime.now();
 
     if (connectionTraceTrigger != null) {
       PeerDeliveryTraceService.instance.beginConnectionAttempt(
@@ -1426,8 +1871,11 @@ class PeerConnectionManager {
       final lanAddr = _extractLanAddress(storedLocal);
       final onPeerLan = canReachLanPeer(
         peerLanHost: lanAddr,
-        localIpv4s: await PeerLocalServer.listLocalIpv4s(),
+        localIpv4s: await PeerLocalServer.listLocalIpv4s()
+            .timeout(_prepareStepTimeout),
       );
+      if (!_isCurrentAttempt(peer.id, token)) return;
+      _touchConnectProgress(peer.id, token);
       String? fixedUrl;
       if (onPeerLan && lanAddr != null) {
         fixedUrl =
@@ -1447,6 +1895,7 @@ class PeerConnectionManager {
           conn,
           peer,
           url: url,
+          token: token,
           transport: 'custom',
         )) {
           connected = true;
@@ -1461,6 +1910,7 @@ class PeerConnectionManager {
             conn,
             peer,
             url: fixedUrl,
+            token: token,
             transport: 'local_fixed',
           )) {
         connected = true;
@@ -1476,6 +1926,7 @@ class PeerConnectionManager {
             conn,
             peer,
             url: storedLocal,
+            token: token,
             transport: 'local_stored',
           )) {
         connected = true;
@@ -1496,6 +1947,7 @@ class PeerConnectionManager {
             conn,
             peer,
             url: url,
+            token: token,
             transport: 'local_scan',
             persistOnSuccess: true,
           )) {
@@ -1510,6 +1962,10 @@ class PeerConnectionManager {
       }
 
       if (!connected && !conn.isClosed && peer.channelEndpoint != null) {
+        if (!_isCurrentAttempt(peer.id, token)) {
+          throw StateError('Connect attempt superseded');
+        }
+        _touchConnectProgress(peer.id, token);
         try {
           await conn.connectViaWebSocket(peer.channelEndpoint!);
           connected = true;
@@ -1571,7 +2027,16 @@ class PeerConnectionManager {
         _scheduleReconnect(peer);
       }
     } finally {
-      _connecting.remove(peer.id);
+      _finishConnectAttempt(peer.id, gen);
+    }
+  }
+
+  /// 代次不符说明这次尝试已被看门狗判死、新一代已经开始，不能误清
+  /// 新一代的 _connecting 标志。抽成方法让回归用例能直接驱动这条判定。
+  void _finishConnectAttempt(String peerId, int gen) {
+    if (_attemptToken[peerId] == gen) {
+      _connecting.remove(peerId);
+      _connectingSince.remove(peerId);
     }
   }
 
@@ -1590,7 +2055,13 @@ class PeerConnectionManager {
   /// 但我方可以连到对方的 channel。
   void _scheduleFallbackConnect(PairedPeer peer) {
     _fallbackTimers[peer.id]?.cancel();
-    _fallbackTimers[peer.id] = Timer(_fallbackDelay, () async {
+    late final Timer timer;
+    timer = Timer(_fallbackDelay, () async {
+      // Timer 一旦触发就不再是「待触发」；不移除的话看门狗会把它当成
+      // 仍在排队的重连链，永远不再补一次。
+      if (identical(_fallbackTimers[peer.id], timer)) {
+        _fallbackTimers.remove(peer.id);
+      }
       if (!_running) return;
       // 已连接 / 正在握手（含正在接受入站）则无需回退，避免与对端发起方
       // 同时建连产生重复连接（glare）。
@@ -1605,12 +2076,15 @@ class PeerConnectionManager {
           tag: _tag);
       await _doConnect(peer, ignoreTieBreak: true);
     });
+    _fallbackTimers[peer.id] = timer;
   }
 
   /// 调度重连
   void _scheduleReconnect(PairedPeer peer, {Duration? delay}) {
     _reconnectTimers[peer.id]?.cancel();
-    // 4403 之后自动重连不会有结果，只等用户重新配对或手动重试。
+    _reconnectTimers.remove(peer.id);
+    // 已删除配对 / 4403 之后自动重连不会有结果，只等用户重新配对或手动重试。
+    if (!_isKnownPeer(peer.id)) return;
     if (_keyMismatchPeers.contains(peer.id)) return;
 
     final attempts = _reconnectAttempts[peer.id] ?? 0;
@@ -1620,11 +2094,20 @@ class PeerConnectionManager {
         delay?.inSeconds ?? (2 * (1 << attempts)).clamp(2, 30);
     final actualDelay = delay ?? Duration(seconds: backoffSeconds);
 
-    _reconnectTimers[peer.id] = Timer(actualDelay, () async {
+    late final Timer timer;
+    timer = Timer(actualDelay, () async {
+      // 触发即从表里移除：以前死 Timer 一直留在 map 里，
+      // _ensureReconnectScheduled 会误判「重连仍在排队」而不再补链。
+      if (identical(_reconnectTimers[peer.id], timer)) {
+        _reconnectTimers.remove(peer.id);
+      }
       if (!_running) return;
       _reconnectAttempts[peer.id] = attempts + 1;
+      // debugDoConnectOverride 统一在 _doConnect 入口拦截，覆盖定时器 /
+      // 看门狗 / resumeAll / 手动重试所有路径。
       await _doConnect(peer);
     });
+    _reconnectTimers[peer.id] = timer;
   }
 
   /// 对端离线会无限重试：只在首次和每 10 次记 debug，避免刷屏。

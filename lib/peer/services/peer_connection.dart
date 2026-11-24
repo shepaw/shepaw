@@ -62,6 +62,12 @@ class PeerConnection {
   WebSocketChannel? _wsChannel;
   io.WebSocket? _ioSocket;
   int _socketGen = 0;
+
+  /// 握手代次。同一个 [PeerConnection] 会被依次拿去试多个端点；外层
+  /// `.timeout()` 只让 await 抛错、取消不了底层 future，被弃跑的握手恢复后
+  /// 必须能自己认出「我已经过期」，否则会覆盖新握手的 `_noiseSession` 并把
+  /// 旧 msg1 发到新 socket 上（评审发现的 decrypt failed 死循环入口）。
+  int _handshakeGen = 0;
   PeerTunnelStream? _tunnelStream;
   StreamSubscription? _incomingSub;
   Timer? _heartbeatTimer;
@@ -412,7 +418,11 @@ class PeerConnection {
     Duration timeout = const Duration(seconds: 10),
     Duration handshakeTimeout = const Duration(seconds: 15),
   }) async {
-    if (_closed) return;
+    // 已关闭的 conn 不能「静默成功」：disconnectPeer / 强制复位会 close()，
+    // 旧拨号若继续在这个 conn 上试下一个端点，之前 return 会让
+    // _tryLocalWs 误判为连上了，UI 拿到一个根本不存在的连接。
+    if (_closed) throw StateError('Connection closed');
+    final attemptGen = ++_handshakeGen;
     _lastCloseCode = null;
     // 同一对象上重试时，上一轮的入站时间不能算到这次连接头上。
     _lastReceivedAt = null;
@@ -430,7 +440,23 @@ class PeerConnection {
     _noiseSession = null;
 
     try {
-      final ioSocket = await io.WebSocket.connect(endpoint).timeout(timeout);
+      // .timeout() 只让 await 抛异常，并不会取消底层连接。迟到完成的
+      // WebSocket 会变成「有连接、无监听、永不发 msg1」的孤儿：主机 30s 后
+      // 记 peer handshake timeout，持续重试还会续满主机按 IP 的失败计数。
+      // 保留 future 引用，迟到完成就立刻关掉。
+      final pendingConnect = io.WebSocket.connect(endpoint);
+      late final io.WebSocket ioSocket;
+      try {
+        ioSocket = await pendingConnect.timeout(timeout);
+      } catch (_) {
+        unawaited(pendingConnect.then(
+          (socket) => unawaited(
+            socket.close().then((_) {}, onError: (Object _) {}),
+          ),
+          onError: (Object _) {},
+        ));
+        rethrow;
+      }
       _bindSocket(ioSocket);
       _wsChannel = IOWebSocketChannel(ioSocket);
 
@@ -477,14 +503,32 @@ class PeerConnection {
         },
       );
 
-      // Noise IK 握手（使用 completer 等待 msg2）
-      await _performInitiatorHandshake(
+      // Noise IK 握手（使用 completer 等待 msg2）。
+      // msg2Completer 自带 timeout，但 msg1 之前的 NoiseIdentity.loadOrCreate /
+      // advertisePeerEndpoints（SharedPreferences 平台通道）没有超时：Android
+      // 息屏恢复时平台通道卡住会让整次拨号永久挂起。整段再加一层兜底。
+      // 超时只覆盖到握手完成；端点学习是 best-effort，放在超时之外。
+      final msg2Payload = await _performInitiatorHandshake(
         handshakeCompleter,
         handshakeTimeout: handshakeTimeout,
+        attemptGen: attemptGen,
+      ).timeout(
+        handshakeTimeout + const Duration(seconds: 5),
+        onTimeout: () =>
+            throw TimeoutException('handshake preparation timed out'),
       );
+      _assertHandshakeGen(attemptGen);
 
+      // 连接已建立：清掉上一次（或端口扫描时某个端点）留下的 4403。
+      // 否则这条活连接上的陈旧 closeCode 会在之后一次普通断线时被
+      // 误判成密钥失配，永久停掉后台自动重连。
+      _lastCloseCode = null;
       _setState(PeerConnectionState.connected);
       _startHeartbeat();
+
+      // 学习对端端点是纯记账（内部吞掉所有错误、只写库），不能让它拖累
+      // 一条已经握成功的加密连接：一次慢 DB 写不该触发上面的超时把连接关掉。
+      unawaited(_learnEndpointsFromPayload(msg2Payload, attemptGen: attemptGen));
 
       // 握手已完成、会话就绪。把握手窗口内缓冲的帧按到达顺序补放。
       // 同步逐个 invoke（不 await）：_handleIncomingFrame 内部用 _recvLock 串行化，按
@@ -495,6 +539,10 @@ class PeerConnection {
       }
       earlyFrames.clear();
     } catch (e) {
+      // 作废本次握手代次：被 .timeout() 弃跑的握手 future 仍在跑，等平台
+      // 通道恢复后会继续执行；代次不符时它会在每个 await 后立刻退出，
+      // 不会再覆盖 _noiseSession / 往新 socket 发旧 msg1。
+      ++_handshakeGen;
       // 对端离线是常态，由 PeerConnectionManager 节流汇总；这里只留 debug。
       _log.debug('Connection failed to ${peer.deviceName}: $e', tag: _tag);
       await _incomingSub?.cancel();
@@ -534,8 +582,12 @@ class PeerConnection {
     _ioSocket = null;
     _wsChannel = null;
     if (socket == null) return;
+    // 半开连接上 close() 的 Future 可能永远不完成（对端不回 close frame），
+    // 以前 await 它会把整次 _doConnect 钉死。订阅已 cancel、代次已作废，
+    // 旧 socket 的迟到帧不会再影响新握手，这里不必等它收尾。
+    // close() 本身也可能同步抛错，不能让它盖掉原来的失败原因。
     try {
-      await socket.close();
+      unawaited(socket.close().then((_) {}, onError: (Object _) {}));
     } catch (_) {}
   }
 
@@ -610,6 +662,8 @@ class PeerConnection {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    // 让仍在跑的握手 / 端点学习 future 立刻过期，别再碰这个已关闭对象。
+    ++_handshakeGen;
     _heartbeatTimer?.cancel();
     _incomingSub?.cancel();
     _noiseSession?.close();
@@ -663,22 +717,36 @@ class PeerConnection {
     );
   }
 
-  Future<void> _performInitiatorHandshake(
+  /// 被弃跑的握手 future 恢复后，靠它认出自己已经过期。抛出的错误由
+  /// `Future.timeout` 的监听吞掉，不会再回到 connectViaWebSocket 的 catch。
+  void _assertHandshakeGen(int attemptGen) {
+    if (attemptGen != _handshakeGen) {
+      throw StateError('superseded handshake');
+    }
+  }
+
+  /// 返回 msg2 的明文负载；端点学习由调用方在超时范围之外进行。
+  Future<Uint8List> _performInitiatorHandshake(
     Completer<String> msg2Completer, {
+    required int attemptGen,
     Duration handshakeTimeout = const Duration(seconds: 15),
   }) async {
     final identity = await NoiseIdentity.loadOrCreate();
+    _assertHandshakeGen(attemptGen);
     // msg1 用 peer.publicKey 加密。它和配对记录里的指纹对不上时，主机解不开
     // msg1，只会回 4403 / 「handshake key mismatch」，看着像网络问题；把实际
     // 用的 key 指纹打出来，才分得清是密钥漂了还是端点在乱试。
     _logPinnedKey();
-    _noiseSession = await NoiseSession.initiator(
+    final session = await NoiseSession.initiator(
       staticPublicKey: identity.publicKey,
       staticPrivateKey: identity.privateKey,
       pinnedPeerStaticPublicKey: peer.publicKey,
     );
+    _assertHandshakeGen(attemptGen);
+    _noiseSession = session;
 
     final advertise = await advertisePeerEndpoints();
+    _assertHandshakeGen(attemptGen);
     final msg1Body = <String, dynamic>{
       'type': 'reconnect',
       'device_id': identity.fingerprintHex,
@@ -693,21 +761,29 @@ class PeerConnection {
     // 发送 msg1
     final msg1Payload = Uint8List.fromList(utf8.encode(jsonEncode(msg1Body)));
     final msg1 = await _noiseSession!.writeHandshake1(msg1Payload);
+    _assertHandshakeGen(attemptGen);
     final frame1 = encodeFrame(Frame(t: FrameType.hs, payload: msg1));
     _send(frame1);
 
     // 等待 msg2（通过 Completer，复用同一个 subscription）
     final msg2Raw = await msg2Completer.future.timeout(handshakeTimeout);
+    _assertHandshakeGen(attemptGen);
     final msg2Frame = decodeFrame(msg2Raw);
     if (msg2Frame.t != FrameType.hs) {
       throw StateError('Expected handshake frame, got ${msg2Frame.t}');
     }
     final result = await _noiseSession!.readHandshake2(msg2Frame.payload);
-    await _learnEndpointsFromPayload(result.msg2Payload);
+    _assertHandshakeGen(attemptGen);
+    return result.msg2Payload;
   }
 
   /// 从 reconnect_ack（或对端 msg1）学习并持久化端点。
-  Future<void> _learnEndpointsFromPayload(Uint8List raw) async {
+  Future<void> _learnEndpointsFromPayload(
+    Uint8List raw, {
+    required int attemptGen,
+  }) async {
+    // 连接已被替换 / 关闭：旧握手的端点不能覆盖新连接学到的值。
+    if (attemptGen != _handshakeGen) return;
     try {
       final map = jsonDecode(utf8.decode(raw)) as Map<String, dynamic>;
       final channel = map['channel_endpoint'] as String?;
@@ -718,10 +794,14 @@ class PeerConnection {
           channel.isNotEmpty &&
           channel != peer.channelEndpoint) {
         await storage.updateChannelEndpoint(peer.id, channel);
+        // 写库期间连接可能已被入站替换 / close()：后面每一步都要重新核对，
+        // 否则会把旧握手的端点写到新连接头上。
+        if (attemptGen != _handshakeGen) return;
         _log.debug('Learned channel endpoint for ${peer.deviceName}: $channel',
             tag: _tag);
       }
       final cliLoopback = await localCliDialEndpoint(peer.fingerprint);
+      if (attemptGen != _handshakeGen) return;
       if (cliLoopback != null) {
         if (peer.localEndpoint != cliLoopback) {
           await storage.updateLocalEndpoint(peer.id, cliLoopback);
