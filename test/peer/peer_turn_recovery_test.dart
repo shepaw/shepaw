@@ -384,6 +384,43 @@ void main() {
       await svc.cancelInflightTurnsForChannel('psess_shell');
     });
 
+    test('停止频道 A 不会吞掉频道 B 正在收口的失败票据', () async {
+      svc.debugSendControlOverride = (_, __) async => true;
+      svc.debugResumeResponseTimeoutOverride = const Duration(milliseconds: 20);
+      svc
+          .debugSeedPendingTurn(
+            requestId: 'req-b',
+            peerId: 'peer-1',
+            localAgentId: 'local-1',
+            channelId: 'ch-b',
+            suspended: true,
+            allowRecovery: true,
+          )
+          .then((_) {}, onError: (_) {});
+      await svc.debugResumeSuspendedTurns('peer-1');
+      final deadline = DateTime.now().add(const Duration(seconds: 3));
+      while (svc.debugRecoveryTicket('req-b') == null &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(svc.debugRecoveryTicket('req-b'), isNotNull);
+
+      // 让 failed 落盘停住，制造「收口中、票据已不在 _recoveryTickets」窗口。
+      svc.debugPersistRecoveryTicketOverride = (_) async {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        return true;
+      };
+      final finishing = svc.debugFinishRecovery('req-b', recovered: false);
+      await svc.cancelInflightTurnsForChannel('ch-a');
+      await finishing;
+      expect(
+        svc.recoveryStateFor('ch-b')?.phase,
+        PeerTurnRecoveryPhase.failed,
+        reason: '无关频道的停止不能删掉 B 的 failed 票据与回填入口',
+      );
+      svc.debugPersistRecoveryTicketOverride = (_) async => true;
+    });
+
     test('迟到的 lost 探针应答不得提前关闭票据', () async {
       svc.debugSendControlOverride = (_, __) async => true;
       svc.debugResumeResponseTimeoutOverride = const Duration(milliseconds: 20);

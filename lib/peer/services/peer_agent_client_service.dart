@@ -2514,9 +2514,13 @@ class PeerAgentClientService {
   /// 正在跑一次恢复尝试的 requestId，防止 5s 定时器叠加同一个票据。
   final Set<String> _recoveryInFlight = <String>{};
 
-  /// 每次用户停止 / service stop 递增。飞行中的尝试在每个 await 后比对，
-  /// 不一致就放弃写回，避免把已取消的票据复活。
-  int _recoveryEpoch = 0;
+  /// `_finishRecovery` 期间票据已从 `_recoveryTickets` 摘出，但还没落完盘。
+  /// 记下 requestId → channelId，让「停止」能精确找到它，而不是靠一个
+  /// 全局代际把无关频道正在收口的票据一起误伤。
+  final Map<String, String> _recoveryFinishing = <String, String>{};
+
+  /// 被停止精确命中的 requestId。只有它自己的收口流程要按取消处理。
+  final Set<String> _recoveryCancelled = <String>{};
 
   /// 最终没补回来的票据：聊天页重新打开时据此给一次「可手动重发」提示。
   /// 不写聊天历史；上限 50 条，用户点重发后由 [dismissRecoveryFailure] 撤掉。
@@ -2672,8 +2676,9 @@ class PeerAgentClientService {
     _recoveryTimer?.cancel();
     _recoveryTimer = null;
     _recoveryDriverStarted = false;
-    _recoveryEpoch++;
     _recoveryTickets.clear();
+    _recoveryFinishing.clear();
+    _recoveryCancelled.clear();
     _recoveryInFlight.clear();
     _recoveryFailures.clear();
     _handoffCancelled.clear();
@@ -2832,9 +2837,13 @@ class PeerAgentClientService {
     String? runtimeTurnId,
   }) async {
     if (channelId.isEmpty) return;
-    // 任何一次停止都让正在飞行的恢复尝试失效：它们在 await syncHistory /
-    // await 落盘期间不能把已被取消的票据重新写回 _recoveryTickets 或 DB。
-    _recoveryEpoch++;
+    // 精确标记「正在收口且属于本频道」的票据。不能用全局代际：停止频道 A
+    // 不该让频道 B 正在 await 落盘的 failed/recovered 被静默丢弃。
+    for (final entry in _recoveryFinishing.entries.toList()) {
+      if (samePeerRecoveryChannel(entry.value, channelId)) {
+        _recoveryCancelled.add(entry.key);
+      }
+    }
     // 交接中的回合已从 _pending 摘出，但仍属于这一频道；点停止时也要拦住，
     // 否则 DB await 结束后协程会无视取消继续开票据。
     for (final entry in _handoffChannels.entries.toList()) {
@@ -3357,6 +3366,8 @@ class PeerAgentClientService {
     _recoveryTickets.clear();
     _recoveryInFlight.clear();
     _recoveryFailures.clear();
+    _recoveryFinishing.clear();
+    _recoveryCancelled.clear();
     _handoffCancelled.clear();
   }
 
@@ -4076,11 +4087,12 @@ class PeerAgentClientService {
       ));
     }
     _recoveryInFlight.add(requestId);
-    final epoch = _recoveryEpoch;
-    // 用户在这趟尝试的任何一个 await 期间点了停止：票据已从集合移除，
-    // 此处不能把它按 advanced/current 重新写回内存或 DB。
+    // 用户在这趟尝试的任何一个 await 期间点了本频道的停止：票据会被从
+    // 集合移除，或被精确标进 _recoveryCancelled。此处不能把它按
+    // advanced/current 重新写回内存或 DB。别用全局代际，会误伤其它频道。
     bool stillValid() =>
-        epoch == _recoveryEpoch && _recoveryTickets.containsKey(requestId);
+        _recoveryTickets.containsKey(requestId) &&
+        !_recoveryCancelled.contains(requestId);
     var syncSucceeded = false;
     try {
       _log.info(
@@ -4205,46 +4217,67 @@ class PeerAgentClientService {
   }) async {
     final requestId = ticket.requestId;
     if (!_recoveryTickets.containsKey(requestId)) return;
-    final epoch = _recoveryEpoch;
+    // 收口期间登记归属：停止本频道时能精确标记这条票据；停止别的频道
+    // 不会命中，也就不会把这条 failed/recovered 静默吞掉。
+    _recoveryFinishing[requestId] = ticket.channelId;
     _recoveryTickets.remove(requestId);
     _recoveryInFlight.remove(requestId);
     _handoffCancelled.remove(requestId);
-    if (recovered) {
-      await _deleteRecoveryTicket(requestId);
-      // 删除期间用户点了停止：不要再把 recovered 事件发给已取消的回合。
-      if (epoch != _recoveryEpoch) return;
-      _recoveryFailures.remove(requestId);
-      _log.info('recovery succeeded requestId=$requestId', tag: _tag);
-      // 聊天页可能没订阅恢复流，但一定订阅了 reconcileRequests。
-      _reconcileController
-          .add('${ticket.peerId}::${ticket.remoteAgentId}');
-    } else {
-      // 失败态落盘，别只放内存：进程被杀后仍要能给用户一次「回填原文」。
-      final persisted = await _markRecoveryFailed(ticket);
-      if (epoch != _recoveryEpoch) {
-        // 用户停止发生在「票据已从内存移除、failed 行正在落盘」之间：
-        // 两个 map 都查不到它，cancel 删不掉这行。这里补删并撤掉提示。
+    try {
+      bool wasCancelled() => _recoveryCancelled.contains(requestId);
+      if (recovered) {
         await _deleteRecoveryTicket(requestId);
+        if (wasCancelled()) {
+          await _closeCancelledRecovery(requestId, ticket);
+          return;
+        }
         _recoveryFailures.remove(requestId);
-        return;
+        _log.info('recovery succeeded requestId=$requestId', tag: _tag);
+        // 聊天页可能没订阅恢复流，但一定订阅了 reconcileRequests。
+        _reconcileController
+            .add('${ticket.peerId}::${ticket.remoteAgentId}');
+      } else {
+        // 失败态落盘，别只放内存：进程被杀后仍要能给用户一次「回填原文」。
+        final persisted = await _markRecoveryFailed(ticket);
+        if (wasCancelled()) {
+          // 停止发生在「票据已从内存移除、failed 行正在落盘」之间：
+          // cancel 的两个循环都查不到它，这里补删行、撤提示、发 cancelled。
+          await _closeCancelledRecovery(requestId, ticket);
+          return;
+        }
+        if (!persisted) {
+          // 写不进去就把票据放回待恢复集合，下一节拍重试；此刻不能发
+          // failed 事件，否则用户点了「回填原文」后失败态会随进程消失。
+          _recoveryTickets[requestId] = ticket;
+          _log.warning(
+            'recovery failed-state persist failed requestId=$requestId — '
+            'keeping ticket for retry',
+            tag: _tag,
+          );
+          return;
+        }
+        _log.warning('recovery gave up requestId=$requestId', tag: _tag);
       }
-      if (!persisted) {
-        // 写不进去就把票据放回待恢复集合，下一节拍重试；此刻不能发
-        // failed 事件，否则用户点了「回填原文」后失败态会随进程消失。
-        _recoveryTickets[requestId] = ticket;
-        _log.warning(
-          'recovery failed-state persist failed requestId=$requestId — '
-          'keeping ticket for retry',
-          tag: _tag,
-        );
-        return;
-      }
-      _log.warning('recovery gave up requestId=$requestId', tag: _tag);
+      _recoveryController.add(PeerTurnRecoveryEvent(
+        recovered
+            ? PeerTurnRecoveryPhase.recovered
+            : PeerTurnRecoveryPhase.failed,
+        ticket,
+      ));
+    } finally {
+      _recoveryFinishing.remove(requestId);
+      _recoveryCancelled.remove(requestId);
     }
+  }
+
+  Future<void> _closeCancelledRecovery(
+    String requestId,
+    PeerRecoveryTicket ticket,
+  ) async {
+    await _deleteRecoveryTicket(requestId);
+    _recoveryFailures.remove(requestId);
     _recoveryController.add(PeerTurnRecoveryEvent(
-      recovered
-          ? PeerTurnRecoveryPhase.recovered
-          : PeerTurnRecoveryPhase.failed,
+      PeerTurnRecoveryPhase.cancelled,
       ticket,
     ));
   }
