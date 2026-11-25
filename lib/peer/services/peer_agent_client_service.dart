@@ -539,6 +539,9 @@ class PeerHistoryMessage {
   /// Hub history protocol annotations (`ui_hidden`, `history_exclude`, `kind`).
   final Map<String, dynamic>? metadata;
 
+  /// `file` / `image` when the hub delivered a file card. Null stays text.
+  final String? messageType;
+
   final String? replyTo;
 
   /// Host-recorded read state for this message (`true` when already read on host).
@@ -554,6 +557,7 @@ class PeerHistoryMessage {
     this.progressAutoCollapse,
     this.progressSteps,
     this.metadata,
+    this.messageType,
     this.replyTo,
     this.isRead,
   });
@@ -593,10 +597,18 @@ class PeerHistoryMessage {
       progressSteps:
           (rawSteps is List && rawSteps.isNotEmpty) ? rawSteps : null,
       metadata: metadata,
+      messageType: _historyFileType(json['type']),
       replyTo: json['reply_to'] as String?,
       isRead: isRead,
     );
   }
+}
+
+/// 历史回放里的文件卡片。其它类型仍按文本消息落库。
+String? _historyFileType(Object? raw) {
+  final type = raw is String ? raw.toLowerCase() : '';
+  if (type == 'file' || type == 'image') return type;
+  return null;
 }
 
 /// 共用 `syncHistory` flight 时合并各调用方带来的会话时间锚点：只允许升级到
@@ -8434,6 +8446,7 @@ class PeerAgentClientService {
           senderType: isUser ? 'user' : 'agent',
           senderName: isUser ? userName : agentName,
           content: display.content,
+          messageType: m.messageType ?? 'text',
           metadata: metadata,
           // ConflictAlgorithm.replace rewrites the whole row, so the reply link
           // has to be carried over explicitly — it is the only causal edge
@@ -8516,6 +8529,7 @@ class PeerAgentClientService {
       senderType: isUser ? 'user' : 'agent',
       senderName: isUser ? userName : agentName,
       content: display.content,
+      messageType: message.messageType ?? 'text',
       metadata: display.metadata,
       replyToId: peerHistoryReplyToId(message.replyTo) ??
           existingRow?['reply_to_id'] as String?,
@@ -8536,7 +8550,8 @@ class PeerAgentClientService {
   }) {
     final lines = [
       for (final m in history)
-        RemoteHistoryLine(role: m.role, content: m.content),
+        if (m.metadata?['kind'] != 'file_delivery')
+          RemoteHistoryLine(role: m.role, content: m.content),
     ];
     for (final entry in _pending.entries.toList()) {
       final requestId = entry.key;
