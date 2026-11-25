@@ -8247,6 +8247,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chat_attachFileFailed => '发送文件失败，请重试';
 
   @override
+  String get chat_attachFilesPartialFailed => '有文件没能添加，请重试';
+
+  @override
   String get chat_sessionsLoadFailed => '加载会话失败，请重试';
 
   @override

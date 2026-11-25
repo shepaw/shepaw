@@ -262,21 +262,40 @@ class AttachmentService {
     }
   }
 
-  /// 选择文件
-  Future<File?> pickFile() async {
+  /// 选择一个或多个文件。用户取消时返回空列表。
+  Future<List<File>> pickFiles() async {
     try {
-      FilePickerResult? result = await FilePicker.platform.pickFiles(
+      final result = await FilePicker.platform.pickFiles(
         type: FileType.any,
-        allowMultiple: false,
+        allowMultiple: true,
         withReadStream: false,
       );
 
-      if (result == null || result.files.isEmpty) return null;
+      if (result == null || result.files.isEmpty) return const [];
 
-      final filePath = result.files.single.path;
-      if (filePath == null) return null;
-
-      return File(filePath);
+      final files = <File>[];
+      var skipped = 0;
+      for (final picked in result.files) {
+        final filePath = picked.path;
+        if (filePath == null || filePath.isEmpty) {
+          skipped++;
+          continue;
+        }
+        files.add(File(filePath));
+      }
+      // 用户确实选了文件，但一个本地路径都没有：不能当成取消。
+      if (files.isEmpty) {
+        throw StateError(
+          'Picked ${result.files.length} file(s) but none had a local path',
+        );
+      }
+      if (skipped > 0) {
+        LoggerService().warning(
+          'pickFiles skipped $skipped file(s) without a local path',
+          tag: 'Attachment',
+        );
+      }
+      return files;
     } catch (e) {
       LoggerService().error('Error picking file', tag: 'Attachment', error: e);
       rethrow;

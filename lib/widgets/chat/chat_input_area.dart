@@ -21,6 +21,7 @@ import 'cursor_model_panel.dart';
 import '../../peer/services/peer_connection.dart'
     show PeerConnectionEvent, PeerConnectionEventType;
 import '../../peer/services/peer_connection_manager.dart';
+import '../../screens/image_viewer_screen.dart';
 import '../../screens/model_management_screen.dart';
 import '../../services/agent_metadata_builder.dart';
 import '../../services/audio_recording_service.dart';
@@ -43,6 +44,24 @@ const _kComposerChoiceMenuConstraints = BoxConstraints(
   maxWidth: 5.0 * 56.0,
   maxHeight: 280,
 );
+
+/// 从待发送附件里抽出图片，并给出 [tappedId] 在这组图片中的下标。
+///
+/// 非图片不占下标。点到的不是图片，或列表里没有这张图时返回 null。
+({List<ImageGalleryItem> images, int index})? pendingImageGallery(
+  List<PendingAttachment> attachments,
+  String tappedId,
+) {
+  final images = <ImageGalleryItem>[];
+  var index = -1;
+  for (final item in attachments) {
+    if (item.type != PendingAttachmentType.image) continue;
+    if (item.id == tappedId) index = images.length;
+    images.add(ImageGalleryItem(file: item.file, title: item.fileName));
+  }
+  if (index < 0) return null;
+  return (images: images, index: index);
+}
 
 /// 设备连上或断开时重拉模式和模型。第一次加载完成前 [loadedPeerId] 还是 null，
 /// 这时的事件直接忽略，加载流程自己会读当前连接状态。
@@ -2994,28 +3013,64 @@ class ChatInputAreaState extends State<ChatInputArea> {
     );
   }
 
+  bool _pendingImageOpen = false;
+
+  Future<void> _openPendingImage(PendingAttachment att) async {
+    if (_pendingImageOpen) return;
+    final gallery = pendingImageGallery(widget.pendingAttachments, att.id);
+    if (gallery == null) return;
+    _pendingImageOpen = true;
+    // 输入框通常还占着键盘，不收起的话全图下半截会被挡住。
+    widget.textFieldFocusNode.unfocus();
+    try {
+      await Navigator.of(context).push(
+        PageRouteBuilder(
+          opaque: false,
+          pageBuilder: (context, animation, secondaryAnimation) {
+            return ImageViewerScreen(
+              images: gallery.images,
+              initialIndex: gallery.index,
+            );
+          },
+          transitionsBuilder: (context, animation, secondaryAnimation, child) {
+            return FadeTransition(opacity: animation, child: child);
+          },
+        ),
+      );
+    } finally {
+      _pendingImageOpen = false;
+    }
+  }
+
   Widget _buildImagePreviewItem(PendingAttachment att) {
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: att.thumbnailBytes != null
-              ? Image.memory(
-                  att.thumbnailBytes!,
-                  width: 80,
-                  height: 80,
-                  fit: BoxFit.cover,
-                  // 按 80×80 的显示尺寸解码，避免整份原图进显存。
-                  cacheWidth:
-                      (80 * MediaQuery.devicePixelRatioOf(context)).round(),
-                )
-              : Container(
-                  width: 80,
-                  height: 80,
-                  color: Colors.grey[200],
-                  child: const Icon(Icons.image, color: Colors.grey),
-                ),
+        GestureDetector(
+          onTap: () => unawaited(_openPendingImage(att)),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.file(
+                att.file,
+                width: 80,
+                height: 80,
+                fit: BoxFit.cover,
+                // 按 80×80 的显示尺寸解码，避免整份原图进显存。
+                cacheWidth:
+                    (80 * MediaQuery.devicePixelRatioOf(context)).round(),
+                errorBuilder: (context, error, stackTrace) {
+                  return Container(
+                    width: 80,
+                    height: 80,
+                    color: Colors.grey[200],
+                    child: const Icon(Icons.image, color: Colors.grey),
+                  );
+                },
+              ),
+            ),
+          ),
         ),
         Positioned(
           top: -6,

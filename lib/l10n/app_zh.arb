@@ -5068,6 +5068,7 @@
   "contacts_searchDevices": "设备",
   "chat_attachImageFailed": "发送图片失败，请重试",
   "chat_attachFileFailed": "发送文件失败，请重试",
+  "chat_attachFilesPartialFailed": "有文件没能添加，请重试",
   "chat_sessionsLoadFailed": "加载会话失败，请重试",
   "chat_groupSessionsLoadFailed": "加载群组会话失败，请重试",
   "chat_downloadFailed": "下载失败，请重试",

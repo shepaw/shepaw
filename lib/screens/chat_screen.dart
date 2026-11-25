@@ -1781,11 +1781,63 @@ class _ChatScreenState extends State<ChatScreen>
 
   Future<void> _pickAndStageFile() async {
     LoggerService().debug('_pickAndStageFile called', tag: 'ChatScreen');
+    if (_pendingQueue.isFull) {
+      if (mounted) {
+        showTopToast(
+          context,
+          AppLocalizations.of(context)
+              .chat_maxAttachments(_pendingQueue.maxItems),
+          icon: Icons.attachment,
+          color: Colors.orange,
+        );
+      }
+      return;
+    }
     try {
-      final file = await _controller.attachmentService.pickFile();
-      LoggerService().debug('pickFile returned: $file', tag: 'ChatScreen');
-      if (file == null) return;
-      await _addPendingAttachment(file);
+      final files = await _controller.attachmentService.pickFiles();
+      LoggerService()
+          .debug('pickFiles returned: ${files.length}', tag: 'ChatScreen');
+      if (!mounted || files.isEmpty) return;
+      var overflow = false;
+      var addedCount = 0;
+      var failed = false;
+      for (final file in files) {
+        if (!mounted) return;
+        if (_pendingQueue.isFull) {
+          overflow = true;
+          break;
+        }
+        final before = _pendingQueue.length;
+        await _addPendingAttachment(file);
+        if (!mounted) return;
+        if (_pendingQueue.length > before) {
+          addedCount++;
+        } else if (_pendingQueue.isFull) {
+          // 队列在加入过程中被塞满时，_addPendingAttachment 已经提示过上限。
+          break;
+        } else {
+          failed = true;
+        }
+      }
+      if (!mounted) return;
+      if (overflow) {
+        showTopToast(
+          context,
+          AppLocalizations.of(context)
+              .chat_maxAttachments(_pendingQueue.maxItems),
+          icon: Icons.attachment,
+          color: Colors.orange,
+        );
+      } else if (failed) {
+        showTopToast(
+          context,
+          addedCount == 0
+              ? AppLocalizations.of(context).chat_attachFileFailed
+              : AppLocalizations.of(context).chat_attachFilesPartialFailed,
+          icon: Icons.error_outline,
+          color: Colors.red.shade400,
+        );
+      }
     } catch (e) {
       LoggerService()
           .error('_pickAndStageFile error', tag: 'ChatScreen', error: e);

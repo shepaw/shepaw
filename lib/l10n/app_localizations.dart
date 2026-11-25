@@ -14951,6 +14951,12 @@ abstract class AppLocalizations {
   /// **'发送文件失败，请重试'**
   String get chat_attachFileFailed;
 
+  /// No description provided for @chat_attachFilesPartialFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'有文件没能添加，请重试'**
+  String get chat_attachFilesPartialFailed;
+
   /// No description provided for @chat_sessionsLoadFailed.
   ///
   /// In zh, this message translates to:

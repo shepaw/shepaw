@@ -8577,6 +8577,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chat_attachFileFailed => 'Couldn\'t send the file. Try again.';
 
   @override
+  String get chat_attachFilesPartialFailed =>
+      'Some files couldn\'t be added. Try again.';
+
+  @override
   String get chat_sessionsLoadFailed => 'Couldn\'t load sessions. Try again.';
 
   @override
