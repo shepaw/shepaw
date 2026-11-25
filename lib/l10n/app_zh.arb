@@ -3830,6 +3830,16 @@
     }
   },
   "jadeSlip_run": "执行",
+  "jadeSlip_copyInfo": "复制玉简信息",
+  "jadeSlip_copyFullInfo": "复制完整信息（排查 / 执行）",
+  "jadeSlip_copyRawJson": "复制 JSON（当前屏幕）",
+  "jadeSlip_copied": "玉简信息已复制到剪贴板",
+  "jadeSlip_copyFailed": "复制失败：{error}",
+  "@jadeSlip_copyFailed": {
+    "placeholders": {
+      "error": {"type": "String"}
+    }
+  },
   "jadeSlip_runHint": "已交给 Agent，正在会话中按清单执行。",
   "jadeSlip_sendFailed": "找不到该 Agent，内容已预填到输入框，可手动发送。",
   "jadeSlip_pickAgent": "选择执行的 Agent",

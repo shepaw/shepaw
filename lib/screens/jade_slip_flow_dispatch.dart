@@ -289,18 +289,21 @@ Future<bool> dispatchJadeSlipFlow(
   final checklistText = <String>[
     for (final item in scopedItems) '- [${item.state.mark}] ${item.text}',
   ].join('\n');
-  final attachmentLines = <String>[];
-  for (final attachment in slip.attachments) {
-    var uri = attachment.uri;
-    try {
-      final resolved =
-          await JadeSlipService.instance.attachmentUri(slip, attachment);
-      if (resolved.trim().isNotEmpty) uri = resolved.trim();
-    } catch (_) {
-      // 地址拼不出来不影响开跑。
-    }
-    attachmentLines.add('- ${attachment.name}: $uri');
+  // 附件地址一次解析读写面：别为每个附件重解登录态，也别让会话切换时
+  // 混进不同袋子 id 的地址。按 path 取，旧记录里重复的 attachment.id
+  // 不会让两个不同附件拿到同一个地址；拼不出来的退回 v2 地址。
+  var urisByPath = <String, String>{};
+  try {
+    urisByPath =
+        (await JadeSlipService.instance.copyUris(slip)).urisByPath;
+  } catch (_) {
+    // 地址拼不出来不影响开跑。
   }
+  final attachmentLines = <String>[
+    for (final attachment in slip.attachments)
+      '- ${attachment.name}: '
+          '${urisByPath[attachment.path] ?? attachment.uri}',
+  ];
 
   final autoInputs = jadeSlipFlowInputs(
     slip,

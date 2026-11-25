@@ -127,18 +127,16 @@ Map<String, dynamic> _slipJson(
   };
 }
 
-/// 完整输出：附件地址先问 [JadeSlipService.attachmentUri]（v3 优先）。
+/// 完整输出：附件地址一次问 [JadeSlipService.copyUris]（v3 优先）。
 ///
-/// 拼不出地址就退回模型上的 v2 形式，不影响这条命令本身。
+/// 同一次解析出来的地址才保证袋子 id 一致；拼不出地址就退回模型上的 v2
+/// 形式，不影响这条命令本身。
 Future<Map<String, dynamic>> _slipJsonFull(JadeSlip slip) async {
-  final uris = <String, String>{};
-  for (final attachment in slip.attachments) {
-    try {
-      uris[attachment.id] =
-          await JadeSlipService.instance.attachmentUri(slip, attachment);
-    } catch (_) {
-      // ignore: 地址拼不出来不影响 slip 输出
-    }
+  var uris = <String, String>{};
+  try {
+    uris = (await JadeSlipService.instance.copyUris(slip)).attachmentUris;
+  } catch (_) {
+    // ignore: 地址拼不出来不影响 slip 输出
   }
   return _slipJson(slip, full: true, attachmentUriOf: uris);
 }

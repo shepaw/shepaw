@@ -119,14 +119,14 @@ Future<bool> dispatchJadeSlip(
   }
 
   // 附件地址优先给袋子里的（v3）；取不到就让模型退回 v2 形式。
-  final attachmentUris = <String, String>{};
-  for (final attachment in current.attachments) {
-    try {
-      attachmentUris[attachment.id] =
-          await JadeSlipService.instance.attachmentUri(current, attachment);
-    } catch (_) {
-      // 地址拼不出来不影响派发。
-    }
+  // 一次解析读写面：别为每个附件重解登录态，也别让会话切换时混进不同
+  // 袋子 id 的地址。单个坏 path 由 copyUris 自己跳过。
+  var attachmentUris = <String, String>{};
+  try {
+    attachmentUris =
+        (await JadeSlipService.instance.copyUris(current)).attachmentUris;
+  } catch (_) {
+    // 地址拼不出来不影响派发。
   }
   final prompt = current.toAgentPrompt(
     focusItem: focusItem,

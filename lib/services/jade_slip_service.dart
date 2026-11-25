@@ -1519,7 +1519,7 @@ class JadeSlipService {
   /// 过渡期（没有 active_pouch）仍是 v2 的 `pouch://slips/<id>.json`。
   Future<String> uriOf(JadeSlip slip) async {
     final docs = await _docs();
-    return docs.uri(StoreSpace.slips, slip.relPath);
+    return _uriOf(docs, slip.relPath);
   }
 
   /// 附件地址。v3 是 `pouch://<pouch_id>/slip:<id>/files/<file>`。
@@ -1528,7 +1528,51 @@ class JadeSlipService {
   /// 打开附件一律走这里。
   Future<String> attachmentUri(JadeSlip slip, JadeSlipAttachment attachment) async {
     final docs = await _docs();
-    return docs.uri(StoreSpace.slips, attachment.path);
+    return _uriOf(docs, attachment.path);
+  }
+
+  /// 三个入口共用同一份 path → pouch 地址映射，别让单附件打开、CLI 输出、
+  /// 人工复制拼出不同规则的地址。
+  static String _uriOf(HostPouchDocuments docs, String path) =>
+      docs.uri(StoreSpace.slips, path);
+
+  /// 人工复制用：一次解析读写面，给出玉简记录和全部附件的 pouch 地址。
+  /// 分开调 [uriOf] / [attachmentUri] 会为每个附件重解一次登录态（安全存储
+  /// + 数据库），而且会话中途切换时可能拼出不同袋子 id 的地址。
+  ///
+  /// 单个附件可能是旧格式的 path（_target 会抛），别让一条坏地址把记录
+  /// 地址和其他附件一起丢掉；拼不出来的交给模型退回 v2 形式。
+  /// [urisByPath] 按 path 索引：旧记录里可能有重复的 attachment.id，
+  /// 按 id 取会让两个不同附件拿到同一个地址。
+  Future<({
+    String recordUri,
+    Map<String, String> attachmentUris,
+    Map<String, String> urisByPath,
+  })> copyUris(JadeSlip slip) async {
+    final docs = await _docs();
+    var recordUri = '';
+    try {
+      recordUri = _uriOf(docs, slip.relPath);
+    } catch (_) {
+      // 记录地址本身拼不出来也不影响附件地址。
+    }
+    final attachmentUris = <String, String>{};
+    final urisByPath = <String, String>{};
+    for (final attachment in slip.attachments) {
+      try {
+        final uri = _uriOf(docs, attachment.path).trim();
+        if (uri.isEmpty) continue;
+        attachmentUris[attachment.id] = uri;
+        urisByPath[attachment.path] = uri;
+      } catch (_) {
+        // 旧格式 / 非法 path：跳过这一个，模型会退回 v2 形式。
+      }
+    }
+    return (
+      recordUri: recordUri,
+      attachmentUris: attachmentUris,
+      urisByPath: urisByPath,
+    );
   }
 }
 

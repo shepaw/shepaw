@@ -11777,6 +11777,36 @@ abstract class AppLocalizations {
   /// **'执行'**
   String get jadeSlip_run;
 
+  /// No description provided for @jadeSlip_copyInfo.
+  ///
+  /// In zh, this message translates to:
+  /// **'复制玉简信息'**
+  String get jadeSlip_copyInfo;
+
+  /// No description provided for @jadeSlip_copyFullInfo.
+  ///
+  /// In zh, this message translates to:
+  /// **'复制完整信息（排查 / 执行）'**
+  String get jadeSlip_copyFullInfo;
+
+  /// No description provided for @jadeSlip_copyRawJson.
+  ///
+  /// In zh, this message translates to:
+  /// **'复制 JSON（当前屏幕）'**
+  String get jadeSlip_copyRawJson;
+
+  /// No description provided for @jadeSlip_copied.
+  ///
+  /// In zh, this message translates to:
+  /// **'玉简信息已复制到剪贴板'**
+  String get jadeSlip_copied;
+
+  /// No description provided for @jadeSlip_copyFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'复制失败：{error}'**
+  String jadeSlip_copyFailed(String error);
+
   /// No description provided for @jadeSlip_runHint.
   ///
   /// In zh, this message translates to:

@@ -10,6 +10,7 @@ import '../controllers/flow/flow_executor.dart';
 import '../controllers/flow/flow_host_caps.dart';
 import '../l10n/app_localizations.dart';
 import '../models/jade_slip.dart';
+import '../models/jade_slip_copy.dart';
 import '../models/remote_agent.dart';
 import '../models/store_attachment_ref.dart';
 import '../peer/services/hub_flow.dart';
@@ -108,6 +109,13 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
   /// 主机没自报 `flow_origin`：运行终态不会回写玉简，编辑页给个轻提示。
   bool _flowHostOld = false;
   int _capsGen = 0;
+  /// 连续点两次复制时，只有最后一次允许写剪贴板（旧的那次还在取地址 /
+  /// 运行详情，回来晚了不能把新内容盖掉）。
+  static int _copySeq = 0;
+  /// 剪贴板是全局平台服务：桌面右栏和推出来的整页编辑页可能同时挂着，
+  /// 序号和写入链必须是全局的，否则「最后一次点击」会算错。串成一条链
+  /// 保证先发起的写入先落地，最后那次点击的内容留在剪贴板上。
+  static Future<void> _copyWrite = Future<void>.value();
   /// 有没有拿到过一次明确的 `flow_schema_resp`（null / 抛错都不算）。
   /// 没拿到且主机后来连上了，靠玉简变更事件补探一次。
   bool _capsResolved = false;
@@ -477,6 +485,80 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
         },
       ),
     ));
+  }
+
+  /// 人工复制玉简信息。贴给 Agent 排查报错、贴给 Agent 按清单执行，共用
+  /// 同一份自包含快照。
+  ///
+  /// 刻意不在这里写盘、读主机运行详情：编辑页本来就有 500ms 防抖保存，
+  /// 而离线 / 半开连接时这些 IO 会等几十秒，复制不该被拖死。输入框里还没
+  /// 落盘的内容直接叠进快照，文本头部固定说明「这是屏幕快照」。
+  Future<void> _copySlipInfo(JadeSlip slip, String mode) async {
+    final seq = ++_copySeq;
+    final onScreen = slip.copyWith(
+      title: _title.text,
+      goal: _goal.text,
+      constraints: _constraints.text,
+      doneWhen: _doneWhen.text,
+      body: _body.text,
+    );
+    try {
+      final String text;
+      if (mode == 'json') {
+        text = buildJadeSlipCopyJson(onScreen);
+      } else {
+        final uris = await _resolveCopyUris(onScreen, seq);
+        // 期间用户又选了另一个菜单项：旧的这次别再写剪贴板。
+        if (seq != _copySeq) return;
+        text = buildJadeSlipCopyText(
+          onScreen,
+          recordUri: uris.recordUri,
+          attachmentUris: uris.attachmentUris,
+        );
+      }
+      if (seq != _copySeq) return;
+      // 剪贴板是全局平台服务：用户点完就切到另一条玉简，这次复制也要写完。
+      // 只有提示条依赖 context，所以 mounted 只守 SnackBar。
+      final write = _copyWrite.then((_) async {
+        if (seq != _copySeq) return;
+        await Clipboard.setData(ClipboardData(text: text));
+      });
+      // 链本身永远成功收尾：一次卡住的平台调用不能把后续复制全堵死，
+      // 也不会把上一次的异常带给下一次。
+      _copyWrite = write.catchError((Object _) {});
+      await write;
+      if (seq != _copySeq || !mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppLocalizations.of(context).jadeSlip_copied)),
+      );
+    } catch (e) {
+      if (seq != _copySeq || !mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppLocalizations.of(context).jadeSlip_copyFailed('$e')),
+        ),
+      );
+    }
+  }
+
+  /// 记录地址 + 附件地址一次解析读写面；取不到就留空，不拖住复制。
+  /// 这里只有本机 IO（钥匙串 / 数据库 / scopeStore），不设超时：冷启动慢
+  /// 一点就超时会把 v3 地址统统降级成主机不认的 v2 形式，比多等一会儿糟。
+  Future<({String recordUri, Map<String, String> attachmentUris})>
+      _resolveCopyUris(JadeSlip slip, int seq) async {
+    if (seq != _copySeq) {
+      return (recordUri: '', attachmentUris: const <String, String>{});
+    }
+    try {
+      final resolved = await _service.copyUris(slip);
+      return (
+        recordUri: resolved.recordUri,
+        attachmentUris: resolved.attachmentUris,
+      );
+    } catch (_) {
+      // 地址拼不出来（离线 / 没配对）不影响复制。
+      return (recordUri: '', attachmentUris: const <String, String>{});
+    }
   }
 
   /// 「执行者」切换。塞进原有 pill 的同一个 [Wrap]：纯 Agent 玉简的纵向布局
@@ -1101,6 +1183,7 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
             padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
             children: [
               Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   if (_saving)
                     const SizedBox(
@@ -1109,48 +1192,82 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   else if (!_dirty)
-                    Text(
-                      l10n.common_savedStatus,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Text(
+                        l10n.common_savedStatus,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
                       ),
                     ),
-                  const Spacer(),
-                  FilledButton.icon(
-                    onPressed: () => unawaited(_handOff(slip)),
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      backgroundColor: AppColors.primary,
-                      foregroundColor: Colors.white,
+                  // 四个入口挤不进窄屏（手机 / 桌面窄右栏）时折到第二行，
+                  // 别让 Row 直接溢出。宽屏仍是一行、右对齐，视觉不变。
+                  Expanded(
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 4,
+                      runSpacing: 4,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: () => unawaited(_handOff(slip)),
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            backgroundColor: AppColors.primary,
+                            foregroundColor: Colors.white,
+                          ),
+                          icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                          label: Text(l10n.jadeSlip_run),
+                        ),
+                        // 清单早已收完又跑了一次工作流：没有待验收项，但运行结果
+                        // 仍要人确认（acceptWhole 会放开状态锁）。还有未完成清单项
+                        // 时不显示，避免按「全部验收」却只悄悄把状态锁清掉。
+                        if (slip.submittedCount > 0 ||
+                            (slip.flowStatus == 'needs_review' &&
+                                !slip.hasOpenItems))
+                          FilledButton.icon(
+                            onPressed: () => unawaited(_acceptAll()),
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              backgroundColor: scheme.primary,
+                              foregroundColor: Colors.white,
+                            ),
+                            icon:
+                                const Icon(Icons.check_circle_outline, size: 20),
+                            label: Text(
+                                '${l10n.jadeSlip_acceptItem} ${slip.submittedCount}'),
+                          ),
+                        // 人工复制：贴给 Agent 排查报错、或让它按清单执行，都要能
+                        // 拿到玉简全文。桌面右栏的编辑页是 embedded，没有 AppBar，
+                        // 所以入口必须放在 body 里，两种布局都看得见。
+                        PopupMenuButton<String>(
+                          key: const ValueKey('jade-slip-copy-menu'),
+                          padding: EdgeInsets.zero,
+                          tooltip: l10n.jadeSlip_copyInfo,
+                          icon: Icon(Icons.copy_all,
+                              size: 20, color: scheme.onSurfaceVariant),
+                          onSelected: (value) =>
+                              unawaited(_copySlipInfo(slip, value)),
+                          itemBuilder: (_) => <PopupMenuEntry<String>>[
+                            PopupMenuItem<String>(
+                              value: 'info',
+                              child: Text(l10n.jadeSlip_copyFullInfo),
+                            ),
+                            PopupMenuItem<String>(
+                              value: 'json',
+                              child: Text(l10n.jadeSlip_copyRawJson),
+                            ),
+                          ],
+                        ),
+                        IconButton(
+                          tooltip: l10n.common_delete,
+                          icon: Icon(Icons.delete_outline,
+                              color: scheme.onSurfaceVariant),
+                          onPressed: () => unawaited(_confirmDelete(slip)),
+                        ),
+                      ],
                     ),
-                    icon: const Icon(Icons.play_arrow_rounded, size: 20),
-                    label: Text(l10n.jadeSlip_run),
-                  ),
-                  // 清单早已收完又跑了一次工作流：没有待验收项，但运行结果
-                  // 仍要人确认（acceptWhole 会放开状态锁）。还有未完成清单项
-                  // 时不显示，避免按「全部验收」却只悄悄把状态锁清掉。
-                  if (slip.submittedCount > 0 ||
-                      (slip.flowStatus == 'needs_review' &&
-                          !slip.hasOpenItems)) ...[
-                    const SizedBox(width: 4),
-                    FilledButton.icon(
-                      onPressed: () => unawaited(_acceptAll()),
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        backgroundColor: scheme.primary,
-                        foregroundColor: Colors.white,
-                      ),
-                      icon: const Icon(Icons.check_circle_outline, size: 20),
-                      label: Text(
-                          '${l10n.jadeSlip_acceptItem} ${slip.submittedCount}'),
-                    ),
-                  ],
-                  const SizedBox(width: 4),
-                  IconButton(
-                    tooltip: l10n.common_delete,
-                    icon: Icon(Icons.delete_outline,
-                        color: scheme.onSurfaceVariant),
-                    onPressed: () => unawaited(_confirmDelete(slip)),
                   ),
                 ],
               ),

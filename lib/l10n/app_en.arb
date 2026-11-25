@@ -3397,6 +3397,16 @@
     }
   },
   "jadeSlip_run": "Run",
+  "jadeSlip_copyInfo": "Copy jade slip info",
+  "jadeSlip_copyFullInfo": "Copy full info (debug / execute)",
+  "jadeSlip_copyRawJson": "Copy JSON (current screen)",
+  "jadeSlip_copied": "Jade slip info copied to clipboard",
+  "jadeSlip_copyFailed": "Copy failed: {error}",
+  "@jadeSlip_copyFailed": {
+    "placeholders": {
+      "error": {"type": "String"}
+    }
+  },
   "jadeSlip_runHint": "Sent to the agent — it is working the checklist in the chat.",
   "jadeSlip_sendFailed": "That agent could not be found. The content is pre-filled in the composer so you can send it manually.",
   "jadeSlip_pickAgent": "Choose an agent",
