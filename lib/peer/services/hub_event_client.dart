@@ -1374,6 +1374,13 @@ class HubEventClient {
     if (channelId.isNotEmpty) _notify(channelId);
   }
 
+  /// 主机 `send_file` 落下的文件卡片。它不是这一轮的正文，不能拿它收掉
+  /// 正在流式的占位，否则后面的文字回复会丢。
+  static bool _isFileDelivery(Map<String, dynamic> data) {
+    final meta = data['metadata'];
+    return meta is Map && meta['kind'] == 'file_delivery';
+  }
+
   /// 主机 `open_direct_gate` 往 run 级惜宝会话写的 gate / 通知消息也带
   /// `metadata.flow`（H10-12 只给最终 agent 回复带 `turn_id`），但它不代表
   /// 回合结束（A10-5）。消息里任何明确的 gate / notice 标记都按通知处理：
@@ -1640,9 +1647,10 @@ class HubEventClient {
         DateTime.fromMillisecondsSinceEpoch(rawTs, isUtc: true),
       );
     }
-    // gate / notice 消息带 metadata.flow 但不是回合回复：不动占位 / live turn，
-    // 也不触发占位扫描（A10-5）。
-    if (senderType != 'user' && !_isFlowNoticeMessage(data)) {
+    // gate / notice / 文件卡片都不是回合正文：不动占位 / live turn。
+    if (senderType != 'user' &&
+        !_isFlowNoticeMessage(data) &&
+        !_isFileDelivery(data)) {
       final liveTurns = _liveChannels.entries
           .where((entry) => entry.value == channelId)
           .map((entry) => entry.key)

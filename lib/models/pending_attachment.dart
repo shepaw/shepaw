@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:uuid/uuid.dart';
 import 'package:path/path.dart' as path;
 
@@ -14,8 +13,8 @@ class PendingAttachment {
   final String fileName;
   final int fileSize;
   final PendingAttachmentType type;
-  final Uint8List? thumbnailBytes;
   final bool isFromClipboard;
+
   /// 非空时表示来自储物袋引用，发送时不复制。
   final StoreAttachmentRef? storeRef;
 
@@ -25,7 +24,6 @@ class PendingAttachment {
     required this.fileName,
     required this.fileSize,
     required this.type,
-    this.thumbnailBytes,
     this.isFromClipboard = false,
     this.storeRef,
   });
@@ -33,7 +31,12 @@ class PendingAttachment {
   bool get isStoreReference => storeRef != null;
 
   static const _imageExtensions = {
-    '.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp',
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.gif',
+    '.bmp',
+    '.webp',
   };
 
   static PendingAttachmentType inferType(String filePath) {
@@ -51,20 +54,14 @@ class PendingAttachment {
     final fileSize = await file.length();
     final type = inferType(file.path);
 
-    Uint8List? thumbnail;
-    if (type == PendingAttachmentType.image) {
-      try {
-        thumbnail = await file.readAsBytes();
-      } catch (_) {}
-    }
-
+    // 缩略图按显示尺寸从文件解码，不在这里把原图整份读进内存。
+    // 否则一次多选几张大图，每张的完整字节都会留在队列里。
     return PendingAttachment(
       id: const Uuid().v4(),
       file: file,
       fileName: fileName,
       fileSize: fileSize,
       type: type,
-      thumbnailBytes: thumbnail,
       isFromClipboard: isFromClipboard,
     );
   }
@@ -74,12 +71,6 @@ class PendingAttachment {
     if (file == null) return null;
 
     final type = inferType(ref.displayName);
-    Uint8List? thumbnail;
-    if (type == PendingAttachmentType.image) {
-      try {
-        thumbnail = await file.readAsBytes();
-      } catch (_) {}
-    }
 
     return PendingAttachment(
       id: const Uuid().v4(),
@@ -87,7 +78,6 @@ class PendingAttachment {
       fileName: ref.displayName,
       fileSize: ref.sizeBytes,
       type: type,
-      thumbnailBytes: thumbnail,
       storeRef: ref,
     );
   }
@@ -98,7 +88,8 @@ class PendingAttachment {
       final dir = await Directory.systemTemp.createTemp('shepaw_pouch_att');
       final base = path.basename(ref.displayName.trim());
       final cleaned = base.replaceAll(RegExp(r'[\\/:\0]+'), '_');
-      final dest = File(path.join(dir.path, cleaned.isEmpty ? 'file' : cleaned));
+      final dest =
+          File(path.join(dir.path, cleaned.isEmpty ? 'file' : cleaned));
       await StoreUriReader.instance.copyTo(ref.storeUri, dest);
       return dest;
     } catch (_) {

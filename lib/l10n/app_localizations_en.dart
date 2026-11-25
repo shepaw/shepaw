@@ -6712,6 +6712,23 @@ class AppLocalizationsEn extends AppLocalizations {
   String get jadeSlip_run => 'Run';
 
   @override
+  String get jadeSlip_copyInfo => 'Copy jade slip info';
+
+  @override
+  String get jadeSlip_copyFullInfo => 'Copy full info (debug / execute)';
+
+  @override
+  String get jadeSlip_copyRawJson => 'Copy JSON (current screen)';
+
+  @override
+  String get jadeSlip_copied => 'Jade slip info copied to clipboard';
+
+  @override
+  String jadeSlip_copyFailed(String error) {
+    return 'Copy failed: $error';
+  }
+
+  @override
   String get jadeSlip_runHint =>
       'Sent to the agent — it is working the checklist in the chat.';
 
@@ -8558,6 +8575,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get chat_attachFileFailed => 'Couldn\'t send the file. Try again.';
+
+  @override
+  String get chat_attachFilesPartialFailed =>
+      'Some files couldn\'t be added. Try again.';
 
   @override
   String get chat_sessionsLoadFailed => 'Couldn\'t load sessions. Try again.';

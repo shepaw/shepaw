@@ -6446,6 +6446,23 @@ class AppLocalizationsZh extends AppLocalizations {
   String get jadeSlip_run => '执行';
 
   @override
+  String get jadeSlip_copyInfo => '复制玉简信息';
+
+  @override
+  String get jadeSlip_copyFullInfo => '复制完整信息（排查 / 执行）';
+
+  @override
+  String get jadeSlip_copyRawJson => '复制 JSON（当前屏幕）';
+
+  @override
+  String get jadeSlip_copied => '玉简信息已复制到剪贴板';
+
+  @override
+  String jadeSlip_copyFailed(String error) {
+    return '复制失败：$error';
+  }
+
+  @override
   String get jadeSlip_runHint => '已交给 Agent，正在会话中按清单执行。';
 
   @override
@@ -8228,6 +8245,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get chat_attachFileFailed => '发送文件失败，请重试';
+
+  @override
+  String get chat_attachFilesPartialFailed => '有文件没能添加，请重试';
 
   @override
   String get chat_sessionsLoadFailed => '加载会话失败，请重试';

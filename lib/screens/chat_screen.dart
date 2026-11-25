@@ -62,7 +62,6 @@ import 'agent_detail/agent_detail_screen.dart';
 import 'agent_detail/agent_edit_screen.dart';
 import 'group_detail_screen.dart';
 import 'group_member_detail_screen.dart';
-import 'agent_storage_bag_screen.dart';
 import 'storage_directory_opener.dart';
 import '../services/logger_service.dart';
 import '../services/session/activated_session_recorder.dart';
@@ -77,7 +76,9 @@ import '../peer/services/peer_connection.dart' show PeerConnectionEventType;
 import '../peer/services/peer_connection_manager.dart';
 import '../peer/services/peer_agent_client_service.dart';
 import '../peer/services/peer_turn_recovery.dart';
-import '../peer/host_she_turn.dart' show sheHasMainModel;
+import '../peer/host_she_turn.dart'
+    show hostSheTurnAgentId, relaysHostSheTurn, sheHasMainModel;
+import '../storage/chat_storage_open.dart';
 import '../peer/services/hub_group_registry.dart';
 import '../service_locator.dart' show getIt;
 
@@ -1803,11 +1804,63 @@ class _ChatScreenState extends State<ChatScreen>
 
   Future<void> _pickAndStageFile() async {
     LoggerService().debug('_pickAndStageFile called', tag: 'ChatScreen');
+    if (_pendingQueue.isFull) {
+      if (mounted) {
+        showTopToast(
+          context,
+          AppLocalizations.of(context)
+              .chat_maxAttachments(_pendingQueue.maxItems),
+          icon: Icons.attachment,
+          color: Colors.orange,
+        );
+      }
+      return;
+    }
     try {
-      final file = await _controller.attachmentService.pickFile();
-      LoggerService().debug('pickFile returned: $file', tag: 'ChatScreen');
-      if (file == null) return;
-      await _addPendingAttachment(file);
+      final files = await _controller.attachmentService.pickFiles();
+      LoggerService()
+          .debug('pickFiles returned: ${files.length}', tag: 'ChatScreen');
+      if (!mounted || files.isEmpty) return;
+      var overflow = false;
+      var addedCount = 0;
+      var failed = false;
+      for (final file in files) {
+        if (!mounted) return;
+        if (_pendingQueue.isFull) {
+          overflow = true;
+          break;
+        }
+        final before = _pendingQueue.length;
+        await _addPendingAttachment(file);
+        if (!mounted) return;
+        if (_pendingQueue.length > before) {
+          addedCount++;
+        } else if (_pendingQueue.isFull) {
+          // 队列在加入过程中被塞满时，_addPendingAttachment 已经提示过上限。
+          break;
+        } else {
+          failed = true;
+        }
+      }
+      if (!mounted) return;
+      if (overflow) {
+        showTopToast(
+          context,
+          AppLocalizations.of(context)
+              .chat_maxAttachments(_pendingQueue.maxItems),
+          icon: Icons.attachment,
+          color: Colors.orange,
+        );
+      } else if (failed) {
+        showTopToast(
+          context,
+          addedCount == 0
+              ? AppLocalizations.of(context).chat_attachFileFailed
+              : AppLocalizations.of(context).chat_attachFilesPartialFailed,
+          icon: Icons.error_outline,
+          color: Colors.red.shade400,
+        );
+      }
     } catch (e) {
       LoggerService()
           .error('_pickAndStageFile error', tag: 'ChatScreen', error: e);
@@ -2042,10 +2095,10 @@ class _ChatScreenState extends State<ChatScreen>
       final channel = c.groupChannel;
       if (channel == null) return;
       if (!mounted) return;
-      await openGroupWorkspaceBag(
+      await openChatStorageSpace(
         context,
-        groupId: channel.groupFamilyId,
-        channelId: channel.id,
+        group: true,
+        channelId: c.currentChannelId ?? channel.id,
         title: channel.name,
       );
       return;
@@ -2053,17 +2106,23 @@ class _ChatScreenState extends State<ChatScreen>
 
     final agentId = widget.agentId;
     if (agentId == null) return;
-    final remoteAgent =
-        await c.localDatabaseService.getRemoteAgentById(agentId);
+    final stored = await c.localDatabaseService.getRemoteAgentById(agentId);
     if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => AgentStorageBagScreen(
-          ownerId: agentId,
-          displayName: c.agentName ?? remoteAgent?.name ?? agentId,
-          agent: remoteAgent,
-        ),
-      ),
+    final hostShe = stored != null && relaysHostSheTurn(stored);
+    final identity = resolveChatStorageIdentity(
+      agentId: stored?.id ?? agentId,
+      channelId: c.currentChannelId ?? '',
+      hostTurn: stored == null || stored.isLocal || hostShe,
+      hostShe: hostShe,
+      remoteAgentId: stored?.remoteAgentId,
+      hostSheAgentId: stored == null ? null : hostSheTurnAgentId(stored),
+    );
+    await openChatStorageSpace(
+      context,
+      group: false,
+      agentId: identity.agentId,
+      channelId: identity.channelId,
+      title: c.agentName,
     );
   }
 
