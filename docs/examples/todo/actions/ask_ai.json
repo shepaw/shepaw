@@ -1,5 +1,12 @@
 {
   "type": "agent",
+  "agent": {
+    "title": "AI 建议分类",
+    "description": "根据待办文本建议分类，不直接修改列表",
+    "risk": "low",
+    "confirm": false,
+    "reversible": false
+  },
   "prompt": "根据用户输入对待办归类，只返回 JSON。",
   "input": {
     "text": {

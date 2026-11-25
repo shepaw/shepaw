@@ -1,7 +1,7 @@
 # AI 应用能力矩阵
 
-> 状态：Draft v0.1（决策 D9）
-> 日期：2026-11-22
+> 状态：Draft v0.7（决策 D9、D11–D23）
+> 日期：2026-11-25
 > 关联：`docs/ai_app_platform_rfc.md`、`docs/ai_app_spec_v0.md`、`docs/ai_app_decisions.md`
 
 **目标：主流品类都能用声明式应用实现；任何“品类做不了”都登记为平台缺陷，而不是让应用作者自己绕。**
@@ -18,7 +18,9 @@
 | 主机能力 | `shepaw-cli` | storage、pouch、Agent、Flow、网络代理、文档解析 | 主机 |
 | 平台服务 | 主机 / `channel` | 身份、推送、支付、地图、搜索、CDN、定时任务 | 主机 / 平台 |
 
-小程序不直接持有设备句柄、网络连接或长期令牌。每次调用由主机签发短期能力令牌，App 校验后执行，并回传审计事件（决策 D4、D9）。
+小程序不直接持有设备句柄、网络连接或长期令牌。主机在安装、授权变更和联网同步时签发**能力租约**，App 验签后离线执行设备能力；主机能力每次调用由主机判定并审计（决策 D4、D9、D12）。
+
+可授权 scope 按 capability 白名单校验（决策 D17）：`pouch.*` 只允许自己的 `app:<app_id>` 或具体 `group:<gid>:shared`，`net.request` 只允许域名；`agent:*`、`session:*`、`system`、`files`、`flow:*` 等 scope 不允许普通应用声明。系统应用使用标准反向域名 id（`com.shepaw.*`）与宿主内部能力映射，不走普通应用的 `pouch.*` 白名单（决策 D20）。租约签名使用独立的 Ed25519 租约密钥，由 Noise 配对通道下发并 pin（决策 D16）。
 
 ---
 
@@ -46,7 +48,6 @@
 | `media.session` | high | 每应用 + 审核 | Wave 1 | 后台播放、锁屏控制、音频焦点 |
 | `media.stream` | high | 每应用 | Wave 2 | HLS/分段流；域名白名单 + 带宽配额 |
 | `media.cache` | medium | 每应用 | Wave 1 | 媒体离线缓存；独立配额，默认 500MB |
-| `media.record` | high | 每次会话 | Wave 1 | 录音/录像；与 `device.microphone` 二选一 |
 | `speech.tts` | medium | 每应用 | Wave 2 | 文本转语音；有声书、朗读 |
 | `speech.asr` | high | 每次会话 | Wave 2 | 语音转文字；麦克风权限叠加 |
 | `notification.local` | medium | 每应用 | Wave 1 | 本地通知；每应用独立通道 |
@@ -58,7 +59,7 @@
 
 | capability | 风险 | 阶段 | 说明 |
 |---|---|---|---|
-| `storage.read` / `storage.write` | low | 已有 | 应用私有 KV/文档，默认 20MB，可配置到 200MB |
+| `storage.read` / `storage.write` | low | 已有 | 应用私有 KV/文档，落在 `app:<app_id>/data/`；默认 20MB，可配置到 200MB |
 | `pouch.read` | medium | 已有 | 按 scope 读 |
 | `pouch.write` | high | 已有 | 按 scope 写 |
 | `agent.chat` | high | 已有 | Agent 动作；会话隔离 |
@@ -89,6 +90,36 @@
 | AI 网关 | 模型路由、配额、审计 | 已有（主机） |
 | App Service | 例外：应用自带公网服务，显式声明、单独授权、平台代理 | Phase 4 |
 
+### 2.5 Agent 操作能力（决策 D23）
+
+操作能力不是应用 manifest 可声明的 capability，而是平台对已安装 T1 应用的统一能力。任何 T1 应用只要通过页面语义校验，就天然可被 Agent 操作；应用不能 opt-in、opt-out，也不能检测当前操作者是 Agent。协议见 `docs/ai_app_operator_protocol_v0.md`。
+
+| 操作 | 风险 | 授权 | 阶段 | 说明 |
+|---|---|---|---|---|
+| `app.agent.observe` | high | `agent.operate`（按 app × agent） | Phase 2 | 返回脱敏页面树、动作、`state_view`、revision；无授权不返回页面内容 |
+| `app.agent.act` | high | `agent.operate` + 应用 capability | Phase 2 | `invoke` / `setValue` / `fill` / `select` / `longPress` / `scroll` / `refresh` / `navigate` / `back` / `dismiss` / `resume` |
+| `app.agent.close` | low | `agent.operate` | Phase 2 | 关闭 session；TTL 或用户接管也会关闭 |
+| 平台确认 | critical | 用户本人 | Phase 2 | `confirm`、高风险动作、敏感输入、跨应用数据；Agent 不能代确认 |
+| `share` / `export` | high | 显式 intent + 用户确认 | Phase 2.5 | 跨应用交接只走显式分享/导出，不提供跨应用读取 |
+| `open` 其他应用 | high | 每应用 session | Phase 2.5 | 编排层为每个应用单独建立 session，切换对用户可见 |
+| `agent.operate.ui` | critical | 独立授权 + 独立审计 | Phase 4 | 非声明式 UI 的无障碍/截图兜底；iOS 外壳外不承诺 |
+
+操作能力的治理要求：
+
+- `agent.operate` 独立于 manifest 权限，按 `(app_id, agent_id)` 授予，撤销即时生效；
+- 操作不放大应用权限：Agent 在应用内仍只能用该应用已声明且用户已授予的 capability；
+- 敏感字段不返回明文，敏感输入由平台 chrome 收集；
+- 每次 observe/act/confirm 都进审计，用户可查看 Agent 操作轨迹并随时接管；
+- 观察有节点上限和 cursor，虚拟列表按视口返回，不能把整页无限塞给模型。
+
+### 2.6 调用与事件契约（决策 D11）
+
+能力清单只回答“能不能授权”，不回答“怎么调用”。每个 App 侧可调用能力都必须有契约：
+
+- **调用契约**：call 名、参数、返回、所需 capability、触发事件；首批见 Spec §6.5（`media.play` / `media.control` / `media.record`、`notification.schedule` / `notification.cancel`、`document.import`、`device.gallery.pick`、`speech.tts` / `speech.asr`、`background.sync.register`）。`media.record` 不是独立 capability，所需 capability 是 `device.microphone`。
+- **系统事件**：通过 `app_event` 下发，页面用 `onEvent` 处理；首批见 Spec §5.1（`notification.clicked`、`media.state` / `media.remoteCommand`、`schedule.fired`、`background.sync`、`app.resume` / `app.pause`）。
+- **交付绑定**：新增能力必须同时补契约、授权、审计、配额和回归用例；只有 capability、没有调用契约的能力不算交付。
+
 ---
 
 ## 3. 能力包
@@ -115,7 +146,9 @@
 |---|---|---|---|---|
 | `official` | 自动 | 预授权 | 首次使用确认 | 审核后开放 |
 | `community` | 自动 | 安装时确认 | 首次使用确认 | 审核后开放 |
-| `unreviewed` | 自动 | 首次使用确认 | 每次使用确认 | 默认关闭（后台、通知、媒体会话） |
+| 未审核（`review_status != approved`） | 自动 | 首次使用确认 | 每次使用确认 | 默认关闭（后台、通知、媒体会话） |
+
+> D21 修订：`official` / `community` 是 channel `app_versions` 上**按版本**的 `trust_tier`，由审核结论写入，不按 app 继承；`official` 只给 Shepaw 系统发布者。租约签发与预授权读该版本的 `trust_tier`，不是读 app 级状态。版本切换（含回滚）按 D16 撤销旧租约并重签。
 
 规则：
 
@@ -137,6 +170,7 @@
 | 媒体缓存 | 独立配额，默认 500MB；用户可清理 |
 | 网络 | 每应用带宽/请求频率配额；流媒体单独计量 |
 | 存储 | 默认 20MB，可配置到 200MB；超限拒绝写入 |
+| 能力租约 | 主机签发，绑定 app/version/device/capability/quota，默认 7 天；离线设备能力凭租约，联网续签，撤销立即生效 |
 
 ---
 
@@ -148,7 +182,16 @@
 | Wave 2 | 随 Phase 3 | media.stream、speech.tts/asr、notification.push、background.sync、identity.current、device.sensors、device.bluetooth、document.import（EPUB/PDF） | 有声书、社交动态、消息推送、可穿戴外设可用 |
 | Wave 3 | 随 Phase 4 | payment、map、search.platform、device.nfc、device.health、App Service | 电商、出行、票务、健康类应用可用 |
 
-每个波次都必须同时交付：能力网关、授权 UI、审计、配额、资源仲裁、回归用例。只加 API 不加治理，不算交付。
+每个波次都必须同时交付：能力网关、调用契约、系统事件、授权 UI、审计、配额、资源仲裁、回归用例；设备能力还要有离线租约（决策 D11、D12）。只加 API 不加治理，不算交付。
+
+操作能力与能力波次解耦：Phase 2 交付单应用 T1 operator（observe/act/close、确认、审计、页面语义校验）；Phase 2.5 交付多应用编排与 `share`/`export`；Phase 4 交付非声明式 UI 兜底。操作能力不随 Wave 1/2/3 的能力清单扩张而自动获得新权限。
+
+Wave 1 的退出标准细化为：
+
+- 打卡：创建任务、每日提醒，离线也能触发已租约的 `schedule.local` / `notification.local`；
+- 读书：导入 TXT/MD，章节可读；
+- 音乐：本地/远程播放、后台播放、锁屏控制，离线缓存受独立配额约束；
+- 每个 Wave 1 call 都有参数与返回校验、审计事件和回归用例；未知 call 返回 `E_CAPABILITY_UNSUPPORTED`。
 
 ---
 
@@ -185,5 +228,6 @@
 - 读书应用：导入 TXT/MD、章节目录、阅读进度、书签、字号主题。
 - 音乐应用：本地/远程播放、播放列表、后台播放、锁屏控制、离线缓存。
 - 社交应用：身份、发帖、图片、评论、推送、后台同步。
+- 操作验收：Agent 能操作一个不是它生成、也没有为它做过适配的 T1 应用，完成“读列表 → 填表 → 提交”；敏感字段、确认、跨应用数据和接管场景符合 operator 协议 §14。
 
 任一品类在目标波次后仍无法实现，视为平台缺陷，而不是应用限制。

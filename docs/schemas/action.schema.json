@@ -31,39 +31,80 @@
       }
     },
     "uiShortcut": {
-      "type": "object",
-      "minProperties": 1,
-      "maxProperties": 1,
-      "additionalProperties": false,
-      "properties": {
-        "setData": {
-          "type": "object"
-        },
-        "navigate": {
-          "type": "string",
-          "pattern": "^[a-z][a-zA-Z0-9_]*$"
-        },
-        "back": {
-          "const": true
-        },
-        "toast": {
-          "type": "string"
-        },
-        "modal": {
+      "oneOf": [
+        {
           "type": "object",
-          "required": ["title"],
+          "required": ["setData"],
           "additionalProperties": false,
           "properties": {
-            "title": { "type": "string" },
-            "content": { "type": "string" },
-            "confirmText": { "type": "string" },
-            "cancelText": { "type": "string" }
+            "setData": {
+              "type": "object"
+            }
           }
         },
-        "refresh": {
-          "const": true
+        {
+          "type": "object",
+          "required": ["navigate"],
+          "additionalProperties": false,
+          "properties": {
+            "navigate": {
+              "type": "string",
+              "pattern": "^[a-z][a-zA-Z0-9_]*$"
+            },
+            "params": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["back"],
+          "additionalProperties": false,
+          "properties": {
+            "back": {
+              "const": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["toast"],
+          "additionalProperties": false,
+          "properties": {
+            "toast": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["modal"],
+          "additionalProperties": false,
+          "properties": {
+            "modal": {
+              "type": "object",
+              "required": ["title"],
+              "additionalProperties": false,
+              "properties": {
+                "title": { "type": "string" },
+                "content": { "type": "string" },
+                "confirmText": { "type": "string" },
+                "cancelText": { "type": "string" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["refresh"],
+          "additionalProperties": false,
+          "properties": {
+            "refresh": {
+              "const": true
+            }
+          }
         }
-      }
+      ]
     },
     "step": {
       "type": "object",
@@ -83,7 +124,24 @@
         },
         "when": {},
         "onError": {
-          "enum": ["fail", "continue"]
+          "oneOf": [
+            { "enum": ["fail", "continue"] },
+            {
+              "type": "object",
+              "required": ["message"],
+              "additionalProperties": false,
+              "properties": {
+                "message": {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                "code": {
+                  "type": "string",
+                  "maxLength": 64
+                }
+              }
+            }
+          ]
         }
       }
     },
@@ -130,6 +188,32 @@
         }
       }
     },
+    "agentActionMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "risk": {
+          "enum": ["low", "medium", "high", "critical"]
+        },
+        "confirm": {
+          "type": "boolean"
+        },
+        "sensitive": {
+          "type": "boolean"
+        },
+        "reversible": {
+          "type": "boolean"
+        }
+      }
+    },
     "action": {
       "oneOf": [
         { "$ref": "#/definitions/declarativeAction" },
@@ -145,6 +229,9 @@
         "type": {
           "const": "declarative"
         },
+        "agent": {
+          "$ref": "#/definitions/agentActionMeta"
+        },
         "input": {
           "$ref": "#/definitions/inputSchema"
         },
@@ -158,6 +245,11 @@
         },
         "output": {
           "type": "object"
+        },
+        "offline": {
+          "enum": ["reject", "queue"],
+          "default": "reject",
+          "description": "queue 要求步骤仅含 storage.* 且不含 net/agent/flow/pouch；尾部 ui.toast/ui.modal 可选。主机离线时按整个动作幂等重放（决策 D15、D21）"
         }
       }
     },
@@ -168,6 +260,9 @@
       "properties": {
         "type": {
           "const": "agent"
+        },
+        "agent": {
+          "$ref": "#/definitions/agentActionMeta"
         },
         "prompt": {
           "type": "string",
@@ -208,6 +303,9 @@
       "properties": {
         "type": {
           "const": "flow"
+        },
+        "agent": {
+          "$ref": "#/definitions/agentActionMeta"
         },
         "flow": {
           "type": "string",

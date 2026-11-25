@@ -1,5 +1,13 @@
 {
   "type": "declarative",
+  "agent": {
+    "title": "添加待办",
+    "description": "把输入文本追加到待办列表",
+    "risk": "low",
+    "confirm": false,
+    "reversible": false
+  },
+  "offline": "queue",
   "input": {
     "text": {
       "type": "string",

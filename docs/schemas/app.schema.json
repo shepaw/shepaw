@@ -23,7 +23,8 @@
     "id": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
-      "maxLength": 128
+      "maxLength": 128,
+      "description": "所有应用统一使用反向域名；com.shepaw.* 为系统应用保留命名空间（决策 D20）"
     },
     "name": {
       "type": "string",
@@ -42,6 +43,7 @@
     },
     "publisher": {
       "type": "object",
+      "description": "作者态可省略 keyId/publicKey；app.publish 时主机从 OS keychain 取密钥写入 signature.json（D3、D21）",
       "required": ["id"],
       "additionalProperties": false,
       "properties": {
@@ -65,7 +67,8 @@
       }
     },
     "runtime": {
-      "enum": ["declarative", "scripted"]
+      "enum": ["declarative", "scripted"],
+      "description": "T2 落地前 scripted 包只能自己/群/链接分发，app.submit 拒绝（E_RUNTIME_NOT_REVIEWABLE）；公开列表只收 declarative（D8、D21）"
     },
     "entry": {
       "$ref": "#/definitions/name"
@@ -143,7 +146,8 @@
           "maxItems": 32,
           "items": {
             "type": "string",
-            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+            "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$",
+            "description": "精确域名或 *.example.com（单层子域）；有效域名 = 本清单 ∩ 用户授权的 net.request scope（D17、D21）"
           }
         }
       }
@@ -191,10 +195,18 @@
         }
       }
     },
+    "dataVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
     "tests": {
-      "$ref": "#/definitions/packagePath"
+      "$ref": "#/definitions/packagePath",
+      "description": "作者态回归用例路径，按 docs/schemas/test-cases.schema.json 校验；app.publish 规范化 manifest 时在签名前移除（D21）"
     },
     "minHostVersion": {
+      "$ref": "#/definitions/semver"
+    },
+    "minClientVersion": {
       "$ref": "#/definitions/semver"
     },
     "homepage": {
@@ -241,11 +253,20 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 256,
-      "pattern": "^(?!/)(?!.*\\.\\.)(?!.*//)[^\\u0000]+$"
+      "pattern": "^(?!/)(?!.*[\\\\])(?!.*\\.\\.)(?!.*//)(?!^[A-Za-z]:)[^\\u0000]+$",
+      "description": "包内相对路径；拒绝 ..、绝对路径（含 Windows 盘符）、反斜杠路径与 NUL。运行时另按 Spec §3.4 做 realpath 前缀与 symlink 校验（D21）"
     },
     "permission": {
       "type": "string",
-      "pattern": "^(storage\\.(read|write)|ui\\.(navigate|toast|modal|share)|clipboard\\.(read|write)|pouch\\.(read|write|delete|admin)|agent\\.chat|instructions\\.run|flow\\.start|net\\.request|events\\.emit|device\\.(camera|location|file))(:[a-zA-Z0-9_.:*\\-]+)?$"
+      "description": "capability 或 capability:scope；scope 在第一个冒号后，可含冒号。net.request 必须带域名 scope。",
+      "pattern": "^(storage\\.(read|write)|ui\\.(navigate|toast|modal|share)|clipboard\\.(read|write)|pouch\\.(read|write)|agent\\.chat|instructions\\.run|flow\\.start|net\\.request|events\\.emit|device\\.(camera|location|file|gallery|microphone|sensors|bluetooth|nfc|health)|media\\.(play|session|stream|cache)|speech\\.(tts|asr)|notification\\.(local|push)|schedule\\.local|background\\.sync|document\\.import|identity\\.current|payment\\.request|map\\.(open|route)|search\\.platform|analytics\\.app)(:[a-zA-Z0-9_.:*\\-]+)*$",
+      "allOf": [
+        {
+          "not": {
+            "pattern": "^net\\.request$"
+          }
+        }
+      ]
     }
   }
 }

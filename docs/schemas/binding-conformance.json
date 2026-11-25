@@ -1,57 +1,99 @@
 {
-  "version": 1,
-  "description": "绑定表达式一致性用例。主机（Rust）与 App（Dart）的 CI 都必须跑通。求值结果中的 undefined 统一规范化为 null。",
+  "version": 3,
+  "description": "绑定表达式一致性用例（决策 D10、D18）。每条用例带 scope：local 用例由主机（Rust）和 App（Dart）的受限求值器都跑；host 用例只由主机跑，App 只验证自己能正确使用主机下发的值。求值结果中的 undefined 统一规范化为 null。expectError 表示求值必须返回对应错误码，而不是一个值。",
   "cases": [
     {
       "name": "path",
+      "scope": "local",
+      "kind": "path",
       "expr": "${state.user.name}",
       "context": { "state": { "user": { "name": "小惜" } } },
       "expect": "小惜"
     },
     {
       "name": "missing-path",
+      "scope": "local",
+      "kind": "path",
       "expr": "${state.missing}",
       "context": { "state": {} },
       "expect": null
     },
     {
+      "name": "boolean-path",
+      "scope": "local",
+      "kind": "path",
+      "expr": "${state.show}",
+      "context": { "state": { "show": true } },
+      "expect": true
+    },
+    {
+      "name": "item-path",
+      "scope": "local",
+      "kind": "path",
+      "expr": "${item.text}",
+      "context": { "item": { "id": "t1", "text": "买牛奶" } },
+      "expect": "买牛奶"
+    },
+    {
+      "name": "item-ternary",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${item.done ? '完成' : '待办'}",
+      "context": { "item": { "done": true } },
+      "expect": "完成"
+    },
+    {
       "name": "nullish",
+      "scope": "local",
+      "kind": "local",
       "expr": "${state.name ?? '未命名'}",
       "context": { "state": {} },
       "expect": "未命名"
     },
     {
       "name": "nullish-keeps-empty-string",
+      "scope": "local",
+      "kind": "local",
       "expr": "${state.name ?? '未命名'}",
       "context": { "state": { "name": "" } },
       "expect": ""
     },
     {
       "name": "ternary",
+      "scope": "local",
+      "kind": "local",
       "expr": "${state.done ? '完成' : '进行中'}",
       "context": { "state": { "done": true } },
       "expect": "完成"
     },
     {
       "name": "strict-equal",
+      "scope": "local",
+      "kind": "local",
       "expr": "${state.a == state.b}",
       "context": { "state": { "a": 1, "b": "1" } },
       "expect": false
     },
     {
       "name": "numeric-add",
+      "scope": "local",
+      "kind": "local",
       "expr": "${state.a + state.b}",
       "context": { "state": { "a": 1, "b": 2 } },
       "expect": 3
     },
     {
       "name": "len",
+      "scope": "local",
+      "kind": "local",
       "expr": "${len(state.items)}",
       "context": { "state": { "items": [1, 2, 3] } },
       "expect": 3
     },
     {
       "name": "filter",
+      "scope": "local",
+      "kind": "local",
       "expr": "${filter(state.items, 'done', false)}",
       "context": {
         "state": {
@@ -65,39 +107,139 @@
     },
     {
       "name": "without",
+      "scope": "local",
+      "kind": "local",
       "expr": "${without(state.items, 'id', 1)}",
       "context": { "state": { "items": [{ "id": 1 }, { "id": 2 }] } },
       "expect": [{ "id": 2 }]
     },
     {
       "name": "sum",
+      "scope": "local",
+      "kind": "local",
       "expr": "${sum(state.items, 'amount')}",
       "context": { "state": { "items": [{ "amount": 1.5 }, { "amount": 2.5 }] } },
       "expect": 4
     },
     {
       "name": "join",
+      "scope": "local",
+      "kind": "local",
       "expr": "${join(state.tags, ', ')}",
       "context": { "state": { "tags": ["a", "b"] } },
       "expect": "a, b"
     },
     {
       "name": "upper-trim",
+      "scope": "local",
+      "kind": "local",
       "expr": "${upper(trim(state.name))}",
       "context": { "state": { "name": "  ab  " } },
       "expect": "AB"
     },
     {
       "name": "spread-object",
-      "expr": "${[...state.items, { id: env.uuid, text: input.text }]}",
-      "context": { "state": { "items": [] }, "input": { "text": "买牛奶" }, "env": { "uuid": "u-1" } },
+      "scope": "local",
+      "kind": "local",
+      "expr": "${[...state.items, { id: input.id, text: input.text }]}",
+      "context": { "state": { "items": [] }, "input": { "id": "u-1", "text": "买牛奶" } },
       "expect": [{ "id": "u-1", "text": "买牛奶" }]
     },
     {
       "name": "env-now",
+      "scope": "local",
+      "kind": "local",
       "expr": "${format(env.now, 'YYYY-MM')}",
       "context": { "env": { "now": "2026-11-22T10:00:00Z" } },
       "expect": "2026-11"
+    },
+    {
+      "name": "unicode-len",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${len(state.s)}",
+      "context": { "state": { "s": "a👍" } },
+      "expect": 2
+    },
+    {
+      "name": "timezone-format",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${format(env.now, 'YYYY-MM-DD HH:mm')}",
+      "context": { "env": { "now": "2026-11-22T23:30:00Z", "timezone": "Asia/Shanghai" } },
+      "expect": "2026-11-23 07:30"
+    },
+    {
+      "name": "group-by-count",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${groupBy(state.items, 'kind')}",
+      "context": { "state": { "items": [{ "kind": "a" }, { "kind": "b" }, { "kind": "a" }] } },
+      "expect": [{ "key": "a", "value": 2 }, { "key": "b", "value": 1 }]
+    },
+    {
+      "name": "sort-by-nulls-last",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${sortBy(state.items, 'rank', 'asc')}",
+      "context": {
+        "state": {
+          "items": [
+            { "id": 0, "rank": 2 },
+            { "id": 1, "rank": null },
+            { "id": 2, "rank": 1 }
+          ]
+        }
+      },
+      "expect": [{ "id": 2, "rank": 1 }, { "id": 0, "rank": 2 }, { "id": 1, "rank": null }]
+    },
+    {
+      "name": "float-ieee754",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a + state.b}",
+      "context": { "state": { "a": 0.1, "b": 0.2 } },
+      "expect": 0.30000000000000004
+    },
+    {
+      "name": "nullish-null-falls-back",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a ?? 'fallback'}",
+      "context": { "state": { "a": null } },
+      "expect": "fallback"
+    },
+    {
+      "name": "object-equality-is-error",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a == state.b}",
+      "context": { "state": { "a": { "x": 1 }, "b": { "x": 1 } } },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "env-uuid-host",
+      "scope": "host",
+      "kind": "host",
+      "expr": "${env.uuid}",
+      "context": { "env": { "uuid": "u-1" } },
+      "expect": "u-1"
+    },
+    {
+      "name": "host-sum",
+      "scope": "host",
+      "kind": "host",
+      "expr": "${sum(host.storage.todos, 'amount')}",
+      "context": { "host": { "storage": { "todos": [{ "amount": 19.9 }, { "amount": 22.1 }] } } },
+      "expect": 42
+    },
+    {
+      "name": "host-path-through-local",
+      "scope": "host",
+      "kind": "host",
+      "expr": "${host.storage.profile.name}",
+      "context": { "host": { "storage": { "profile": { "name": "小惜" } } } },
+      "expect": "小惜"
     }
   ]
 }

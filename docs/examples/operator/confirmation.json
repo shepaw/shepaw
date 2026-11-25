@@ -1,0 +1,18 @@
+{
+  "confirmation_id": "cfm_01J9Z3K4M5N6P7Q8",
+  "kind": "confirm_action",
+  "status": "pending",
+  "summary": {
+    "app_id": "com.example.todo",
+    "action_label": "删除待办",
+    "risk": "high",
+    "fields": [
+      {
+        "label": "待办",
+        "value": "买牛奶",
+        "redacted": false
+      }
+    ]
+  },
+  "expires_at": 1760000120
+}

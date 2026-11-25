@@ -1,5 +1,13 @@
 {
   "type": "declarative",
+  "agent": {
+    "title": "删除待办",
+    "description": "按 id 删除一条待办",
+    "risk": "high",
+    "confirm": true,
+    "reversible": false
+  },
+  "offline": "queue",
   "input": {
     "id": {
       "type": "string"

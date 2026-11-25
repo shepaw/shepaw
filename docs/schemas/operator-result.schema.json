@@ -1,0 +1,140 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://shepaw.dev/schemas/operator-result.schema.json",
+  "title": "Shepaw Operator Action Result v1",
+  "description": "Agent 语义动作的执行结果，对应 app.agent.act 的响应（决策 D23、docs/ai_app_operator_protocol_v0.md §7）",
+  "type": "object",
+  "required": [
+    "protocol",
+    "request_id",
+    "operator_session_id",
+    "observation_id",
+    "revision",
+    "status",
+    "confirmation",
+    "diagnostics"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "protocol": {
+      "const": "shepaw.operator/1"
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{8,128}$"
+    },
+    "operator_session_id": {
+      "type": "string",
+      "pattern": "^ops_[A-Za-z0-9_-]{8,64}$"
+    },
+    "observation_id": {
+      "type": "string",
+      "pattern": "^obs_[A-Za-z0-9_-]{8,64}$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "status": {
+      "enum": [
+        "applied",
+        "pending",
+        "confirmation_required",
+        "denied",
+        "failed"
+      ]
+    },
+    "action_result": {
+      "type": "object"
+    },
+    "observation": {
+      "oneOf": [
+        { "$ref": "operator-observation.schema.json" },
+        { "type": "null" }
+      ]
+    },
+    "confirmation": {
+      "oneOf": [
+        { "$ref": "operator-confirmation.schema.json" },
+        { "type": "null" }
+      ]
+    },
+    "diagnostics": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/definitions/diagnostic"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "const": "applied" } },
+        "required": ["status"]
+      },
+      "then": {
+        "required": ["observation"],
+        "properties": {
+          "observation": { "$ref": "operator-observation.schema.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "status": { "const": "confirmation_required" } },
+        "required": ["status"]
+      },
+      "then": {
+        "required": ["confirmation"],
+        "properties": {
+          "confirmation": { "$ref": "operator-confirmation.schema.json" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "status": { "const": "failed" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "diagnostics": { "minItems": 1 }
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "diagnostic": {
+      "type": "object",
+      "required": ["code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^E_[A-Z0-9_]+$"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "node_id": {
+          "type": ["string", "null"],
+          "maxLength": 160
+        },
+        "retryable": {
+          "type": "boolean",
+          "default": false
+        },
+        "partial": {
+          "type": "boolean",
+          "default": false,
+          "description": "失败前已产生部分副作用；details 应给出已完成步骤摘要"
+        },
+        "details": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

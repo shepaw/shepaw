@@ -16,6 +16,9 @@
     "data": {
       "type": "object"
     },
+    "agent": {
+      "$ref": "#/definitions/pageAgentMeta"
+    },
     "onLoad": {
       "$ref": "action.schema.json#/definitions/handler"
     },
@@ -24,6 +27,17 @@
     },
     "onUnload": {
       "$ref": "action.schema.json#/definitions/handler"
+    },
+    "onEvent": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": {
+        "pattern": "^[a-z][a-zA-Z0-9]*(\\.[a-z][a-zA-Z0-9]*)+$",
+        "maxLength": 64
+      },
+      "additionalProperties": {
+        "$ref": "action.schema.json#/definitions/handler"
+      }
     },
     "style": {
       "$ref": "#/definitions/style"
@@ -50,7 +64,7 @@
       ]
     },
     "value": {
-      "oneOf": [
+      "anyOf": [
         { "$ref": "#/definitions/scalar" },
         { "type": "array" },
         { "type": "object" },
@@ -136,6 +150,52 @@
         }
       }
     },
+    "pageAgentMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "summary": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "entryHint": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "exposeState": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+          }
+        }
+      }
+    },
+    "agentMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "sensitive": {
+          "type": "boolean"
+        },
+        "confirm": {
+          "type": "boolean"
+        },
+        "reversible": {
+          "type": "boolean"
+        }
+      }
+    },
     "node": {
       "type": "object",
       "required": ["type"],
@@ -146,7 +206,10 @@
         },
         "id": {
           "type": "string",
-          "maxLength": 64
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+        },
+        "agent": {
+          "$ref": "#/definitions/agentMeta"
         },
         "key": {
           "$ref": "#/definitions/bindableString"

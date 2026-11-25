@@ -1,0 +1,436 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://shepaw.dev/schemas/operator-observation.schema.json",
+  "title": "Shepaw Operator Observation v1",
+  "description": "Agent 操作已安装 T1 应用时，主机返回的脱敏观察结果（决策 D23、docs/ai_app_operator_protocol_v0.md）",
+  "type": "object",
+  "required": [
+    "protocol",
+    "observation_id",
+    "operator_session_id",
+    "app",
+    "page",
+    "revision",
+    "root_id",
+    "nodes",
+    "actions",
+    "state_view",
+    "notices",
+    "expires_at"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "protocol": {
+      "const": "shepaw.operator/1"
+    },
+    "observation_id": {
+      "type": "string",
+      "pattern": "^obs_[A-Za-z0-9_-]{8,64}$"
+    },
+    "operator_session_id": {
+      "type": "string",
+      "pattern": "^ops_[A-Za-z0-9_-]{8,64}$"
+    },
+    "app": {
+      "$ref": "#/definitions/app"
+    },
+    "page": {
+      "$ref": "#/definitions/page"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "root_id": {
+      "type": "string",
+      "maxLength": 160
+    },
+    "nodes": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "$ref": "#/definitions/node"
+      }
+    },
+    "actions": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "$ref": "#/definitions/action"
+      }
+    },
+    "state_view": {
+      "type": "object",
+      "maxProperties": 32,
+      "additionalProperties": {
+        "$ref": "#/definitions/stateValue"
+      }
+    },
+    "notices": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/definitions/notice"
+      }
+    },
+    "truncated": {
+      "type": "boolean",
+      "default": false
+    },
+    "cursor": {
+      "type": ["string", "null"],
+      "maxLength": 256
+    },
+    "expires_at": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "definitions": {
+    "app": {
+      "type": "object",
+      "required": ["app_id", "version", "package_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "app_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
+          "maxLength": 128
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "package_hash": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      }
+    },
+    "page": {
+      "type": "object",
+      "required": ["id", "title"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 256
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": [
+        "node_id",
+        "role",
+        "component",
+        "label",
+        "visible",
+        "enabled",
+        "child_ids",
+        "action_ids",
+        "semantic_source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:@#~-]{1,160}$"
+        },
+        "template_id": {
+          "type": ["string", "null"],
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+        },
+        "parent_id": {
+          "type": ["string", "null"],
+          "maxLength": 160
+        },
+        "role": {
+          "enum": [
+            "page",
+            "container",
+            "text",
+            "image",
+            "button",
+            "text_input",
+            "text_area",
+            "select",
+            "checkbox",
+            "switch",
+            "list",
+            "list_item",
+            "scroll",
+            "tabs",
+            "tab",
+            "form",
+            "card",
+            "progress",
+            "markdown",
+            "qr",
+            "divider",
+            "spacer",
+            "swiper",
+            "chart",
+            "chat",
+            "unknown"
+          ]
+        },
+        "component": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "description": {
+          "type": ["string", "null"],
+          "maxLength": 500
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "sensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "value": {
+          "type": ["string", "number", "boolean", "array", "object", "null"]
+        },
+        "value_redacted": {
+          "type": "boolean",
+          "default": false
+        },
+        "options": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/definitions/option"
+          }
+        },
+        "constraints": {
+          "$ref": "#/definitions/constraints"
+        },
+        "action_ids": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "child_ids": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "string",
+            "maxLength": 160
+          }
+        },
+        "semantic_source": {
+          "enum": ["authored", "derived", "system"]
+        },
+        "item_key": {
+          "type": ["string", "number", "null"]
+        },
+        "in_viewport": {
+          "type": "boolean"
+        }
+      }
+    },
+    "option": {
+      "type": "object",
+      "required": ["label", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "value": {
+          "$ref": "#/definitions/scalar"
+        },
+        "disabled": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "scalar": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "number" },
+        { "type": "boolean" },
+        { "type": "null" }
+      ]
+    },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "type": "boolean"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "multiline": {
+          "type": "boolean"
+        },
+        "keyboard": {
+          "enum": ["text", "number", "decimal", "email", "phone", "url"]
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "pattern": {
+          "type": "string",
+          "maxLength": 256
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": [
+        "action_id",
+        "title",
+        "kind",
+        "trigger",
+        "risk",
+        "confirm",
+        "reversible",
+        "requires",
+        "available"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "description": {
+          "type": ["string", "null"],
+          "maxLength": 500
+        },
+        "kind": {
+          "enum": ["declarative", "agent", "flow", "inline"]
+        },
+        "node_id": {
+          "type": ["string", "null"],
+          "maxLength": 160
+        },
+        "trigger": {
+          "enum": ["tap", "longPress", "submit", "input", "change"]
+        },
+        "risk": {
+          "enum": ["low", "medium", "high", "critical"]
+        },
+        "confirm": {
+          "type": "boolean"
+        },
+        "reversible": {
+          "type": "boolean"
+        },
+        "requires": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": ["string", "null"],
+          "maxLength": 256
+        },
+        "offline": {
+          "enum": ["reject", "queue"]
+        },
+        "params_schema": {
+          "type": "object"
+        }
+      }
+    },
+    "stateValue": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["redacted", "value"],
+          "additionalProperties": false,
+          "properties": {
+            "redacted": {
+              "const": false
+            },
+            "value": {
+              "$ref": "#/definitions/scalar"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["redacted"],
+          "additionalProperties": false,
+          "properties": {
+            "redacted": {
+              "const": true
+            },
+            "label": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        }
+      ]
+    },
+    "notice": {
+      "type": "object",
+      "required": ["code", "severity", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "NODE_ID_DERIVED",
+            "OBSERVATION_TRUNCATED",
+            "SENSITIVE_PRESENT",
+            "CONFIRMATION_PENDING",
+            "TAKEOVER_ACTIVE",
+            "VIRTUALIZED_LIST"
+          ]
+        },
+        "severity": {
+          "enum": ["info", "warning", "error"]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "node_id": {
+          "type": ["string", "null"],
+          "maxLength": 160
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "protocol": "shepaw.operator/1",
+  "request_id": "req_01J9Z3K6B1C2D3E4",
+  "operator_session_id": "ops_01J9Z3K4M5N6P7Q8",
+  "observation_id": "obs_01J9Z3K5E5F6G7H8",
+  "revision": 8,
+  "status": "confirmation_required",
+  "confirmation": {
+    "confirmation_id": "cfm_01J9Z3K6F5G6H7J8",
+    "kind": "confirm_action",
+    "status": "pending",
+    "summary": {
+      "app_id": "com.example.todo",
+      "action_label": "删除待办",
+      "risk": "high",
+      "fields": [
+        { "label": "待办", "value": "买牛奶", "redacted": false }
+      ]
+    },
+    "expires_at": 1760000120
+  },
+  "observation": null,
+  "diagnostics": []
+}

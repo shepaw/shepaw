@@ -33,6 +33,8 @@
   "storage": {
     "quotaMB": 20
   },
+  "dataVersion": 1,
   "tests": "tests/cases.json",
-  "minHostVersion": "0.9.0"
+  "minHostVersion": "0.2.0",
+  "minClientVersion": "0.2.0"
 }
