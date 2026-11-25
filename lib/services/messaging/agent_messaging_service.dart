@@ -938,6 +938,27 @@ class AgentMessagingService {
       }
 
       return agentResponse;
+    } on QueuedMessageDiscarded {
+      final ownedId = userMessageId ?? existingUserMessage?.id;
+      if (channelId != null && ownedId != null && ownedId.isNotEmpty) {
+        final task = _takeOwnedTask(channelId, ownedId);
+        for (final held in _dropHeldTask(channelId, ownedId)) {
+          releaseDmForegroundOnce(held, releaseForegroundTask);
+          if (!held.dbSaveCompleter.isCompleted) {
+            held.dbSaveCompleter.complete();
+          }
+        }
+        finishOwnedDmTask(
+          owned: _takeTrackedTask(ownedId),
+          fromMap: task,
+          releaseForegroundTask: releaseForegroundTask,
+        );
+        updateTypingAgentIds();
+        try {
+          await _db.deleteMessage(ownedId);
+        } catch (_) {}
+      }
+      rethrow;
     } catch (e, stackTrace) {
       LoggerService().error('Failed to send message', tag: 'AgentMessagingService', error: e, stackTrace: stackTrace);
 
@@ -1425,6 +1446,25 @@ class AgentMessagingService {
           }
         },
       );
+
+      if (result.metadata?['queue_dropped'] == true) {
+        // 用户在排队面板删掉了这条还没开跑的消息。不要落一条空回复或
+        // 「已停止」，外层会把刚发出的用户气泡一并收掉。
+        await flushHelper.deletePartial();
+        infLogPeer.endRound(traceId, stopReason: 'cancelled');
+        infLogPeer.endSession(traceId, InferenceStatus.cancelled);
+        DiagnosticLogService.instance.record(
+          level: DiagLevel.info,
+          event: 'turn.finished',
+          message: 'queued message removed before start',
+          requestId: peerRequestId ?? result.requestId,
+          channelId: effectiveChannelId.isNotEmpty ? effectiveChannelId : null,
+          sessionId: peerSessionId,
+          messageId: userMessage.id,
+          traceId: traceId,
+        );
+        throw const QueuedMessageDiscarded();
+      }
 
       activeTask.isComplete = true;
       activeTask.onTaskFinished?.call();

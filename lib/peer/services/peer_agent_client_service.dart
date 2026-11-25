@@ -3046,6 +3046,92 @@ class PeerAgentClientService {
     }
   }
 
+  /// 这条频道上还在等主机的回合是从哪台设备发出去的。
+  ///
+  /// 排队面板的删除要打回同一条连接。储物袋路由解析失败时用它兜底，
+  /// 不能改用快照里的 `peer_id`——那是发起回合的手机，不是主机。
+  String? peerIdForChannel(String channelId) {
+    if (channelId.isEmpty) return null;
+    for (final pending in _pending.values) {
+      if (pending.completer.isCompleted) continue;
+      if (pending.peerId.isEmpty) continue;
+      if (!samePeerRecoveryChannel(pending.channelId, channelId)) continue;
+      return pending.peerId;
+    }
+    return null;
+  }
+
+  /// 通知主机取消还没开跑的排队消息。不结束本机等待。
+  ///
+  /// 帧没写进连接就返回 false。已经开跑的回合不发取消。调用方确认主机
+  /// 至少收下一种删除（取消帧或队列改动）之后，再调 [releaseQueuedLocalWaits]。
+  Future<bool> cancelQueuedOnHost({
+    required String peerId,
+    required Iterable<String> requestIds,
+  }) async {
+    if (peerId.isEmpty) return false;
+    final ids = _queuedIdsToDrop(requestIds);
+    if (ids.isEmpty) return false;
+    final send = debugSendControlOverride ??
+        PeerConnectionManager.instance.sendControl;
+    var sentCount = 0;
+    for (final id in ids) {
+      final sent = await send(peerId, <String, dynamic>{
+        'type': 'agent_cancel',
+        'request_id': id,
+      });
+      if (sent) sentCount++;
+    }
+    return sentCount == ids.length;
+  }
+
+  /// 主机已答应不再跑这些排队消息：结束本机还在等的那次发送。
+  ///
+  /// 已经开跑的不碰。本地没有对应等待时只解开 relay 侧的挂起。
+  void releaseQueuedLocalWaits(Iterable<String> requestIds) {
+    for (final id in _queuedIdsToDrop(requestIds)) {
+      final pending = _pending.remove(id);
+      if (pending != null && !pending.completer.isCompleted) {
+        _stopCatchUp(pending);
+        pending.deliveryProbeTimer?.cancel();
+        pending.deliveryProbeTimer = null;
+        _clearPersistedTurn(id);
+        pending.completer.complete(PeerChatResult(
+          content: '',
+          requestId: id,
+          metadata: const {'queue_dropped': true},
+        ));
+      }
+      _dropRecoveryForRequest(id);
+      PouchTurnRelay.instance.discardPending(id);
+    }
+  }
+
+  /// 用户从排队面板拿掉这条消息后，恢复票据不能再把它补回来。
+  void _dropRecoveryForRequest(String requestId) {
+    final ticket = _recoveryTickets.remove(requestId);
+    _recoveryInFlight.remove(requestId);
+    _handoffCancelled.remove(requestId);
+    final failed = _recoveryFailures.remove(requestId);
+    final shown = ticket ?? failed;
+    if (shown == null) return;
+    unawaited(_deleteRecoveryTicket(requestId));
+    _recoveryController.add(PeerTurnRecoveryEvent(
+      PeerTurnRecoveryPhase.cancelled,
+      shown,
+    ));
+  }
+
+  List<String> _queuedIdsToDrop(Iterable<String> requestIds) {
+    final mirror = getIt.isRegistered<SessionRuntimeMirror>()
+        ? getIt<SessionRuntimeMirror>()
+        : null;
+    return <String>[
+      for (final id in requestIds)
+        if (id.isNotEmpty && mirror?.isRequestRunning(id) != true) id,
+    ];
+  }
+
   /// Abort a pending turn locally and notify the peer: remove it from
   /// [_pending], complete its completer with `[Stopped]`, clear persisted
   /// state, and best-effort send `agent_cancel` so the host interrupts its

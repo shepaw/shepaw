@@ -107,18 +107,21 @@ class _ChatQueuePanelState extends State<ChatQueuePanel> {
                     constraints: const BoxConstraints(),
                   ),
                   const SizedBox(width: 4),
-                  GestureDetector(
-                    onTap: () => _confirmClear(context),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 4, vertical: 4),
-                      child: Text(
-                        l10n.chat_queueClearAll,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.red[400],
-                          fontWeight: FontWeight.w500,
-                        ),
+                  TextButton.icon(
+                    onPressed: () => _confirmClear(context),
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.red[400],
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      minimumSize: const Size(0, 32),
+                    ),
+                    icon: const Icon(Icons.delete_sweep_outlined, size: 16),
+                    label: Text(
+                      l10n.chat_queueClearAll,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ),
@@ -259,21 +262,15 @@ class _QueueRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
       child: Row(
         children: [
-          IconButton(
-            icon: const Icon(Icons.arrow_upward, size: 16),
+          _queueIconButton(
+            icon: Icons.arrow_upward,
             tooltip: l10n.chat_queueMoveUp,
             onPressed: canMoveUp ? onMoveUp : null,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(),
-            visualDensity: VisualDensity.compact,
           ),
-          IconButton(
-            icon: const Icon(Icons.arrow_downward, size: 16),
+          _queueIconButton(
+            icon: Icons.arrow_downward,
             tooltip: l10n.chat_queueMoveDown,
             onPressed: canMoveDown ? onMoveDown : null,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(),
-            visualDensity: VisualDensity.compact,
           ),
           Expanded(
             child: Text(
@@ -293,26 +290,38 @@ class _QueueRow extends StatelessWidget {
               padding: EdgeInsets.symmetric(horizontal: 2),
               child: Icon(Icons.attach_file, size: 12, color: Colors.grey),
             ),
-          IconButton(
-            icon: const Icon(Icons.edit_outlined, size: 16),
+          _queueIconButton(
+            icon: Icons.edit_outlined,
             tooltip: l10n.common_edit,
             onPressed: onEdit,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(),
-            visualDensity: VisualDensity.compact,
           ),
-          IconButton(
-            icon: const Icon(Icons.delete_outline, size: 16),
+          _queueIconButton(
+            icon: Icons.delete_outline,
             tooltip: l10n.common_delete,
             onPressed: onDelete,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(),
-            visualDensity: VisualDensity.compact,
           ),
         ],
       ),
     );
   }
+}
+
+Widget _queueIconButton({
+  required IconData icon,
+  required String tooltip,
+  required VoidCallback? onPressed,
+}) {
+  return IconButton(
+    icon: Icon(icon, size: 18),
+    tooltip: tooltip,
+    onPressed: onPressed,
+    style: IconButton.styleFrom(
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      minimumSize: const Size(32, 32),
+      padding: EdgeInsets.zero,
+      visualDensity: VisualDensity.compact,
+    ),
+  );
 }
 
 /// 编辑待发送消息内容的对话框。内容为空时禁用保存。

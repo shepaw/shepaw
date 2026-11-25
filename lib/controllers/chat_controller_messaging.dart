@@ -9,6 +9,18 @@ part of 'chat_controller.dart';
 // ---------------------------------------------------------------------------
 
 mixin _MessagingOps on _ChatControllerBase {
+  void _forgetDiscardedOutgoing(String? messageId) {
+    if (messageId == null || messageId.isEmpty) return;
+    messages.removeWhere((message) => message.id == messageId);
+    messageIdMap.remove(messageId);
+    unawaited(() async {
+      try {
+        await chatService.deleteMessage(messageId);
+      } catch (_) {}
+    }());
+    _notify();
+  }
+
   /// Held from the start of [sendMessage] until the composer is cleared, so a
   /// second tap during the attachment lookup cannot send the same text twice.
   bool _composerSendLocked = false;
@@ -723,6 +735,8 @@ mixin _MessagingOps on _ChatControllerBase {
     // 避免一条失败后级联自动发送下一条。排队回合在未开跑前失败也不能碰
     // 上一轮的共用状态（见 finally 里的 ownsTurnUi）。
     bool sendFailed = false;
+    String? outgoingUserMessageId;
+    String? outgoingStreamingId;
 
     try {
       final remoteAgent =
@@ -758,6 +772,8 @@ mixin _MessagingOps on _ChatControllerBase {
       // 先落用户气泡，流式占位紧跟在它后面。排队回合先不建占位，
       // 免得和上一轮抢同一份 streaming / isProcessing / ActiveTask，
       // 也免得空的「...」和排队条同时出现。
+      outgoingUserMessageId = optimistic.user.id;
+      outgoingStreamingId = optimistic.streaming.id;
       messages.add(optimistic.user);
       messageIdMap[optimistic.user.id] = optimistic.user;
       if (!deferUi) {
@@ -935,6 +951,17 @@ mixin _MessagingOps on _ChatControllerBase {
       // callback does its own loadMessages() when the task actually ends.
       if (turn.loadMessagesNow) {
         await loadMessages();
+      }
+    } on QueuedMessageDiscarded {
+      _forgetDiscardedOutgoing(outgoingUserMessageId);
+      _forgetDiscardedOutgoing(outgoingStreamingId);
+      if (outgoingStreamingId != null &&
+          streaming.messageId == outgoingStreamingId) {
+        streaming.clear();
+        if (identical(acpCancellationToken, turnToken)) {
+          acpCancellationToken = null;
+        }
+        isProcessing = false;
       }
     } catch (e, stackTrace) {
       LoggerService().error('Send message failed',
@@ -1840,6 +1867,8 @@ mixin _MessagingOps on _ChatControllerBase {
         await reconcileGroupMessages();
         markMessagesAsReadIfAtBottom();
       }
+    } on QueuedMessageDiscarded {
+      _forgetDiscardedOutgoing(userMessage.id);
     } catch (e, stackTrace) {
       LoggerService().error('processGroupMessage error: $e',
           tag: 'ChatController', error: e, stackTrace: stackTrace);

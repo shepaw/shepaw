@@ -116,6 +116,57 @@ void main() {
     expect(mirror.notifierForChannel('group_g1')?.value.turnId, 't1');
   });
 
+  test('乐观删掉排队条，revision 不变；更新的快照仍能覆盖', () {
+    final mirror = SessionRuntimeMirror();
+    addTearDown(mirror.dispose);
+    mirror.apply(snap(
+      revision: 4,
+      queue: [
+        {
+          'request_id': 'q1',
+          'position': 1,
+          'preview': 'a',
+          'content': '第一条',
+        },
+        {
+          'request_id': 'q2',
+          'position': 2,
+          'preview': 'b',
+          'content': '第二条',
+        },
+      ],
+    ));
+    final saved = mirror.dropQueuedRequests(['q1']);
+    expect(mirror.notifierFor('agent:a:s1').value.queue.map((e) => e.requestId),
+        ['q2']);
+    expect(mirror.notifierFor('agent:a:s1').value.revision, 4);
+
+    final savedSecond = mirror.dropQueuedRequests(['q2']);
+    mirror.restoreQueueSnapshots(saved, ['q1']);
+    expect(mirror.notifierFor('agent:a:s1').value.queue.map((e) => e.requestId),
+        ['q1'],
+        reason: '失败的第一次删除不能把后一次已经删掉的 q2 复活');
+
+    mirror.restoreQueueSnapshots(savedSecond, ['q2']);
+    expect(
+      mirror.notifierFor('agent:a:s1').value.queue.map((e) => e.requestId).toSet(),
+      {'q1', 'q2'},
+    );
+
+    mirror.dropQueuedRequests(['q1']);
+    mirror.apply(snap(revision: 5, state: 'running', queue: [
+      {
+        'request_id': 'q2',
+        'position': 1,
+        'preview': 'b',
+        'content': '第二条',
+      },
+    ]));
+    mirror.restoreQueueSnapshots(saved, ['q1']);
+    expect(mirror.notifierFor('agent:a:s1').value.queue.map((e) => e.requestId),
+        ['q2']);
+  });
+
   test('空会话是 idle，没有任何排队', () {
     final mirror = SessionRuntimeMirror();
     addTearDown(mirror.dispose);

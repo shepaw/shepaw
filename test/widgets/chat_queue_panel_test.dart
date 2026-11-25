@@ -91,4 +91,40 @@ void main() {
     expect(find.text(long), findsOneWidget);
     expect(find.text('截断预览'), findsNothing);
   });
+
+  testWidgets('删除一条和清空都会在确认后回调', (tester) async {
+    String? deleted;
+    var cleared = 0;
+    final notifier = ValueNotifier<SessionState>(withQueue(2));
+    addTearDown(notifier.dispose);
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('zh'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(
+        body: ChatQueuePanel(
+          items: const [],
+          state: notifier,
+          onEdit: (_, __) {},
+          onDelete: (id) => deleted = id,
+          onMove: (_, __) {},
+          onClearAll: () => cleared++,
+        ),
+      ),
+    ));
+
+    await tester.tap(find.byTooltip('展开'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('删除').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    await tester.pumpAndSettle();
+    expect(deleted, 't2');
+
+    await tester.tap(find.text('清空队列'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    await tester.pumpAndSettle();
+    expect(cleared, 1);
+  });
 }

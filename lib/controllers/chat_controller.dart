@@ -1946,7 +1946,7 @@ abstract class _ChatControllerBase extends ChangeNotifier
 
   bool removeQueuedMessage(String id) {
     if (!_queueHas(id)) return false;
-    _syncHostQueue(op: 'remove', itemId: id);
+    unawaited(_commitQueueChange(op: 'remove', ids: [id], itemId: id));
     return true;
   }
 
@@ -1957,11 +1957,31 @@ abstract class _ChatControllerBase extends ChangeNotifier
   }
 
   void clearQueuedMessages() {
-    if (messageQueue.isEmpty) return;
-    _syncHostQueue(op: 'clear');
+    final ids = [for (final item in messageQueue) item.id];
+    if (ids.isEmpty) return;
+    unawaited(_commitQueueChange(op: 'clear', ids: ids));
   }
 
-  /// 把队列改动交到主机。入队和改动走同一条车道，后发出的改动能盖住先入队的正文。
+  /// 删掉或清空排队条：界面马上收起，同时通知主机取消这些还没开跑的回合。
+  ///
+  /// 主机没收下时把乐观更新还原，避免界面空了、消息却照样发出去。
+  Future<void> _commitQueueChange({
+    required String op,
+    required List<String> ids,
+    String? itemId,
+  }) async {
+    final mirror = getIt.isRegistered<SessionRuntimeMirror>()
+        ? getIt<SessionRuntimeMirror>()
+        : null;
+    final saved = mirror?.dropQueuedRequests(ids) ?? const <QueueSnapshot>[];
+    final ok = await _sendQueueChange(op: op, ids: ids, itemId: itemId);
+    if (!ok) {
+      mirror?.restoreQueueSnapshots(saved, ids);
+      LoggerService().warning('host queue $op was not accepted', tag: 'HostQueue');
+    }
+  }
+
+  /// 把队列改动交到主机。删除和清空不走回合车道，避免排在正在跑的回合后面。
   void _syncHostQueue({
     required String op,
     String? itemId,
@@ -1971,19 +1991,15 @@ abstract class _ChatControllerBase extends ChangeNotifier
     final channelId = currentChannelId;
     if (channelId == null || channelId.isEmpty) return;
     unawaited(() async {
-      try {
-        final route = await PouchTurnRelay.currentRoute();
-        if (route.runLocal || route.hostPeerId == null) return;
-        await PouchTurnRelay.instance.mutateQueue(
-          hostPeerId: route.hostPeerId!,
-          channelId: channelId,
-          op: op,
-          itemId: itemId,
-          content: content,
-          delta: delta,
-        );
-      } catch (e) {
-        LoggerService().warning('host queue $op failed: $e', tag: 'HostQueue');
+      final ok = await _sendQueueChange(
+        op: op,
+        ids: itemId == null ? const <String>[] : <String>[itemId],
+        itemId: itemId,
+        content: content,
+        delta: delta,
+      );
+      if (!ok) {
+        LoggerService().warning('host queue $op failed', tag: 'HostQueue');
       }
     }());
   }
@@ -2007,6 +2023,64 @@ abstract class _ChatControllerBase extends ChangeNotifier
     unawaited(
       PeerAgentClientService.instance.dismissRecoveryFailure(requestId),
     );
+  }
+
+  Future<bool> _sendQueueChange({
+    required String op,
+    required List<String> ids,
+    String? itemId,
+    String? content,
+    int? delta,
+  }) async {
+    final channelId = currentChannelId;
+    if (channelId == null || channelId.isEmpty) return false;
+    final peerId = await _queueHostPeerId(channelId);
+    if (peerId == null) return false;
+    final dropping = op == 'remove' || op == 'clear';
+    var cancelOk = false;
+    if (dropping) {
+      cancelOk = await PeerAgentClientService.instance.cancelQueuedOnHost(
+        peerId: peerId,
+        requestIds: ids,
+      );
+    }
+    var mutateOk = false;
+    try {
+      await PouchTurnRelay.instance.mutateQueue(
+        hostPeerId: peerId,
+        channelId: channelId,
+        op: op,
+        itemId: itemId,
+        content: content,
+        delta: delta,
+      );
+      mutateOk = true;
+    } catch (e) {
+      LoggerService().warning('host queue $op failed: $e', tag: 'HostQueue');
+    }
+    final accepted = dropping ? (cancelOk || mutateOk) : mutateOk;
+    // 两种帧都没写进连接时，本机等待留着，调用方会把队列放回去。
+    if (accepted && dropping) {
+      PeerAgentClientService.instance.releaseQueuedLocalWaits(ids);
+    }
+    return accepted;
+  }
+
+  /// 排队改动要打回持有这条会话的主机。
+  ///
+  /// 优先用发出这条回合的连接。储物袋路由解析失败时仍要能删，不能静默返回。
+  Future<String?> _queueHostPeerId(String channelId) async {
+    final fromTurn =
+        PeerAgentClientService.instance.peerIdForChannel(channelId);
+    if (fromTurn != null && fromTurn.isNotEmpty) return fromTurn;
+    try {
+      final route = await PouchTurnRelay.currentRoute();
+      final id = route.hostPeerId;
+      if (!route.runLocal && id != null && id.isNotEmpty) return id;
+    } catch (e) {
+      LoggerService().warning('queue route unavailable: $e', tag: 'HostQueue');
+    }
+    return null;
   }
 
   /// 发送失败后把当前失败消息 + 待发送队列中的消息合并倒回输入框。

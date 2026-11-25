@@ -16,6 +16,13 @@ import 'services/hub_group_sessions.dart';
 import 'services/peer_connection_manager.dart';
 import 'services/peer_inflight_turn.dart';
 
+/// 用户从排队面板删掉了一条还没开跑的消息。
+///
+/// 这不是发送失败：不要写错误气泡，也不要把正文倒回输入框。
+class QueuedMessageDiscarded implements Exception {
+  const QueuedMessageDiscarded();
+}
+
 /// 客户端把群编排 / 本机回合交给持有储物袋的主机。
 ///
 /// 主机收到后在本机跑现有的 [ChatService] 路径，再用事件帧把流式结果送回。
@@ -156,7 +163,7 @@ class PouchTurnRelay {
     final groupId = channelId.startsWith('group_') ? channelId : '';
     final sessionId =
         groupId.isEmpty ? null : GroupSessionSelection.of(groupId);
-    await _forward(
+    final done = await _forward(
       hostPeerId: hostPeerId,
       channelId: channelId,
       frame: groupTurnFrame(
@@ -217,6 +224,9 @@ class PouchTurnRelay {
         }
       },
     );
+    if (done['kind'] == 'queue_dropped') {
+      throw const QueuedMessageDiscarded();
+    }
   }
 
   /// 把本机 LLM 回合交给主机。返回主机流式拼出的正文，以及主机记下的回复 id。
@@ -299,6 +309,9 @@ class PouchTurnRelay {
         }
       },
     );
+    if (done['kind'] == 'queue_dropped') {
+      throw const QueuedMessageDiscarded();
+    }
     final agentMessageId = (done['agent_message_id'] as String?)?.trim();
     return (
       text: buffer.toString(),
@@ -771,7 +784,22 @@ class PouchTurnRelay {
     });
   }
 
-  /// 手机上改了队列：编辑、删除、调顺序、清空。和入队走同一条车道，避免改到旧文。
+  /// 用户删掉一条还没开跑的排队消息：解开正在等主机的那次发送。
+  ///
+  /// 不在这里发取消帧。调用方先确认主机收下了 `agent_cancel`，再调这个，
+  /// 避免帧没送到就把本地等待掐掉、回合后来又跑起来却没人接。
+  void discardPending(String requestId) {
+    if (requestId.isEmpty) return;
+    final pending = _pending[requestId];
+    if (pending == null || pending.completer.isCompleted) return;
+    pending.done = const {'kind': 'queue_dropped'};
+    pending.completer.complete();
+  }
+
+  /// 手机上改了队列：编辑、删除、调顺序、清空。
+  ///
+  /// 不进回合那条车道。车道要等整轮 `done`，删除会排在正在跑的回合后面，
+  /// 点了像没反应。这里把改动直接交给主机，界面以 `session.state` 为准。
   Future<void> mutateQueue({
     required String hostPeerId,
     required String channelId,
@@ -779,21 +807,23 @@ class PouchTurnRelay {
     String? itemId,
     String? content,
     int? delta,
-  }) {
-    return _lane(channelId, () async {
-      await _forward(
-        hostPeerId: hostPeerId,
-        frame: <String, dynamic>{
-          'type': queueRequestType,
-          'op': op,
-          'channel_id': channelId,
-          if (itemId != null) 'item_id': itemId,
-          if (content != null) 'content': content,
-          if (delta != null) 'delta': delta,
-        },
-        onEvent: (_) {},
-      );
-    });
+  }) async {
+    final sent = await PeerConnectionManager.instance.sendControl(
+      hostPeerId,
+      <String, dynamic>{
+        'type': queueRequestType,
+        'request_id': _uuid.v4(),
+        'op': op,
+        'channel_id': channelId,
+        if (itemId != null) 'item_id': itemId,
+        if (content != null) 'content': content,
+        if (delta != null) 'delta': delta,
+      },
+      waitForReconnect: const Duration(seconds: 6),
+    );
+    if (!sent) {
+      throw StateError('无法把队列改动交给主机');
+    }
   }
 
   /// 主机裁决回执（`session_ack`）：这条请求已被受理，`started` 或 `queued`。

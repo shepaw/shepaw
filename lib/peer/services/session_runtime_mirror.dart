@@ -142,6 +142,29 @@ class SessionState {
     );
   }
 
+  /// 只换队列内容，revision 保持不变。
+  ///
+  /// 本机删掉排队条时用：不伪造主机 revision，后续更高 revision 的
+  /// `session.state` 仍能覆盖这次乐观更新。
+  SessionState withQueue(List<QueuedItem> queue) => SessionState(
+        sessionKey: sessionKey,
+        revision: revision,
+        generation: generation,
+        isRunning: isRunning,
+        turnId: turnId,
+        peerId: peerId,
+        phase: phase,
+        answerSettled: answerSettled,
+        startedAtMs: startedAtMs,
+        lastProgressAtMs: lastProgressAtMs,
+        atMs: atMs,
+        hubId: hubId,
+        epoch: epoch,
+        lastTerminal: lastTerminal,
+        queue: queue,
+        isFlow: isFlow,
+      );
+
   /// 保留 key / revision 等身份信息，只把回合收成 idle。
   /// 重连保留的 running 条目超时收尾用；不伪造 revision。
   SessionState asIdle() => SessionState(
@@ -211,6 +234,14 @@ SessionState reduceSessionState(SessionState current, SessionState incoming) {
 /// 每个会话一个 [ValueNotifier]，UI 直接订阅自己那段会话。
 /// 这样排队条等外层控件不必依赖整页 `setState`，
 /// `OuterStructuralSnapshot` 门控挡不住它。
+/// 乐观改队列之前的一份会话状态，发送失败时按 revision 还原。
+class QueueSnapshot {
+  final String key;
+  final SessionState state;
+
+  const QueueSnapshot(this.key, this.state);
+}
+
 class SessionRuntimeMirror {
   SessionRuntimeMirror({
     this.flowRetention = const Duration(seconds: 30),
@@ -343,6 +374,80 @@ class SessionRuntimeMirror {
   }
 
   SessionState stateFor(String sessionKey) => notifierFor(sessionKey).value;
+
+  /// 从镜像里拿掉这些还没开跑的排队条，并返回改之前的状态。
+  ///
+  /// 面板不等主机回执：点删除 / 清空后马上消失。主机随后的更高 revision
+  /// 快照会覆盖这里。发送失败时用 [restoreQueueSnapshots] 按原 revision 还原，
+  /// 避免主机其实没删掉、界面却先空了。
+  List<QueueSnapshot> dropQueuedRequests(Iterable<String> requestIds) {
+    final drop = <String>{
+      for (final id in requestIds)
+        if (id.isNotEmpty) id,
+    };
+    if (drop.isEmpty) return const [];
+    final saved = <QueueSnapshot>[];
+    for (final entry in _notifiers.entries) {
+      final current = entry.value.value;
+      if (!current.queue.any((item) => drop.contains(item.requestId))) {
+        continue;
+      }
+      saved.add(QueueSnapshot(entry.key, current));
+      entry.value.value = current.withQueue(<QueuedItem>[
+        for (final item in current.queue)
+          if (!drop.contains(item.requestId)) item,
+      ]);
+      lastChangedKey = entry.key;
+      changes.value++;
+    }
+    return saved;
+  }
+
+  /// 主机没收下这次删除时，只把这次拿掉的条目放回去。
+  ///
+  /// 不整份覆盖：两次删除叠在一起时，失败的那次不能把后一次已经删掉的
+  /// 条目复活。更高 revision 的主机快照到达后以主机为准。
+  void restoreQueueSnapshots(
+    List<QueueSnapshot> saved,
+    Iterable<String> requestIds,
+  ) {
+    final want = <String>{
+      for (final id in requestIds)
+        if (id.isNotEmpty) id,
+    };
+    if (want.isEmpty) return;
+    for (final item in saved) {
+      final notifier = _notifiers[item.key];
+      if (notifier == null) continue;
+      final current = notifier.value;
+      if (current.revision != item.state.revision) continue;
+      final have = <String, QueuedItem>{
+        for (final queued in current.queue) queued.requestId: queued,
+      };
+      final merged = <QueuedItem>[];
+      final seen = <String>{};
+      for (final queued in item.state.queue) {
+        final id = queued.requestId;
+        if (want.contains(id) && !have.containsKey(id)) {
+          merged.add(queued);
+          seen.add(id);
+        } else if (have.containsKey(id)) {
+          merged.add(have[id]!);
+          seen.add(id);
+        }
+      }
+      for (final queued in current.queue) {
+        if (seen.add(queued.requestId)) merged.add(queued);
+      }
+      if (merged.length == current.queue.length &&
+          merged.every((queued) => have.containsKey(queued.requestId))) {
+        continue;
+      }
+      notifier.value = current.withQueue(merged);
+      lastChangedKey = item.key;
+      changes.value++;
+    }
+  }
 
   /// 主机队列里是否排着这条 request。session_ack 是单播直发、可能丢帧；
   /// 看门狗用 durable 的 session.state 自愈排队豁免。
