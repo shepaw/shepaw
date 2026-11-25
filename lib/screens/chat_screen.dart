@@ -62,7 +62,6 @@ import 'agent_detail/agent_detail_screen.dart';
 import 'agent_detail/agent_edit_screen.dart';
 import 'group_detail_screen.dart';
 import 'group_member_detail_screen.dart';
-import 'agent_storage_bag_screen.dart';
 import 'storage_directory_opener.dart';
 import '../services/logger_service.dart';
 import '../services/session/activated_session_recorder.dart';
@@ -76,7 +75,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../peer/services/peer_connection.dart' show PeerConnectionEventType;
 import '../peer/services/peer_connection_manager.dart';
 import '../peer/services/peer_agent_client_service.dart';
-import '../peer/host_she_turn.dart' show sheHasMainModel;
+import '../peer/host_she_turn.dart'
+    show hostSheTurnAgentId, relaysHostSheTurn, sheHasMainModel;
+import '../storage/chat_storage_open.dart';
 import '../peer/services/hub_group_registry.dart';
 import '../service_locator.dart' show getIt;
 
@@ -2019,10 +2020,10 @@ class _ChatScreenState extends State<ChatScreen>
       final channel = c.groupChannel;
       if (channel == null) return;
       if (!mounted) return;
-      await openGroupWorkspaceBag(
+      await openChatStorageSpace(
         context,
-        groupId: channel.groupFamilyId,
-        channelId: channel.id,
+        group: true,
+        channelId: c.currentChannelId ?? channel.id,
         title: channel.name,
       );
       return;
@@ -2030,17 +2031,23 @@ class _ChatScreenState extends State<ChatScreen>
 
     final agentId = widget.agentId;
     if (agentId == null) return;
-    final remoteAgent =
-        await c.localDatabaseService.getRemoteAgentById(agentId);
+    final stored = await c.localDatabaseService.getRemoteAgentById(agentId);
     if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => AgentStorageBagScreen(
-          ownerId: agentId,
-          displayName: c.agentName ?? remoteAgent?.name ?? agentId,
-          agent: remoteAgent,
-        ),
-      ),
+    final hostShe = stored != null && relaysHostSheTurn(stored);
+    final identity = resolveChatStorageIdentity(
+      agentId: stored?.id ?? agentId,
+      channelId: c.currentChannelId ?? '',
+      hostTurn: stored == null || stored.isLocal || hostShe,
+      hostShe: hostShe,
+      remoteAgentId: stored?.remoteAgentId,
+      hostSheAgentId: stored == null ? null : hostSheTurnAgentId(stored),
+    );
+    await openChatStorageSpace(
+      context,
+      group: false,
+      agentId: identity.agentId,
+      channelId: identity.channelId,
+      title: c.agentName,
     );
   }
 

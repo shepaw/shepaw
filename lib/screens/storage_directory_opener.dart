@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
+import '../peer/services/hub_group_sessions.dart';
 import '../peer/services/peer_storage_service.dart';
 import '../services/store_open_service.dart';
+import '../storage/chat_storage_open.dart';
 import '../storage/device_identity.dart';
 import '../storage/group_workspace_service.dart';
 import '../storage/local_store.dart';
@@ -38,6 +40,73 @@ void registerStorageDirectoryOpener() {
       ),
     );
   };
+}
+
+/// 会话面板里的「储物袋」：同一套分区浏览器，打开这次聊天对应的目录。
+///
+/// 私聊落在 `agent:<aid>:session:<channel>/attachments`，群聊落在当前
+/// 频道的会话目录（没选过群会话则是该频道的共享附件目录）。助手资料页
+/// 和群详情仍各自打开助手分区、群共享，不从这里进。
+Future<void> openChatStorageSpace(
+  BuildContext context, {
+  required bool group,
+  String agentId = '',
+  required String channelId,
+  String? title,
+}) async {
+  final target = resolveChatStorageOpen(
+    group: group,
+    agentId: agentId,
+    channelId: channelId,
+    sessionId: group ? (GroupSessionSelection.of(channelId) ?? '') : '',
+  );
+  registerStorageDirectoryOpener();
+  final PouchScopeStore scoped;
+  try {
+    scoped = await StoreService.instance.scopeStore();
+  } on StoreException catch (e) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: Text(e.code == StoreError.notPaired
+            ? AppLocalizations.of(context).storage_notPaired
+            : '$e'),
+      ),
+    );
+    return;
+  }
+  if (!context.mounted) return;
+  final prefix = target.relatedPrefix;
+  await Navigator.of(context).push<void>(
+    MaterialPageRoute<void>(
+      builder: (_) => PouchScopeBrowserScreen(
+        store: scoped,
+        initialScope: target.scope,
+        initialPath: target.path,
+        title: title,
+        scopeLoader: prefix.isEmpty ? null : () => _scopesUnder(scoped, prefix),
+      ),
+    ),
+  );
+}
+
+/// [prefix] 本身和它下面的分区（含顶层名单会藏起的会话）。
+Future<List<PouchScope>> _scopesUnder(
+  PouchScopeStore store,
+  String prefix,
+) async {
+  try {
+    final ids = await store.scopes(prefix);
+    final out = <PouchScope>[];
+    for (final id in ids) {
+      if (id != prefix && !id.startsWith('$prefix:')) continue;
+      final scope = PouchScope.tryParse(id);
+      if (scope != null) out.add(scope);
+    }
+    return out;
+  } catch (_) {
+    return const <PouchScope>[];
+  }
 }
 
 /// Open the group workspace bag.
