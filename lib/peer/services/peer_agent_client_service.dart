@@ -69,6 +69,7 @@ import 'flow_session_open.dart'
 import 'peer_connection_manager.dart';
 import 'peer_inflight_turn.dart';
 import 'peer_storage_service.dart';
+import 'peer_turn_recovery.dart';
 import 'peer_turn_resume.dart';
 import 'session_runtime_mirror.dart';
 import 'warm_ready_registry.dart';
@@ -1993,6 +1994,15 @@ class _PendingRequest {
   final String userName;
   final String agentName;
   final int startedAtMs;
+
+  /// 用户原始提问（未经 slash 指令展开）。本地判死后开恢复票据时要留一份，
+  /// 万一最终补不回来，能把原文交回输入框而不是凭空丢掉。
+  /// 是否允许把断连续传失败转成恢复票据。仅用户手动的纯文本 DM 为 true；
+  /// 服务侧派发与带附件的消息保留原有失败闭环。
+  final bool allowRecovery;
+
+  /// hydrate 出来的在途回合会按 DB 记录回填，所以不是 final。
+  String promptContent;
   void Function(String chunk)? onChunk;
   void Function(Map<String, dynamic>)? onMetadata;
   void Function(Map<String, dynamic>)? onActionConfirmation;
@@ -2091,6 +2101,8 @@ class _PendingRequest {
     this.userId = '',
     this.userName = '',
     this.agentName = '',
+    this.promptContent = '',
+    this.allowRecovery = false,
     int? startedAtMs,
     this.onChunk,
     this.onActionConfirmation,
@@ -2113,6 +2125,7 @@ class _PendingRequest {
       agentName: agentName,
       receivedLength: receivedLength,
       accumulatedContent: answerContent,
+      promptContent: promptContent,
       partialMessageId: partialMessageId,
       lastToolStatus: lastToolStatus,
       startedAtMs: startedAtMs,
@@ -2168,7 +2181,7 @@ class PeerAgentClientService {
   static const Duration suspendWaitHardCap = Duration(hours: 25);
 
   /// resume_req 发出后对端无应答的容忍时长（旧版本 hub 不支持续传时
-  /// 不会回复），超时按「对端不支持续传」失败，避免无限悬挂。
+  /// 不会回复），超时只把断连续传交给恢复票据，避免无限悬挂。
   static const Duration resumeResponseTimeout = Duration(seconds: 10);
 
   /// 用户发消息时连接不可用（典型：刚切网）主动重连并等待的上限。
@@ -2191,7 +2204,8 @@ class PeerAgentClientService {
   ///
   /// 背景：长任务（Claude Code 回合）跨多次重连时，重连瞬间的噪声/半开竞态会
   /// 偶发吞掉恰好那一帧 resume_req；hub 端从未收到 → 永不回复 → 原实现 10s 后
-  /// 直接判死整个回合并提示「请重新发送」，即使 hub 与任务都还活着。
+  /// 直接判死整个回合并提示「请重新发送」，即使 hub 与任务都还活着；
+  /// 现在改为开恢复票据，自愈补回而不是让用户重发。
   static const int resumeRetryCount = 2;
 
   final _log = LoggerService();
@@ -2470,6 +2484,51 @@ class PeerAgentClientService {
   final _reconcileController = StreamController<String>.broadcast();
   Stream<String> get reconcileRequests => _reconcileController.stream;
 
+  // ── 恢复票据：本地判死但远端可能仍有结果的回合 ──────────────────────────
+
+  /// requestId → 恢复票据。落盘在 `peer_turn_recovery`，跨进程重启存活。
+  final Map<String, PeerRecoveryTicket> _recoveryTickets = {};
+
+  /// 正在跑一次恢复尝试的 requestId，防止 5s 定时器叠加同一个票据。
+  final Set<String> _recoveryInFlight = <String>{};
+
+  /// 最终没补回来的票据：聊天页重新打开时据此给一次「可手动重发」提示。
+  /// 不写聊天历史；上限 50 条，用户点重发后由 [dismissRecoveryFailure] 撤掉。
+  final Map<String, PeerRecoveryTicket> _recoveryFailures = {};
+
+  /// 交接中 requestId → channelId，供 cancelInflightTurnsForChannel 精确拦截。
+  final Map<String, String> _handoffChannels = <String, String>{};
+
+  /// 判死交接期间（await 落盘中）用户点了停止：记下 requestId，交接完成后
+  /// 不再开票据，直接按普通失败收尾。
+  final Set<String> _handoffCancelled = <String>{};
+
+  Timer? _recoveryTimer;
+  bool _recoveryDriverStarted = false;
+
+  /// 瞬时 UI 状态：recovering / recovered / failed。都不写聊天历史。
+  final _recoveryController =
+      StreamController<PeerTurnRecoveryEvent>.broadcast();
+  Stream<PeerTurnRecoveryEvent> get recoveryEvents =>
+      _recoveryController.stream;
+
+  /// 聊天页打开时用它补当前状态（broadcast 流不回放历史事件）。
+  /// 一个频道可能同时有多张票据（主机允许「一条在跑 + 若干排队」），失败态
+  /// 不能被后一张票据挤掉。
+  List<PeerTurnRecoveryEvent> recoveryStatesFor(String channelId) => [
+        for (final ticket in _recoveryFailures.values)
+          if (ticket.channelId == channelId)
+            PeerTurnRecoveryEvent(PeerTurnRecoveryPhase.failed, ticket),
+        for (final ticket in _recoveryTickets.values)
+          if (ticket.channelId == channelId)
+            PeerTurnRecoveryEvent(PeerTurnRecoveryPhase.recovering, ticket),
+      ];
+
+  PeerTurnRecoveryEvent? recoveryStateFor(String channelId) {
+    final states = recoveryStatesFor(channelId);
+    return states.isEmpty ? null : states.first;
+  }
+
   /// 缓存真正写入之后发出。`kind` 用 [PeerAgentMetaKind] 的常量。
   /// 删除 agent 时按 kind 各发一条，打开着的页面就能清掉对应入口。
   /// 这是单例上的长期流，[stop] 不关闭它。
@@ -2568,7 +2627,10 @@ class PeerAgentClientService {
 
     // 对已连接的 peer 立即拉取一次列表，并清理已删除配对的残留 agent。
     await _reconcileDeletions();
+    // 先装票据再装在途回合：hydrate 时会跳过「已有票据」的残留 in-flight 行。
+    await _hydrateRecoveryTickets();
     await _hydratePersistedTurns();
+    _startRecoveryDriver();
     if (_pending.isEmpty) {
       _handlersReadyForResume = true;
     }
@@ -2581,6 +2643,15 @@ class PeerAgentClientService {
   void stop() {
     _running = false;
     _handlersReadyForResume = false;
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+    _recoveryDriverStarted = false;
+    _recoveryTickets.clear();
+    _recoveryInFlight.clear();
+    _recoveryFailures.clear();
+    _handoffCancelled.clear();
+    // 失败态也清内存：state=failed 已落盘，下次 start() 会重新 hydrate，
+    // 不清理会跨账号/重建库把上一个账号的提示带过来。
     _commandsFreshThisConnection.clear();
     _commandsFreshPeer.clear();
     _pendingSoulText.clear();
@@ -2734,6 +2805,47 @@ class PeerAgentClientService {
     String? runtimeTurnId,
   }) async {
     if (channelId.isEmpty) return;
+    // 交接中的回合已从 _pending 摘出，但仍属于这一频道；点停止时也要拦住，
+    // 否则 DB await 结束后协程会无视取消继续开票据。
+    for (final entry in _handoffChannels.entries.toList()) {
+      if (entry.value == channelId) _handoffCancelled.add(entry.key);
+    }
+    // 用户主动停了这一会话：已经判死、还在补回的票据也一并作废。
+    // 主机那条回合可能仍在跑，必须补发 agent_cancel，否则普通 syncHistory
+    // 仍会把它写进 transcript 的回复镜像回来。
+    Future<void> sendCancel(String peerId, String requestId) async {
+      final frame = <String, dynamic>{
+        'type': 'agent_cancel',
+        'request_id': requestId,
+      };
+      final override = debugSendControlOverride;
+      if (override != null) {
+        await override(peerId, frame);
+        return;
+      }
+      await PeerConnectionManager.instance.sendControl(peerId, frame);
+    }
+    for (final ticket in _recoveryTickets.values.toList()) {
+      if (ticket.channelId != channelId) continue;
+      _recoveryTickets.remove(ticket.requestId);
+      _recoveryInFlight.remove(ticket.requestId);
+      _handoffCancelled.remove(ticket.requestId);
+      unawaited(sendCancel(ticket.peerId, ticket.requestId));
+      unawaited(_deleteRecoveryTicket(ticket.requestId));
+      _recoveryController.add(PeerTurnRecoveryEvent(
+        PeerTurnRecoveryPhase.cancelled,
+        ticket,
+      ));
+    }
+    for (final entry in _recoveryFailures.entries.toList()) {
+      if (entry.value.channelId != channelId) continue;
+      _recoveryFailures.remove(entry.key);
+      unawaited(_deleteRecoveryTicket(entry.key));
+      _recoveryController.add(PeerTurnRecoveryEvent(
+        PeerTurnRecoveryPhase.cancelled,
+        entry.value,
+      ));
+    }
     final mirror = getIt.isRegistered<SessionRuntimeMirror>()
         ? getIt<SessionRuntimeMirror>()
         : null;
@@ -3101,6 +3213,7 @@ class PeerAgentClientService {
     String sessionId = '',
     String localAgentId = '',
     bool suspended = false,
+    bool allowRecovery = false,
     Map<String, dynamic>? agentChatFrame,
   }) {
     final p = _PendingRequest(
@@ -3109,6 +3222,7 @@ class PeerAgentClientService {
       channelId: channelId,
       sessionId: sessionId,
       localAgentId: localAgentId,
+      allowRecovery: allowRecovery,
     );
     p.agentChatFrame = agentChatFrame;
     if (suspended) {
@@ -3184,7 +3298,42 @@ class PeerAgentClientService {
     for (final peerId in PeerConnectionManager.instance.connectedPeerIds) {
       unawaited(_resumeSuspendedTurns(peerId));
     }
+    if (_recoveryTickets.isNotEmpty) unawaited(_runRecoveryCycle());
   }
+
+  // ── Test seams for recovery tickets ────────────────────────────────────
+
+  @visibleForTesting
+  int get debugRecoveryTicketCount => _recoveryTickets.length;
+
+  @visibleForTesting
+  PeerRecoveryTicket? debugRecoveryTicket(String requestId) =>
+      _recoveryTickets[requestId];
+
+  @visibleForTesting
+  Future<void> debugFinishRecovery(
+    String requestId, {
+    required bool recovered,
+  }) async {
+    final ticket = _recoveryTickets[requestId];
+    if (ticket == null) return;
+    await _finishRecovery(ticket, recovered: recovered);
+  }
+
+  @visibleForTesting
+  void debugClearRecoveryForTest() {
+    _recoveryTickets.clear();
+    _recoveryInFlight.clear();
+    _recoveryFailures.clear();
+    _handoffCancelled.clear();
+  }
+
+  /// 单测里替代 sqflite：返回 false 可以验证「落盘失败必须退回普通失败」。
+  @visibleForTesting
+  Future<bool> Function(PeerRecoveryTicket)? debugPersistRecoveryTicketOverride;
+
+  @visibleForTesting
+  Future<bool> Function(String)? debugDeleteRecoveryTicketOverride;
 
   Future<void> _hydratePersistedTurns() async {
     List<PeerInflightTurnRecord> rows;
@@ -3213,6 +3362,14 @@ class PeerAgentClientService {
         await _storage.deleteInflightTurn(rec.requestId);
         continue;
       }
+      // 同一回合不应该既在 _pending 里等、又有恢复票据在补回。进程可能在
+      // 「删 in-flight 行」和「插票据行」之间被杀而留下两条；以票据为准，
+      // 否则下次挂起超时会用一张新票据覆盖掉已有退避进度与原文。
+      if (_recoveryTickets.containsKey(rec.requestId) ||
+          _recoveryFailures.containsKey(rec.requestId)) {
+        await _storage.deleteInflightTurn(rec.requestId);
+        continue;
+      }
       if (_pending.containsKey(rec.requestId)) continue;
       final pending = _PendingRequest(
         peerId: rec.peerId,
@@ -3228,6 +3385,7 @@ class PeerAgentClientService {
       );
       pending.receivedLength = rec.receivedLength;
       pending.answerContent = rec.accumulatedContent;
+      pending.promptContent = rec.promptContent;
       pending.partialMessageId = rec.partialMessageId;
       pending.lastToolStatus = rec.lastToolStatus;
       pending.suspendedSince =
@@ -3388,6 +3546,12 @@ class PeerAgentClientService {
     required String peerId,
     required String remoteAgentId,
     required String message,
+
+    /// 未经 slash 指令展开的用户原文。只在恢复最终失败时用来回填输入框。
+    String? originalMessage,
+
+    /// 仅用户手动的纯文本 DM 允许「不写历史 + 恢复票据」。
+    bool allowRecovery = false,
     String? sessionId,
     List<AttachmentData>? attachments,
     List<Map<String, dynamic>>? history,
@@ -3461,6 +3625,8 @@ class PeerAgentClientService {
       userId: userId ?? '',
       userName: userName ?? '',
       agentName: agentName ?? '',
+      promptContent: originalMessage ?? message,
+      allowRecovery: allowRecovery,
       onChunk: onChunk,
       onActionConfirmation: onActionConfirmation,
       onForm: onForm,
@@ -3713,6 +3879,472 @@ class PeerAgentClientService {
     }
   }
 
+  // ── 恢复票据：判死 → 落票据 → 按退避补回 ────────────────────────────────
+
+  /// 落盘结果必须参与「是否可恢复」的判定：写不进去却按可恢复收尾，
+  /// 用户既看不到错误消息、原文也没回输入框，进程一退就全丢。
+  Future<bool> _persistRecoveryTicket(PeerRecoveryTicket ticket) async {
+    final override = debugPersistRecoveryTicketOverride;
+    if (override != null) return await override(ticket);
+    try {
+      await _storage.upsertRecoveryTicket(ticket);
+      return true;
+    } catch (e) {
+      _log.warning(
+        'persist recovery ticket ${ticket.requestId} failed: $e',
+        tag: _tag,
+      );
+      return false;
+    }
+  }
+
+  Future<void> _deleteRecoveryTicket(String requestId) async {
+    final override = debugDeleteRecoveryTicketOverride;
+    if (override != null) {
+      await override(requestId);
+      return;
+    }
+    try {
+      await _storage.deleteRecoveryTicket(requestId);
+    } catch (e) {
+      _log.warning('delete recovery ticket $requestId failed: $e', tag: _tag);
+    }
+  }
+
+  Future<void> _hydrateRecoveryTickets() async {
+    List<PeerRecoveryTicket> rows;
+    try {
+      rows = await _storage.loadAllRecoveryTickets();
+    } catch (e) {
+      _log.warning('hydrate recovery tickets failed: $e', tag: _tag);
+      return;
+    }
+    final now = DateTime.now();
+    for (final ticket in rows) {
+      // 进程重启后内存里没有这条归属，主机补发的交互卡会找不到目标 peer。
+      _requestAgents[ticket.requestId] = (
+        peerId: ticket.peerId,
+        remoteAgentId: ticket.remoteAgentId,
+      );
+      if (!ticket.isActionable ||
+          (ticket.state != kPeerRecoveryStateRecovering &&
+              ticket.state != kPeerRecoveryStateFailed)) {
+        await _deleteRecoveryTicket(ticket.requestId);
+        continue;
+      }
+      // 降级/旧备份残留，或回复在票据判失败之后才落库：先查本地是否已有
+      // 这条助手行。无论 state 是 recovering 还是 failed，命中即按补回成功
+      // 收口，否则会一直弹「没能补回」并诱导重复提问。
+      var alreadyRecovered = false;
+      try {
+        alreadyRecovered = await _db
+                .getMessageById(peerhistAgentMessageId(ticket.requestId)) !=
+            null;
+      } catch (_) {}
+      if (alreadyRecovered) {
+        await _deleteRecoveryTicket(ticket.requestId);
+        _recoveryFailures.remove(ticket.requestId);
+        _reconcileController
+            .add('${ticket.peerId}::${ticket.remoteAgentId}');
+        _recoveryController.add(PeerTurnRecoveryEvent(
+          PeerTurnRecoveryPhase.recovered,
+          ticket,
+        ));
+        continue;
+      }
+      if (ticket.isFailed) {
+        _recoveryFailures[ticket.requestId] = ticket;
+        continue;
+      }
+      if (isPeerRecoveryTicketExpired(ticket, now: now)) {
+        await _markRecoveryFailed(ticket);
+        continue;
+      }
+      _recoveryTickets[ticket.requestId] = ticket;
+    }
+    await _trimRecoveryFailures();
+    if (_recoveryTickets.isNotEmpty || _recoveryFailures.isNotEmpty) {
+      _log.info(
+        'hydrated ${_recoveryTickets.length} recovery ticket(s), '
+        '${_recoveryFailures.length} failed',
+        tag: _tag,
+      );
+    }
+  }
+
+  /// 失败态上限 50 条：裁剪内存的同时删落盘行，否则下次冷启动又 hydrate
+  /// 回来重复弹提示。
+  Future<void> _trimRecoveryFailures() async {
+    if (_recoveryFailures.length <= 50) return;
+    final overflow = _recoveryFailures.length - 50;
+    for (final key in _recoveryFailures.keys.take(overflow).toList()) {
+      _recoveryFailures.remove(key);
+      await _deleteRecoveryTicket(key);
+    }
+  }
+
+  /// 失败态必须落盘：用户没点「回填原文」就杀进程，下次冷启动仍要给入口。
+  /// 返回 false 表示写入失败，调用方必须把票据留在待恢复集合里重试。
+  Future<bool> _markRecoveryFailed(PeerRecoveryTicket ticket) async {
+    final failed = ticket.copyWith(state: kPeerRecoveryStateFailed);
+    if (!await _persistRecoveryTicket(failed)) return false;
+    _recoveryFailures[ticket.requestId] = failed;
+    await _trimRecoveryFailures();
+    return true;
+  }
+
+  void _startRecoveryDriver() {
+    if (_recoveryDriverStarted) return;
+    _recoveryDriverStarted = true;
+    // 票据自己带 nextAttemptAtMs 退避，定时器只负责按固定节拍扫一遍。
+    // 判死/重连/主机补发终态帧都会额外触发一次即时尝试。
+    _recoveryTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      unawaited(_runRecoveryCycle());
+    });
+    unawaited(_runRecoveryCycle());
+  }
+
+  Future<void> _runRecoveryCycle() async {
+    if (_recoveryTickets.isEmpty) return;
+    for (final requestId in _recoveryTickets.keys.toList()) {
+      unawaited(_runRecoveryFor(requestId));
+    }
+  }
+
+  Future<void> _runRecoveryFor(String requestId) async {
+    final ticket = _recoveryTickets[requestId];
+    if (ticket == null ||
+        ticket.isFailed ||
+        _recoveryInFlight.contains(requestId)) return;
+    final now = DateTime.now();
+    // TTL 是硬顶，必须无条件生效：主机长期离线时不能让票据永远停在
+    // recovering，否则「回填原文」入口永远不出现。
+    if (isPeerRecoveryTicketExpired(ticket, now: now)) {
+      await _finishRecovery(ticket, recovered: false);
+      return;
+    }
+    if (now.millisecondsSinceEpoch < ticket.nextAttemptAtMs) return;
+    if (!_peerIsConnected(ticket.peerId)) return;
+
+    final advanced = ticket.copyWith(
+      attempts: ticket.attempts + 1,
+      nextAttemptAtMs: now.millisecondsSinceEpoch +
+          peerRecoveryRetryDelay(ticket.attempts).inMilliseconds,
+    );
+    _recoveryTickets[requestId] = advanced;
+    unawaited(_persistRecoveryTicket(advanced));
+    // 低频重放一次 recovering：期间若有别的 toast 顶掉持久提示，聊天页
+    // 会按 owner 重新显示。只放队列里的第一张，避免多张票据互相抢 toast。
+    if (advanced.attempts % 10 == 0 &&
+        _recoveryTickets.keys.first == requestId) {
+      _recoveryController.add(PeerTurnRecoveryEvent(
+        PeerTurnRecoveryPhase.recovering,
+        advanced,
+      ));
+    }
+    _recoveryInFlight.add(requestId);
+    var syncSucceeded = false;
+    try {
+      _log.info(
+        'recovery attempt ${advanced.attempts} requestId=$requestId',
+        tag: _tag,
+      );
+      // 主机侧 turn_resume_frame 是幂等的状态探针；它的应答只用于补交互卡
+      // 与诊断，不参与「是否补回」的判定 —— 判死前发出的旧探针可能带回一帧
+      // 迟到的 lost，靠它收口会砍掉仍在跑的回合。
+      unawaited(_sendRecoveryProbe(advanced));
+      // syncSessions 会把重复的 psess_ 壳收敛成 legacy <sid>；票据里的
+      // channelId 是发送时的字符串，恢复前按当前 DB 重新解析目标频道，
+      // 避免把回复写进一个已被删除/孤儿的 channel。
+      final remoteId =
+          remoteSessionIdFromChannelId(advanced.channelId) ?? advanced.channelId;
+      var targetChannel = advanced.channelId;
+      try {
+        targetChannel = resolveLocalPeerChannelId(
+          remoteId,
+          psessExists:
+              await _db.getChannelById(syncedPeerChannelId(remoteId)) != null,
+          legacyExists: await _db.getChannelById(remoteId) != null,
+        );
+      } catch (e) {
+        _log.warning(
+          'resolve recovery channel failed requestId=$requestId: $e',
+          tag: _tag,
+        );
+      }
+      try {
+        final written = await syncHistory(
+          peerId: advanced.peerId,
+          remoteAgentId: advanced.remoteAgentId,
+          localAgentId: advanced.localAgentId,
+          agentName: advanced.agentName,
+          channelId: targetChannel,
+          userId: advanced.userId,
+          userName: advanced.userName,
+        );
+        syncSucceeded = written >= 0;
+      } catch (e) {
+        _log.warning(
+          'recovery sync failed requestId=$requestId: $e',
+          tag: _tag,
+        );
+      }
+      // 主机把助手消息 id 铸成 peerhist_<requestId>；增量同步落库后这条行
+      // 在不在，就是「回复已补回」的判据。幂等，不会插第二条气泡。
+      bool recovered = false;
+      try {
+        recovered = await _db
+                .getMessageById(peerhistAgentMessageId(requestId)) !=
+            null;
+      } catch (e) {
+        // 本地库不可用不能当作「远端没有回复」。
+        syncSucceeded = false;
+        _log.warning('recovery DB lookup failed requestId=$requestId: $e',
+            tag: _tag);
+      }
+      if (recovered) {
+        await _finishRecovery(advanced, recovered: true);
+        return;
+      }
+      // 第一次「同步成功但远端还没有回复」才是宽限期起点；落盘保存，
+      // 这样手机离线再久、进程重启也不会把等待时间算错。
+      var current = _recoveryTickets[requestId] ?? advanced;
+      if (syncSucceeded && current.firstMissAtMs <= 0) {
+        current = current.copyWith(firstMissAtMs: now.millisecondsSinceEpoch);
+        _recoveryTickets[requestId] = current;
+        unawaited(_persistRecoveryTicket(current));
+      }
+      if (peerRecoveryShouldGiveUp(
+        syncSucceeded: syncSucceeded,
+        hostActive: current.hostActive,
+        now: DateTime.now(),
+        firstMissAtMs: current.firstMissAtMs,
+      )) {
+        await _finishRecovery(current, recovered: false);
+      }
+    } catch (e) {
+      _log.warning(
+        'recovery attempt failed requestId=$requestId: $e',
+        tag: _tag,
+      );
+    } finally {
+      _recoveryInFlight.remove(requestId);
+    }
+  }
+
+  Future<void> _sendRecoveryProbe(PeerRecoveryTicket ticket) async {
+    final frame = <String, dynamic>{
+      'type': 'agent_turn_resume_req',
+      'request_id': ticket.requestId,
+      'known_content_length': ticket.receivedLength,
+    };
+    final override = debugSendControlOverride;
+    if (override != null) {
+      await override(ticket.peerId, frame);
+      return;
+    }
+    await PeerConnectionManager.instance.sendControl(
+      ticket.peerId,
+      frame,
+      waitForReconnect: _controlReconnectWait,
+    );
+  }
+
+  Future<void> _finishRecovery(
+    PeerRecoveryTicket ticket, {
+    required bool recovered,
+  }) async {
+    final requestId = ticket.requestId;
+    if (!_recoveryTickets.containsKey(requestId)) return;
+    _recoveryTickets.remove(requestId);
+    _recoveryInFlight.remove(requestId);
+    _handoffCancelled.remove(requestId);
+    if (recovered) {
+      await _deleteRecoveryTicket(requestId);
+      _recoveryFailures.remove(requestId);
+      _log.info('recovery succeeded requestId=$requestId', tag: _tag);
+      // 聊天页可能没订阅恢复流，但一定订阅了 reconcileRequests。
+      _reconcileController
+          .add('${ticket.peerId}::${ticket.remoteAgentId}');
+    } else {
+      // 失败态落盘，别只放内存：进程被杀后仍要能给用户一次「回填原文」。
+      if (!await _markRecoveryFailed(ticket)) {
+        // 写不进去就把票据放回待恢复集合，下一节拍重试；此刻不能发
+        // failed 事件，否则用户点了「回填原文」后失败态会随进程消失。
+        _recoveryTickets[requestId] = ticket;
+        _log.warning(
+          'recovery failed-state persist failed requestId=$requestId — '
+          'keeping ticket for retry',
+          tag: _tag,
+        );
+        return;
+      }
+      _log.warning('recovery gave up requestId=$requestId', tag: _tag);
+    }
+    _recoveryController.add(PeerTurnRecoveryEvent(
+      recovered
+          ? PeerTurnRecoveryPhase.recovered
+          : PeerTurnRecoveryPhase.failed,
+      ticket,
+    ));
+  }
+
+  /// 用户点了「回填原文」并成功回填后才撤掉失败态与落盘记录。
+  Future<void> dismissRecoveryFailure(String requestId) async {
+    if (!_recoveryFailures.containsKey(requestId)) return;
+    _recoveryFailures.remove(requestId);
+    await _deleteRecoveryTicket(requestId);
+  }
+
+  /// 本地判死但远端可能仍有结果：不写聊天历史，改开一张可持久化的票据。
+  /// 先插票据、再删在途行：进程若在两次 DB 操作之间被杀，宁可两行都在
+  /// （hydrate 会跳过 in-flight 行），也不能两行都不在。
+  Future<void> _failTurnAsRecoverable(
+    String requestId,
+    _PendingRequest p, {
+    required String reason,
+    bool closeCards = false,
+  }) async {
+    _stopCatchUp(p);
+    // 服务侧派发 / 带附件 / 无锚点的回合不走恢复票据，沿用普通失败
+    // （系统消息 + 原文与附件一起回填输入框）。
+    if (!p.allowRecovery) {
+      _pending.remove(requestId);
+      _clearPersistedTurn(requestId);
+      _markReconcileNeeded(requestId);
+      _closeCardsOfRequest(requestId, 'turn_ended');
+      if (!p.completer.isCompleted) {
+        p.completer
+            .completeError(Exception('消息未能送达主机，请重新发送'));
+      }
+      return;
+    }
+    _handoffChannels[requestId] = p.channelId;
+    bool opened = false;
+    try {
+      opened = await _openRecoveryTicket(
+        requestId,
+        p,
+        reason: reason,
+        autoStart: false,
+      );
+    } finally {
+      _handoffChannels.remove(requestId);
+    }
+    final cancelled = _handoffCancelled.remove(requestId);
+    if (cancelled && opened) {
+      final ticket = _recoveryTickets.remove(requestId);
+      if (ticket != null) {
+        await _deleteRecoveryTicket(requestId);
+        _recoveryController.add(PeerTurnRecoveryEvent(
+          PeerTurnRecoveryPhase.cancelled,
+          ticket,
+        ));
+      }
+      opened = false;
+    }
+    _pending.remove(requestId);
+    _persistTimers.remove(requestId)?.cancel();
+    if (opened) {
+      try {
+        await _storage.deleteInflightTurn(requestId);
+      } catch (e) {
+        _log.warning('clear inflight turn $requestId failed: $e', tag: _tag);
+      }
+      if (_recoveryDriverStarted) unawaited(_runRecoveryFor(requestId));
+    } else {
+      _clearPersistedTurn(requestId);
+    }
+    if (closeCards) {
+      _closeCardsOfRequest(requestId, 'turn_ended');
+      unawaited(_persistTurnCardsClosed(p, requestId, 'turn_ended'));
+    }
+    for (final e in _approvalToRequest.entries.toList()) {
+      if (e.value == requestId) _approvalToRequest.remove(e.key);
+    }
+    _markReconcileNeeded(requestId);
+    _log.warning(
+      'turn judged recoverable requestId=$requestId reason=$reason '
+      'opened=$opened',
+      tag: 'PeerApproval',
+    );
+    if (!p.completer.isCompleted) {
+      p.completer.completeError(opened
+          ? PeerTurnRecoverableException(
+              requestId: requestId,
+              reason: reason,
+            )
+          : Exception('消息未能送达主机，请重新发送'));
+    }
+  }
+
+  /// 返回 false 表示「自愈不成立」，调用方必须退回普通失败
+  /// （系统消息 + 回填输入框），否则用户既没有回复也没有任何失败痕迹。
+  Future<bool> _openRecoveryTicket(
+    String requestId,
+    _PendingRequest p, {
+    required String reason,
+    bool autoStart = true,
+  }) async {
+    if (requestId.isEmpty) return false;
+    if (_recoveryTickets.containsKey(requestId)) return true;
+    var prompt = p.promptContent;
+    if (prompt.isEmpty && p.userMessageId.isNotEmpty) {
+      // 老版本落下的 in-flight 行没有 prompt_content：按用户消息 id 兜底，
+      // 别让「回填原文」交回一段空文本。
+      try {
+        final row = await _db.getMessageById(p.userMessageId);
+        prompt = row?['content'] as String? ?? '';
+      } catch (_) {}
+    }
+    final ticket = PeerRecoveryTicket(
+      requestId: requestId,
+      peerId: p.peerId,
+      remoteAgentId: p.remoteAgentId,
+      localAgentId: p.localAgentId,
+      channelId: p.channelId,
+      sessionId: p.sessionId,
+      userMessageId: p.userMessageId,
+      userId: p.userId,
+      userName: p.userName,
+      agentName: p.agentName,
+      receivedLength: p.receivedLength,
+      promptContent: prompt,
+      // 跨进程重启后 heardFromHost 是内存态，用已收正文长度 / 累积内容
+      // 兜底推定主机曾经活跃，避免长任务被短宽限期提前判死。
+      hostActive: p.heardFromHost ||
+          p.receivedLength > 0 ||
+          p.answerContent.isNotEmpty,
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    if (!ticket.isActionable) {
+      _log.warning(
+        'skip recovery ticket requestId=$requestId: no channel/agent anchor',
+        tag: _tag,
+      );
+      return false;
+    }
+    if (!await _persistRecoveryTicket(ticket)) return false;
+    _recoveryTickets[requestId] = ticket;
+    _recoveryFailures.remove(requestId);
+    _requestAgents[requestId] = (
+      peerId: p.peerId,
+      remoteAgentId: p.remoteAgentId,
+    );
+    _log.info(
+      'opened recovery ticket requestId=$requestId reason=$reason',
+      tag: _tag,
+    );
+    _recoveryController.add(PeerTurnRecoveryEvent(
+      PeerTurnRecoveryPhase.recovering,
+      ticket,
+    ));
+    if (autoStart && _recoveryDriverStarted) {
+      unawaited(_runRecoveryFor(requestId));
+    }
+    return true;
+  }
+
   /// Shared timeout path: drop the pending entry so late frames are ignored,
   /// tell the remote to abort so its side does not keep running, and fail
   /// the future.
@@ -3722,19 +4354,27 @@ class PeerAgentClientService {
     required bool duringApproval,
     bool duringSuspend = false,
   }) {
-    final p = _pending.remove(requestId);
+    final p = _pending[requestId];
     if (p == null || p.completer.isCompleted) return;
+    if (duringSuspend) {
+      // 挂起 25h 后本地不再等，但主机侧的 turn 可能已经跑完并保留结果。
+      // 不发 cancel（断连期间也到不了）、不写失败消息，交给恢复票据补回。
+      _log.warning(
+        'chat timeout requestId=$requestId duringSuspend=true — '
+        'handing over to recovery ticket',
+        tag: 'PeerApproval',
+      );
+      unawaited(_failTurnAsRecoverable(requestId, p,
+          reason: 'suspend_timeout'));
+      return;
+    }
+    _pending.remove(requestId);
     _stopCatchUp(p);
     _clearPersistedTurn(requestId);
     unawaited(PeerConnectionManager.instance.sendControl(peerId, {
       'type': 'agent_cancel',
       'request_id': requestId,
     }));
-    if (duringSuspend) {
-      // 断连期间 cancel 到不了对端 —— hub 侧的 turn 会继续跑完并保留结果。
-      // 登记下来，重连后用历史同步把结果补回对话。
-      _markReconcileNeeded(requestId);
-    }
     for (final entry in _approvalToRequest.entries.toList()) {
       if (entry.value == requestId) {
         _approvalToRequest.remove(entry.key);
@@ -3747,12 +4387,10 @@ class PeerAgentClientService {
     );
     p.completer.completeError(
       TimeoutException(
-        duringSuspend
-            ? '重连超时，对话中断'
-            : duringApproval
-                ? '审批等待超时，请重新发送消息'
-                : '对端 agent 响应超时（${chatTimeout.inSeconds}s）',
-        duringSuspend ? suspendWaitHardCap : chatTimeout,
+        duringApproval
+            ? '审批等待超时，请重新发送消息'
+            : '对端 agent 响应超时（${chatTimeout.inSeconds}s）',
+        chatTimeout,
       ),
     );
   }
@@ -10699,11 +11337,23 @@ class PeerAgentClientService {
     _finishPending(requestId, data);
   }
 
-  void _onError(Map<String, dynamic> data) {
+  void _onError(Map<String, dynamic> data, {bool recoverable = false}) {
     final requestId = data['request_id'] as String?;
     if (requestId == null) return;
-    final p = _pending.remove(requestId);
+    final p = _pending[requestId];
     if (p == null || p.completer.isCompleted) return;
+    if (recoverable) {
+      // 主机受理过这条 turn（lost/expired），结果可能仍在远端 transcript。
+      // 不写失败消息、不诱导重发，交给恢复票据自愈。
+      unawaited(_failTurnAsRecoverable(
+        requestId,
+        p,
+        reason: data['message'] as String? ?? 'resume_miss',
+        closeCards: true,
+      ));
+      return;
+    }
+    _pending.remove(requestId);
     _stopCatchUp(p);
     _clearPersistedTurn(requestId);
     _closeCardsOfRequest(requestId, 'turn_ended');
@@ -10813,6 +11463,8 @@ class PeerAgentClientService {
         unawaited(_resumeSuspendedTurns(event.peerId));
       }
       _flushReconcileHints(event.peerId);
+      // 重连是最有可能补回结果的时刻，别等下一个 5s 节拍。
+      if (_recoveryTickets.isNotEmpty) unawaited(_runRecoveryCycle());
     } else if (event.type == PeerConnectionEventType.disconnected) {
       _dropFreshCommands(event.peerId);
       _suspendPendingForPeer(event.peerId);
@@ -10841,7 +11493,7 @@ class PeerAgentClientService {
   /// Peer 断连时把在途 turn 挂起（suspended）而不是判死：hub 侧的 turn 在
   /// peer 级注册表里存活（输出路由到「当前活连接」），重连后经
   /// `agent_turn_resume_req` 按 receivedLength 断点续传。只有重连超过
-  /// [suspendWaitHardCap] 仍无望时才由看门狗判失败。
+  /// [suspendWaitHardCap] 仍无望时才由看门狗交给恢复票据补回。
   void _suspendPendingForPeer(String peerId) {
     var count = 0;
     for (final p in _pending.values) {
@@ -11150,7 +11802,7 @@ class PeerAgentClientService {
   /// 单次 resume 应答看门狗。应答到达（[_onTurnResumeResp] 复位
   /// resumeInFlight）或连接再次断开（[suspend] 复位 resumeInFlight）后自行
   /// 退役；无应答则重发 resume_req（帧可能被重连竞态吞掉，hub 端幂等），
-  /// 重试耗尽仍无应答才按「对端不支持续传」判失败。
+  /// 重试耗尽后开恢复票据，不再按「对端不支持续传」判死。
   void _watchResumeResponse(
     String peerId,
     String requestId,
@@ -11201,21 +11853,16 @@ class PeerAgentClientService {
         cur.resumeBaseLength = null;
         return;
       }
-      // 重试耗尽（含旧 hub 完全不响应 resume_req）→ 明确失败。
-      _pending.remove(requestId);
-      _clearPersistedTurn(requestId);
-      for (final e in _approvalToRequest.entries.toList()) {
-        if (e.value == requestId) _approvalToRequest.remove(e.key);
-      }
+      // 重试耗尽（旧 hub 不响应 resume_req，或重连竞态把三帧都吞了）。
+      // 本地不再等，但主机那条 turn 很可能还在跑：不写失败消息、不提示
+      // 重发，改由恢复票据按退避周期从远端 transcript 把结果补回来。
       _log.warning(
         'resume requestId=$requestId timed out after $resumeRetryCount '
-        'retries — peer hub does not support turn resume or link lost it',
+        'retries — handing over to recovery ticket',
         tag: 'PeerApproval',
       );
-      _markReconcileNeeded(requestId);
-      cur.completer.completeError(
-        Exception('对端不支持断点续传或任务已丢失，请重新发送'),
-      );
+      await _failTurnAsRecoverable(requestId, cur,
+          reason: 'resume_no_answer');
     });
   }
 
@@ -11260,13 +11907,29 @@ class PeerAgentClientService {
     // 先补交互卡。帧在生成时只发过一次，断线那一下就丢了，续传带回的这张
     // 可能是唯一的机会。放在 `_pending` 判空之前 —— turn 恰好刚被清掉时，
     // 卡片更需要走孤儿路径而不是被一起丢掉。
-    final peerForInteraction =
-        _pending[requestId]?.peerId ?? _requestAgents[requestId]?.peerId;
+    final recoveryTicket = _recoveryTickets[requestId];
+    // 先补交互卡。帧在生成时只发过一次，断线那一下就丢了，续传带回的这张
+    // 可能是唯一的机会。放在 `_pending` 判空之前 —— turn 恰好刚被清掉时，
+    // 卡片更需要走孤儿路径而不是被一起丢掉。
+    final peerForInteraction = _pending[requestId]?.peerId ??
+        _requestAgents[requestId]?.peerId ??
+        recoveryTicket?.peerId ??
+        fromPeerId;
     if (peerForInteraction != null) {
       _redispatchPendingInteraction(
         peerForInteraction,
         data['pending_interaction'],
       );
+    }
+    if (recoveryTicket != null) {
+      // 主机补发的终态帧到达时，给这一轮一次历史对账机会（聊天页订阅了
+      // reconcileRequests）。不据此重跑恢复尝试：主机对已终态回合必回
+      // done/error，即时重跑会形成无退避的自激循环。
+      final status = data['status'] as String? ?? '';
+      if (status == 'done' || status == 'error') {
+        _reconcileController.add(
+            '${recoveryTicket.peerId}::${recoveryTicket.remoteAgentId}');
+      }
     }
     final p = _pending[requestId];
     if (p == null) {
@@ -11345,10 +12008,13 @@ class PeerAgentClientService {
           tag: 'PeerApproval',
         );
         _markReconcileNeeded(requestId);
-        _onError({
-          'request_id': requestId,
-          'message': '任务已结束，结果正在从历史记录补回',
-        });
+        _onError(
+          {
+            'request_id': requestId,
+            'message': '任务已结束，结果正在从历史记录补回',
+          },
+          recoverable: true,
+        );
         break;
       case 'lost':
       default:
@@ -11385,11 +12051,21 @@ class PeerAgentClientService {
         );
         // 结果可能已落进远端 transcript，登记 reconcile 由历史同步补回。
         _markReconcileNeeded(requestId);
-        _onError({
-          'request_id': requestId,
-          'message':
-              p.heardFromHost ? '与主机断开太久，任务状态已丢失；如无回复请重新发送' : '消息未能送达主机，请重新发送',
-        });
+        // 主机用 retryable 区分两种 lost：true = 从没受理过，这条消息根本
+        // 没送到，必须走普通失败 + 回填输入框；false = 受理过但记录被重启/
+        // 清理，结果仍可能留在远端 transcript，才交给恢复票据自愈。
+        // 不用 heardFromHost 推断：session_ack 之类的帧只能证明收到过一帧，
+        // 不能证明主机还有这条回合。
+        final hostHadTurn = retryable == false;
+        _onError(
+          {
+            'request_id': requestId,
+            'message': p.heardFromHost
+                ? '与主机断开太久，任务状态已丢失；如无回复请重新发送'
+                : '消息未能送达主机，请重新发送',
+          },
+          recoverable: hostHadTurn,
+        );
         break;
     }
   }

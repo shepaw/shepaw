@@ -23,6 +23,7 @@ import '../../peer/pouch_turn_relay.dart';
 import '../session/session_slash_commands.dart';
 import '../../peer/services/peer_agent_client_service.dart';
 import '../../peer/services/peer_inflight_turn.dart';
+import '../../peer/services/peer_turn_recovery.dart';
 import 'message_implicit_prompt.dart';
 import 'stream_content_splitter.dart';
 import 'streaming_flush_helper.dart';
@@ -690,6 +691,10 @@ class AgentMessagingService {
     void Function(Map<String, dynamic> metadata)? onMessageMetadata,
     void Function(Map<String, dynamic> historyRequestData)? onRequestHistory,
     CliApprovalHandler? onOsToolConfirmation,
+    /// 只有用户手动发的纯文本 DM 才启用「断连不写历史、恢复票据补回」。
+    /// 服务侧派发（She / 定时任务 / 玉简唤醒）和带附件的消息一律保持原有
+    /// 失败闭环：它们有各自的编排状态机，补回结果无法可靠回灌。
+    bool allowTurnRecovery = false,
     ACPCancellationToken? acpCancellationToken,
     List<AttachmentData>? attachments,
     Message? existingUserMessage,
@@ -843,6 +848,7 @@ class AgentMessagingService {
           onReconnecting: onReconnecting,
           deferredTurn: deferredTurn,
           onHostQueued: onHostQueued,
+          allowTurnRecovery: allowTurnRecovery,
         );
       } else if (agent.protocol == ProtocolType.acp) {
         // ACP 是已废弃的直连协议：它唯一的服务方（agent-bridge）已下线，主机
@@ -941,19 +947,30 @@ class AgentMessagingService {
         _userStoppedChannels.remove(channelId);
       }
 
-      // Create error message
-      final errorMessage = Message(
-        id: _uuid.v4(),
-        content: 'Error: Failed to send message to ${agent.name}. Details: $e',
-        timestampMs: DateTime.now().millisecondsSinceEpoch,
-        from: MessageFrom(
-          id: 'system',
-          type: 'system',
-          name: 'System',
-        ),
-        type: MessageType.system,
-      );
-      await saveMessageToChannel(errorMessage, agent.id, channelId: channelId);
+      // 传输层可恢复失败（断连续传看门狗 / 主机受理过但记录被清）：
+      // 结果通常还在主机上，恢复票据会按退避周期从远端 transcript 补回。
+      // 这类抖动是过程状态，不是对话内容 —— 不写系统消息，否则回复补回后
+      // 聊天里会永久挂着一条「失败，请重新发送」，还诱导重复执行。
+      final recoverable = isRecoverableSendError(e);
+      if (!recoverable) {
+        final errorMessage = Message(
+          id: _uuid.v4(),
+          content: 'Error: Failed to send message to ${agent.name}. Details: $e',
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          from: MessageFrom(
+            id: 'system',
+            type: 'system',
+            name: 'System',
+          ),
+          type: MessageType.system,
+        );
+        await saveMessageToChannel(errorMessage, agent.id, channelId: channelId);
+      } else {
+        LoggerService().info(
+          'recoverable send failure — no system message persisted',
+          tag: 'AgentMessagingService',
+        );
+      }
 
       // Signal the active task that DB save is done (even on error), then clean up
       if (channelId != null) {
@@ -971,15 +988,20 @@ class AgentMessagingService {
           releaseForegroundTask: releaseForegroundTask,
         );
         updateTypingAgentIds();
-        _emitCompletion(
-          channelId: channelId,
-          agent: agent,
-          outcome: AgentTaskOutcome.error,
-          errorMessage: e.toString(),
-        );
+        // 可恢复失败不发终态完成事件：这条流是给派发/编排方闭环用的，
+        // 发一条 error 会把同一频道里无关的 running 派发任务误判成失败。
+        // 用户手动 DM 的 UI 收尾由 send 路径的 catch/finally 完成。
+        if (!recoverable) {
+          _emitCompletion(
+            channelId: channelId,
+            agent: agent,
+            outcome: AgentTaskOutcome.error,
+            errorMessage: e.toString(),
+          );
+        }
       }
-      // Rethrow so ChatController can show a toast; the system message above
-      // remains for in-thread history.
+      // Rethrow so ChatController can decide the UI reaction; recoverable
+      // failures show a transient recovery hint instead of an error toast.
       rethrow;
     }
   }
@@ -1157,6 +1179,7 @@ class AgentMessagingService {
     void Function(int attempt, int total)? onReconnecting,
     bool deferredTurn = false,
     void Function()? onHostQueued,
+    bool allowTurnRecovery = false,
   }) async {
     final sourcePeerId = agent.sourcePeerId;
     final sourceRemoteAgentId = agent.remoteAgentId;
@@ -1285,6 +1308,8 @@ class AgentMessagingService {
         // stale hints, resolve the uploaded file ids itself, and persist a
         // clean bubble.
         message: ShepawSessionSlashCommands.expandForModel(userMessage.content),
+        originalMessage: userMessage.content,
+        allowRecovery: allowTurnRecovery,
         sessionId: peerSessionId,
         attachments: attachments,
         cancelToken: acpCancellationToken,

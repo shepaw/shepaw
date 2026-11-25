@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/peer/services/peer_agent_client_service.dart';
+import 'package:shepaw/peer/services/peer_turn_recovery.dart';
 
 /// 重连续传（suspend）命中 `lost` 时，必须和投递探活一样区分
 /// 「主机没收到」和「主机跑过但记录没了」：
@@ -22,6 +23,8 @@ void main() {
 
     setUp(() {
       sentFrames.clear();
+      svc.debugPersistRecoveryTicketOverride = (_) async => true;
+      svc.debugDeleteRecoveryTicketOverride = (_) async => true;
       svc.debugResumeResponseTimeoutOverride = const Duration(seconds: 5);
       svc.debugSendControlOverride = (peerId, json) async {
         sentFrames.add((peerId: peerId, json: json));
@@ -32,6 +35,9 @@ void main() {
     tearDown(() async {
       svc.debugResumeResponseTimeoutOverride = null;
       svc.debugSendControlOverride = null;
+      svc.debugPersistRecoveryTicketOverride = null;
+      svc.debugDeleteRecoveryTicketOverride = null;
+      svc.debugClearRecoveryForTest();
       for (final channel in [
         'ch-suspend-resend-ok',
         'ch-suspend-resend-fail',
@@ -78,6 +84,7 @@ void main() {
             peerId: 'peer-1',
             channelId: 'ch-suspend-resend-ok',
             suspended: true,
+            allowRecovery: true,
             agentChatFrame: <String, dynamic>{
               'type': 'agent_chat',
               'request_id': 'suspend-resend-ok',
@@ -134,6 +141,7 @@ void main() {
             peerId: 'peer-1',
             channelId: 'ch-suspend-resend-fail',
             suspended: true,
+            allowRecovery: true,
             agentChatFrame: <String, dynamic>{
               'type': 'agent_chat',
               'request_id': 'suspend-resend-fail',
@@ -179,8 +187,10 @@ void main() {
           .debugSeedPendingTurn(
             requestId: 'suspend-known',
             peerId: 'peer-1',
+            localAgentId: 'local-1',
             channelId: 'ch-suspend-known',
             suspended: true,
+            allowRecovery: true,
             agentChatFrame: <String, dynamic>{
               'type': 'agent_chat',
               'request_id': 'suspend-known',
@@ -221,8 +231,10 @@ void main() {
           .debugSeedPendingTurn(
             requestId: 'suspend-expired',
             peerId: 'peer-1',
+            localAgentId: 'local-1',
             channelId: 'ch-suspend-expired',
             suspended: true,
+            allowRecovery: true,
             agentChatFrame: <String, dynamic>{
               'type': 'agent_chat',
               'request_id': 'suspend-expired',
@@ -236,7 +248,10 @@ void main() {
       await _waitUntil(() => errors.isNotEmpty);
 
       expect(errors, hasLength(1));
-      expect(errors.single.toString(), contains('任务已结束'));
+      // expired 也是「主机跑过、结果可能仍在 transcript」：改走恢复票据，
+      // 不再写一条「任务已结束」的系统消息。
+      expect(errors.single, isA<PeerTurnRecoverableException>());
+      expect(errors.single.toString(), contains('补回'));
       expect(chatResends(), isEmpty);
       expect(svc.hasInflightForChannel('ch-suspend-expired'), isFalse);
     });

@@ -19,6 +19,10 @@ class PeerInflightTurnRecord {
   final String agentName;
   final int receivedLength;
   final String accumulatedContent;
+
+  /// 用户原始提问。进程被杀后恢复的在途回合若再次判死，恢复票据需要它
+  /// 才能在最终失败时把原文交回输入框（票据只存指针不够）。
+  final String promptContent;
   final String? partialMessageId;
 
   /// 最近一帧工具状态（`pending` / `in_progress` / `completed` / `failed`）。
@@ -41,6 +45,7 @@ class PeerInflightTurnRecord {
     required this.agentName,
     required this.receivedLength,
     this.accumulatedContent = '',
+    this.promptContent = '',
     this.partialMessageId,
     this.lastToolStatus = '',
     required this.startedAtMs,
@@ -52,6 +57,7 @@ class PeerInflightTurnRecord {
   PeerInflightTurnRecord copyWith({
     int? receivedLength,
     String? accumulatedContent,
+    String? promptContent,
     String? partialMessageId,
     String? lastToolStatus,
     int? updatedAtMs,
@@ -69,6 +75,7 @@ class PeerInflightTurnRecord {
       agentName: agentName,
       receivedLength: receivedLength ?? this.receivedLength,
       accumulatedContent: accumulatedContent ?? this.accumulatedContent,
+      promptContent: promptContent ?? this.promptContent,
       partialMessageId: partialMessageId ?? this.partialMessageId,
       lastToolStatus: lastToolStatus ?? this.lastToolStatus,
       startedAtMs: startedAtMs,
@@ -89,6 +96,7 @@ class PeerInflightTurnRecord {
         'agent_name': agentName,
         'received_length': receivedLength,
         'accumulated_content': clipAccumulated(accumulatedContent),
+        'prompt_content': promptContent,
         'partial_message_id': partialMessageId,
         'last_tool_status': lastToolStatus,
         'started_at': startedAtMs,
@@ -109,6 +117,7 @@ class PeerInflightTurnRecord {
       agentName: row['agent_name'] as String? ?? '',
       receivedLength: (row['received_length'] as num?)?.toInt() ?? 0,
       accumulatedContent: row['accumulated_content'] as String? ?? '',
+      promptContent: row['prompt_content'] as String? ?? '',
       partialMessageId: row['partial_message_id'] as String?,
       lastToolStatus: row['last_tool_status'] as String? ?? '',
       startedAtMs: (row['started_at'] as num?)?.toInt() ?? 0,

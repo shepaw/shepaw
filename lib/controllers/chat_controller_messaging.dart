@@ -826,6 +826,9 @@ mixin _MessagingOps on _ChatControllerBase {
         acpCancellationToken: turnToken,
         attachments: attachments,
         instructionName: instructionName,
+        // 带附件的消息不能走恢复票据：票据存不下附件本体，最终失败时
+        // 无法完整回填，不如直接沿用普通失败（原文 + 附件一起回到输入框）。
+        allowTurnRecovery: attachments == null || attachments.isEmpty,
         deferredTurn: deferUi,
         onHostQueued: () {
           // 本机以为能马上开跑，主机却收进了队列：撤掉空的「...」，
@@ -938,17 +941,21 @@ mixin _MessagingOps on _ChatControllerBase {
           tag: 'ChatController', error: e, stackTrace: stackTrace);
       await loadMessages();
       final err = e.toString();
-      // 发送失败：把当前失败消息（含附件）+ 队列剩余消息倒回输入框
-      //（队列清空），供用户重新编辑后手动重发。
+      final recoverable = isRecoverableSendError(e);
+      // 失败路径要清掉本轮的 streaming / isProcessing（finally 靠这个标记），
+      // 但可恢复失败不回填输入框、不弹错误 toast：原文还留在对话里，恢复
+      // 票据正在从远端补回结果；把文本塞回输入框只会诱发重复发送。
       sendFailed = true;
-      _restoreQueueToComposer(
-        failedContent: content,
-        failedAttachments: attachments,
-      );
-      if (err.contains('not reachable after')) {
-        _emit(ShowErrorSnackBarEvent('chat_reconnectFailed'));
-      } else {
-        _emit(ShowErrorSnackBarEvent('$e'));
+      if (!recoverable) {
+        _restoreQueueToComposer(
+          failedContent: content,
+          failedAttachments: attachments,
+        );
+        if (err.contains('not reachable after')) {
+          _emit(ShowErrorSnackBarEvent('chat_reconnectFailed'));
+        } else {
+          _emit(ShowErrorSnackBarEvent('$e'));
+        }
       }
     } finally {
       // 排队回合没等到自己开跑就收尾（如主机队列已满 / 发送失败）时，共用
@@ -2059,6 +2066,9 @@ mixin _MessagingOps on _ChatControllerBase {
       messages.removeWhere((m) => m.id == streamingMessageId);
       messageIdMap.remove(streamingMessageId);
       _notify();
+      // 可恢复失败和主发送路径一致：不倒回输入框、不弹错误 toast，
+      // 等恢复票据补回；否则补回成功后输入框里还挂着同一份内容。
+      if (isRecoverableSendError(e)) return;
       // 失败后把附件消息文本 + 附件本体 + 队列剩余消息倒回输入框。
       _restoreQueueToComposer(
         failedContent: attachmentMessage.content,

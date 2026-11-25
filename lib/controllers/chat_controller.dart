@@ -36,6 +36,7 @@ import '../peer/host_she_turn.dart';
 import '../peer/pouch_turn_relay.dart';
 import '../peer/services/hub_event_client.dart';
 import '../peer/services/peer_agent_client_service.dart';
+import '../peer/services/peer_turn_recovery.dart';
 import '../peer/services/peer_storage_service.dart';
 import '../peer/services/peer_connection_manager.dart';
 import '../peer/services/session_runtime_mirror.dart';
@@ -1985,6 +1986,27 @@ abstract class _ChatControllerBase extends ChangeNotifier
         LoggerService().warning('host queue $op failed: $e', tag: 'HostQueue');
       }
     }());
+  }
+
+  /// 恢复票据最终没补回结果时，把原文交回输入框让用户决定要不要重发。
+  /// 必须校验频道：toast 挂在全局 Overlay 上，用户切到别的会话后点「回填
+  /// 原文」不能把 A 的提问塞进 B 的输入框，也不能提前消费 A 的失败态。
+  void restoreRecoveryDraft(
+    String content,
+    String requestId,
+    String channelId,
+  ) {
+    if (content.trim().isEmpty) return;
+    final current = currentChannelId;
+    if (channelId.isEmpty || current == null) return;
+    // psess_<sid> 与 legacy <sid> 可能指向同一个主机会话，按主机会话口径
+    // 比较，别因为 syncSessions 收敛过 channel id 就拒掉正确的回填。
+    final remote = remoteSessionIdFromChannelId(channelId) ?? channelId;
+    if (!localChannelBindsRemoteSession(current, remote)) return;
+    _restoreQueueToComposer(failedContent: content);
+    unawaited(
+      PeerAgentClientService.instance.dismissRecoveryFailure(requestId),
+    );
   }
 
   /// 发送失败后把当前失败消息 + 待发送队列中的消息合并倒回输入框。

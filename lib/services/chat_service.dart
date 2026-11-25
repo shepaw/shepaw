@@ -1084,6 +1084,9 @@ class ChatService {
     /// 主机把这条收进会话队列（`session_ack` queued）时回调一次。
     void Function()? onHostQueued,
 
+    /// 只有用户手动发的纯文本 DM 才启用恢复票据；其余调用方保持原失败闭环。
+    bool allowTurnRecovery = false,
+
     /// See [AgentMessagingService.sendMessageToAgent].
     bool foldProgressContent = true,
     List<Map<String, dynamic>>? extraTools,
@@ -1117,6 +1120,7 @@ class ChatService {
         extraTools: extraTools,
         deferredTurn: deferredTurn,
         onHostQueued: onHostQueued,
+        allowTurnRecovery: allowTurnRecovery,
       );
 
   /// 主机会话队列里的一条开始出字：把先前挂起的 ActiveTask 提成当前任务，

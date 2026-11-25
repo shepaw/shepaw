@@ -1,9 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/peer/services/peer_agent_client_service.dart';
+import 'package:shepaw/peer/services/peer_turn_recovery.dart';
 
 /// 断点续传的应答看门狗：resume_req 发出后无应答时自动重发（重连竞态会偶发
-/// 吞掉恰好那一帧），收到应答即退役；只有重试耗尽（如旧 hub 完全不支持
-/// resume_req）才判失败并提示「请重新发送」。
+/// 吞掉恰好那一帧），收到应答即退役；重试耗尽后不再写失败消息、不再让用户
+/// 重发，而是开一张持久化的恢复票据去远端补回结果。
 ///
 /// 背景：长任务（Claude Code 回合）跨多次 peer 重连时，单帧 resume_req 可能
 /// 石沉大海而 hub 端任务仍活着 —— 原实现 10s 无应答即判死整个回合。
@@ -19,6 +20,8 @@ void main() {
 
     setUp(() {
       sentFrames.clear();
+      svc.debugPersistRecoveryTicketOverride = (_) async => true;
+      svc.debugDeleteRecoveryTicketOverride = (_) async => true;
       svc.debugSendControlOverride = (peerId, json) async {
         sentFrames.add((peerId: peerId, json: json));
         return true;
@@ -30,20 +33,25 @@ void main() {
       svc.debugSendControlOverride = null;
       svc.debugResumeResponseTimeoutOverride = null;
       svc.debugReconnectCatchUpIntervalOverride = null;
+      svc.debugPersistRecoveryTicketOverride = null;
+      svc.debugDeleteRecoveryTicketOverride = null;
+      svc.debugClearRecoveryForTest();
       // 兜底清理种子 turn，避免跨用例污染单例状态。
       await svc.cancelInflightTurnsForChannel('ch-retry');
       await svc.cancelInflightTurnsForChannel('ch-retry-2');
       await svc.cancelInflightTurnsForChannel('ch-retry-3');
     });
 
-    test('resume_req 单帧无应答 → 自动重发，重试耗尽才按原文案判失败', () async {
+    test('resume_req 单帧无应答 → 自动重发，重试耗尽后开恢复票据', () async {
       final errors = <Object>[];
       svc
           .debugSeedPendingTurn(
             requestId: 'req-1',
             peerId: 'peer-1',
+            localAgentId: 'local-1',
             channelId: 'ch-retry',
             suspended: true,
+            allowRecovery: true,
           )
           .then((_) {}, onError: errors.add);
 
@@ -58,8 +66,18 @@ void main() {
 
       expect(errors, hasLength(1), reason: '重试耗尽后应失败');
       expect(
+        errors.single,
+        isA<PeerTurnRecoverableException>(),
+        reason: '可恢复失败不能再诱导用户重发',
+      );
+      expect(
         errors.single.toString(),
-        contains('对端不支持断点续传或任务已丢失，请重新发送'),
+        contains('不要重复发送'),
+      );
+      expect(
+        svc.debugRecoveryTicket('req-1'),
+        isNotNull,
+        reason: '本地判死要留下可持久化的恢复票据',
       );
       // 初试 + resumeRetryCount 次重发，且均发往同一 peer / requestId。
       expect(resumeReqs().length, greaterThanOrEqualTo(3));
@@ -79,6 +97,7 @@ void main() {
             peerId: 'peer-1',
             channelId: 'ch-retry-2',
             suspended: true,
+            allowRecovery: true,
           )
           .then(outcomes.add, onError: outcomes.add);
 
@@ -114,6 +133,7 @@ void main() {
             peerId: 'peer-1',
             channelId: 'ch-retry-3',
             suspended: true,
+            allowRecovery: true,
           )
           .then(outcomes.add, onError: outcomes.add);
 

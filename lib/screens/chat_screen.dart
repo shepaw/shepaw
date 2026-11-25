@@ -76,6 +76,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../peer/services/peer_connection.dart' show PeerConnectionEventType;
 import '../peer/services/peer_connection_manager.dart';
 import '../peer/services/peer_agent_client_service.dart';
+import '../peer/services/peer_turn_recovery.dart';
 import '../peer/host_she_turn.dart' show sheHasMainModel;
 import '../peer/services/hub_group_registry.dart';
 import '../service_locator.dart' show getIt;
@@ -143,6 +144,15 @@ class _ChatScreenState extends State<ChatScreen>
 
   /// 断连失败的 peer turn 在重连后的历史 reconcile 通知订阅。
   StreamSubscription<String>? _reconcileSubscription;
+
+  static const String _kReconnectToastOwner = 'chat-reconnect';
+
+  /// 恢复票据的瞬时状态：只驱动顶部提示，不写聊天历史。
+  StreamSubscription<PeerTurnRecoveryEvent>? _recoverySubscription;
+
+  /// 当前页挂着的恢复提示 owner（一条票据一个），按 owner 精确收起，
+  /// 不误关复制成功 / 重连 / 普通错误等其它 toast。
+  final Set<String> _recoveryToastRequestIds = <String>{};
 
   /// 回前台后的恢复任务。合并同一次恢复里的重复事件，避免同时跑两条同步链。
   Timer? _resumeRecoveryTimer;
@@ -398,6 +408,15 @@ class _ChatScreenState extends State<ChatScreen>
         PeerAgentClientService.instance.reconcileRequests.listen((key) {
       unawaited(_onPeerReconcileRequest(key));
     });
+    // 恢复票据状态：顶部瞬时提示 + 补回后刷新列表。broadcast 流不回放，
+    // 所以刚进页时主动取一次当前状态（例如票据在别处判死、页面刚打开）。
+    _recoverySubscription =
+        PeerAgentClientService.instance.recoveryEvents.listen((event) {
+      if (!mounted) return;
+      unawaited(_onPeerRecoveryEvent(event));
+    });
+    // broadcast 流不回放历史状态；进页回放放在 _openChatThenSyncPeerAgent
+    // 里、等 _controller.init() 解析出真正的 channelId 之后再做。
     _channelActivitySubscription = _controller
         .localDatabaseService.channelActivityStream
         .listen((changedChannelId) {
@@ -461,6 +480,11 @@ class _ChatScreenState extends State<ChatScreen>
 
     _eventSubscription?.cancel();
     _reconcileSubscription?.cancel();
+    _recoverySubscription?.cancel();
+    for (final requestId in _recoveryToastRequestIds) {
+      hideTopToast(owner: _recoveryToastOwner(requestId));
+    }
+    _recoveryToastRequestIds.clear();
     _channelActivitySubscription?.cancel();
     _otherSessionsUnreadDebounce?.cancel();
     _hasOtherSessionsUnread.dispose();
@@ -575,18 +599,17 @@ class _ChatScreenState extends State<ChatScreen>
         );
       case ShowReconnectingSnackBarEvent(:final attempt, :final total):
         final l10n = AppLocalizations.of(context);
-        // 持久提示——每次尝试前重复触发会覆盖旧 toast（_TopToastManager 内部会先
-        // dismiss 当前实例再插入新实例）。duration 设得足够长以覆盖完整重试周期；
-        // 结束时由 HideReconnectingSnackBarEvent 主动 hideTopToast。
+        // 带上 owner，收尾时只收自己的提示，不误关恢复票据的持久提示。
         showTopToast(
           context,
           l10n.chat_reconnectingAttempt(attempt, total),
           icon: Icons.wifi_tethering,
           color: Colors.orange,
+          owner: _kReconnectToastOwner,
           duration: const Duration(seconds: 30),
         );
       case HideReconnectingSnackBarEvent():
-        hideTopToast();
+        hideTopToast(owner: _kReconnectToastOwner);
       case NavigateToSessionEvent(
           :final channelId,
           :final agentId,
@@ -4268,6 +4291,85 @@ class _ChatScreenState extends State<ChatScreen>
     }
   }
 
+  String _recoveryToastOwner(String requestId) =>
+      'peer-turn-recovery::$requestId';
+
+  void _replayRecoveryState() {
+    if (!mounted) return;
+    final channel = _controller.currentChannelId ?? widget.channelId ?? '';
+    if (channel.isEmpty) return;
+    for (final event
+        in PeerAgentClientService.instance.recoveryStatesFor(channel)) {
+      unawaited(_onPeerRecoveryEvent(event));
+    }
+  }
+
+  /// 恢复票据状态只驱动顶部瞬时提示，不往聊天历史写任何东西。
+  /// 票据本身由 service 持久化并按退避周期补回，页面关掉也不受影响。
+  Future<void> _onPeerRecoveryEvent(PeerTurnRecoveryEvent event) async {
+    if (!mounted) return;
+    final currentChannel = _controller.currentChannelId ?? widget.channelId;
+    if (event.channelId.isEmpty ||
+        currentChannel == null ||
+        !localChannelBindsRemoteSession(
+          currentChannel,
+          remoteSessionIdFromChannelId(event.channelId) ?? event.channelId,
+        )) {
+      return;
+    }
+    final owner = _recoveryToastOwner(event.requestId);
+    switch (event.phase) {
+      case PeerTurnRecoveryPhase.recovering:
+        _recoveryToastRequestIds.add(event.requestId);
+        // 期间可能有别的 toast 顶掉这条；恢复驱动会周期性重发 recovering，
+        // 只有当前不再由本 owner 持有才重显，避免每次尝试都闪一下。
+        if (isTopToastOwner(owner)) return;
+        showTopToast(
+          context,
+          '连接中断，正在从历史记录补回回复…',
+          icon: Icons.cloud_sync,
+          color: Colors.orange,
+          owner: owner,
+          sticky: true,
+          duration: const Duration(minutes: 1),
+        );
+      case PeerTurnRecoveryPhase.recovered:
+        _hideRecoveryToast(event.requestId);
+        await _controller.reloadMessagesFromDB();
+      case PeerTurnRecoveryPhase.cancelled:
+        _hideRecoveryToast(event.requestId);
+      case PeerTurnRecoveryPhase.failed:
+        // 失败提示仍属于这条票据，保留 owner 跟踪，dispose 时才能收起。
+        hideTopToast(owner: owner);
+        await _controller.reloadMessagesFromDB();
+        if (!mounted) return;
+        showTopToast(
+          context,
+          '这条回复没能补回，可手动重发',
+          icon: Icons.wifi_off,
+          color: Colors.orange,
+          owner: owner,
+          sticky: true,
+          duration: const Duration(seconds: 20),
+          actionLabel: '回填原文',
+          onAction: () {
+            if (!mounted) return;
+            _hideRecoveryToast(event.requestId);
+            _controller.restoreRecoveryDraft(
+              event.promptContent,
+              event.requestId,
+              event.channelId,
+            );
+          },
+        );
+    }
+  }
+
+  void _hideRecoveryToast(String requestId) {
+    if (!_recoveryToastRequestIds.remove(requestId)) return;
+    hideTopToast(owner: _recoveryToastOwner(requestId));
+  }
+
   /// 断连期间被判死的 turn 可能已在远端跑完 —— service 重连后发来的
   /// reconcile 通知（'peerId::remoteAgentId'）。匹配当前 agent 时把结果补回
   /// 对话。ShePaw 会话始终增量同步；客户端会话是否一并拉取由编辑页开关决定。
@@ -4313,6 +4415,8 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   Future<void> _syncAndRecoverPeerTurn() async {
+    // 回前台时重放一次恢复状态：后台期间可能有别的 toast 顶掉持久提示。
+    _replayRecoveryState();
     try {
       await _maybeSyncPeerAgent();
     } catch (e) {
@@ -4385,6 +4489,9 @@ class _ChatScreenState extends State<ChatScreen>
   Future<void> _openChatThenSyncPeerAgent() async {
     await _controller.init();
     if (!mounted) return;
+    // init() 之后 currentChannelId 才解析出来，这时回放恢复票据状态才不会
+    // 因为「只传了 agentId、没传 channelId」而查到空频道。
+    _replayRecoveryState();
     _trackedMessageCount = _controller.messages.length;
     _refreshOtherSessionsUnread();
     // 先登记帧末回调再 scheduleFrame，避免当前没有待绘制帧时一直等不到。

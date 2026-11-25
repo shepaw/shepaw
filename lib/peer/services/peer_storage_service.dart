@@ -6,6 +6,7 @@ import '../../services/local_storage_service.dart';
 import '../../services/logger_service.dart';
 import '../../storage/store_protocol.dart' show StoreSpace, TrustLevel;
 import 'peer_inflight_turn.dart';
+import 'peer_turn_recovery.dart';
 
 /// P2P 配对设备和消息的持久化存储服务
 class PeerStorageService {
@@ -129,6 +130,7 @@ class PeerStorageService {
         agent_name TEXT NOT NULL DEFAULT '',
         received_length INTEGER NOT NULL DEFAULT 0,
         accumulated_content TEXT NOT NULL DEFAULT '',
+        prompt_content TEXT NOT NULL DEFAULT '',
         partial_message_id TEXT,
         last_tool_status TEXT NOT NULL DEFAULT '',
         started_at INTEGER NOT NULL,
@@ -145,8 +147,41 @@ class PeerStorageService {
         "ALTER TABLE peer_inflight_turns ADD COLUMN last_tool_status TEXT NOT NULL DEFAULT ''",
       );
     }
+    // 老库迁移：hydrate 出来的在途回合若再次判死，恢复票据需要原始提问。
+    if (!inflightColumnNames.contains('prompt_content')) {
+      await db.execute(
+        "ALTER TABLE peer_inflight_turns ADD COLUMN prompt_content TEXT NOT NULL DEFAULT ''",
+      );
+    }
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_peer_inflight_turns_peer ON peer_inflight_turns(peer_id, updated_at DESC)',
+    );
+    // 本地已判死、但远端可能仍有结果的回合。与 peer_inflight_turns 分开：
+    // 那些是「还在等」，这些是「等不了了，要主动去补」。进程被杀后靠它继续补。
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS peer_turn_recovery (
+        request_id TEXT PRIMARY KEY,
+        peer_id TEXT NOT NULL,
+        remote_agent_id TEXT NOT NULL,
+        local_agent_id TEXT NOT NULL DEFAULT '',
+        channel_id TEXT NOT NULL DEFAULT '',
+        session_id TEXT NOT NULL DEFAULT '',
+        user_message_id TEXT NOT NULL DEFAULT '',
+        user_id TEXT NOT NULL DEFAULT '',
+        user_name TEXT NOT NULL DEFAULT '',
+        agent_name TEXT NOT NULL DEFAULT '',
+        received_length INTEGER NOT NULL DEFAULT 0,
+        prompt_content TEXT NOT NULL DEFAULT '',
+        host_active INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL DEFAULT 'recovering',
+        created_at INTEGER NOT NULL,
+        first_miss_at INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_peer_turn_recovery_peer ON peer_turn_recovery(peer_id, created_at DESC)',
     );
     await _migrateOwnerStoreSharesIfNeeded(db);
     _tablesReady = true;
@@ -801,6 +836,7 @@ class PeerStorageService {
   // ── In-flight peer agent turns (survive App process death) ──────────────
 
   Future<void> upsertInflightTurn(PeerInflightTurnRecord record) async {
+    await _ensurePeerTables();
     final db = await _db;
     await db.insert(
       'peer_inflight_turns',
@@ -811,6 +847,7 @@ class PeerStorageService {
 
   Future<void> deleteInflightTurn(String requestId) async {
     if (requestId.isEmpty) return;
+    await _ensurePeerTables();
     final db = await _db;
     await db.delete(
       'peer_inflight_turns',
@@ -820,12 +857,103 @@ class PeerStorageService {
   }
 
   Future<List<PeerInflightTurnRecord>> loadAllInflightTurns() async {
+    await _ensurePeerTables();
     final db = await _db;
     final rows = await db.query(
       'peer_inflight_turns',
       orderBy: 'updated_at ASC',
     );
     return rows.map(PeerInflightTurnRecord.fromMap).toList();
+  }
+
+  // ── Recovery tickets (survive App process death) ────────────────────────
+
+  /// 密码重置 / 备份恢复会在同一进程里删除并重建主库，而 [_tablesReady]
+  /// 是进程内布尔。每次碰票据表前确认所有 peer 表与必要列真的还在，避免
+  /// 「no such table / no such column」被上层当成落盘失败、整条链路静默失效。
+  /// 用单个飞行 Future 串行化迁移，防止多个 unawaited 删票据同时 ALTER。
+  Future<void>? _ensurePeerTablesFlight;
+
+  Future<void> _ensurePeerTables() {
+    final running = _ensurePeerTablesFlight;
+    if (running != null) return running;
+    final flight = _ensurePeerTablesNow()
+        .whenComplete(() => _ensurePeerTablesFlight = null);
+    _ensurePeerTablesFlight = flight;
+    return flight;
+  }
+
+  Future<void> _ensurePeerTablesNow() async {
+    final db = await _db;
+    final exists = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table' "
+      "AND name='peer_turn_recovery'",
+    );
+    final inflightExists = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table' "
+      "AND name='peer_inflight_turns'",
+    );
+    if (exists.isEmpty || inflightExists.isEmpty) {
+      _tablesReady = false;
+      await ensureTables();
+      return;
+    }
+    await _addMissingColumns(db, 'peer_turn_recovery', const {
+      'host_active': 'INTEGER NOT NULL DEFAULT 0',
+      'state': "TEXT NOT NULL DEFAULT 'recovering'",
+      'first_miss_at': 'INTEGER NOT NULL DEFAULT 0',
+    });
+    await _addMissingColumns(db, 'peer_inflight_turns', const {
+      'prompt_content': "TEXT NOT NULL DEFAULT ''",
+      'last_tool_status': "TEXT NOT NULL DEFAULT ''",
+    });
+  }
+
+  Future<void> _addMissingColumns(
+    Database db,
+    String table,
+    Map<String, String> columns,
+  ) async {
+    final present = (await db.rawQuery('PRAGMA table_info($table)'))
+        .map((r) => r['name'] as String)
+        .toSet();
+    for (final entry in columns.entries) {
+      if (present.contains(entry.key)) continue;
+      await db.execute(
+        'ALTER TABLE $table ADD COLUMN ${entry.key} ${entry.value}',
+      );
+    }
+  }
+
+  Future<void> upsertRecoveryTicket(PeerRecoveryTicket ticket) async {
+    await _ensurePeerTables();
+    final db = await _db;
+    await db.insert(
+      'peer_turn_recovery',
+      ticket.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteRecoveryTicket(String requestId) async {
+    if (requestId.isEmpty) return;
+    await _ensurePeerTables();
+    final db = await _db;
+    await db.delete(
+      'peer_turn_recovery',
+      where: 'request_id = ?',
+      whereArgs: [requestId],
+    );
+  }
+
+  Future<List<PeerRecoveryTicket>> loadAllRecoveryTickets() async {
+    await _ensurePeerTables();
+    final db = await _db;
+    final rows = await db.query(
+      'peer_turn_recovery',
+      orderBy: 'created_at ASC',
+    );
+    return rows.map(PeerRecoveryTicket.fromMap).toList();
   }
 }
 

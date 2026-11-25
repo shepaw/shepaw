@@ -21,9 +21,13 @@ class _TopToastWidget extends StatefulWidget {
     required this.message,
     required this.duration,
     required this.onDismiss,
+    this.sticky = false,
     this.actionLabel,
     this.onAction,
   });
+
+  /// true 表示不自动消失、不跑倒计时动画；由持有方按 owner 主动收起。
+  final bool sticky;
 
   @override
   State<_TopToastWidget> createState() => _TopToastWidgetState();
@@ -54,9 +58,10 @@ class _TopToastWidgetState extends State<_TopToastWidget>
     );
     _controller.forward();
 
-    // 底部细线吃掉 duration 走完，暗示「它会自己消失」。
-    _progress = AnimationController(vsync: this, duration: widget.duration)
-      ..forward();
+    // 底部细线吃掉 duration 走完，暗示「它会自己消失」。持久提示不启动
+    // 动画，避免几十分钟的 AnimationController 一直逐帧重建。
+    _progress = AnimationController(vsync: this, duration: widget.duration);
+    if (!widget.sticky) _progress.forward();
   }
 
   @override
@@ -185,20 +190,21 @@ class _TopToastWidgetState extends State<_TopToastWidget>
                         ],
                       ),
                     ),
-                    // 倒计时线：走完即自动收起，比纯色条更耐看也更有信息量。
-                    AnimatedBuilder(
-                      animation: _progress,
-                      builder: (_, __) => Align(
-                        alignment: Alignment.centerLeft,
-                        child: FractionallySizedBox(
-                          widthFactor: 1 - _progress.value,
-                          child: Container(
-                            height: 2,
-                            color: accent.withValues(alpha: 0.6),
+                    // 倒计时线：走完即自动收起。持久提示没有倒计时，不画。
+                    if (!widget.sticky)
+                      AnimatedBuilder(
+                        animation: _progress,
+                        builder: (_, __) => Align(
+                          alignment: Alignment.centerLeft,
+                          child: FractionallySizedBox(
+                            widthFactor: 1 - _progress.value,
+                            child: Container(
+                              height: 2,
+                              color: accent.withValues(alpha: 0.6),
+                            ),
                           ),
                         ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -217,6 +223,7 @@ class _TopToastManager {
   _TopToastManager._();
 
   OverlayEntry? _current;
+  String? _currentOwner;
 
   void show(
     BuildContext context, {
@@ -224,6 +231,8 @@ class _TopToastManager {
     required Color color,
     required String message,
     required Duration duration,
+    String? owner,
+    bool sticky = false,
     String? actionLabel,
     VoidCallback? onAction,
   }) {
@@ -257,11 +266,15 @@ class _TopToastManager {
             color: color,
             message: message,
             duration: duration,
+            sticky: sticky,
             actionLabel: actionLabel,
             onAction: onAction,
             onDismiss: () {
               entry.remove();
-              if (_current == entry) _current = null;
+              if (_current == entry) {
+                _current = null;
+                _currentOwner = null;
+              }
             },
           ),
         ),
@@ -269,19 +282,27 @@ class _TopToastManager {
     );
 
     _current = entry;
+    _currentOwner = owner;
     overlay.insert(entry);
 
-    Future.delayed(duration, () {
-      key.currentState?.dismiss();
-    });
+    if (!sticky) {
+      Future.delayed(duration, () {
+        key.currentState?.dismiss();
+      });
+    }
   }
 
+  bool isOwner(String? owner) => owner != null && _currentOwner == owner;
+
   /// Remove the current entry from the overlay immediately (no animation wait).
-  void _dismissNow() {
+  /// 传 [owner] 时只收起该 owner 的提示，避免 A 功能的收尾误关 B 功能的提示。
+  void _dismissNow({String? owner}) {
+    if (owner != null && _currentOwner != owner) return;
     try {
       _current?.remove();
     } catch (_) {}
     _current = null;
+    _currentOwner = null;
   }
 }
 
@@ -518,6 +539,8 @@ void showTopToast(
   IconData icon = Icons.info_outline,
   Color color = Colors.blueGrey,
   Duration duration = const Duration(seconds: 3),
+  String? owner,
+  bool sticky = false,
   String? actionLabel,
   VoidCallback? onAction,
 }) {
@@ -527,13 +550,20 @@ void showTopToast(
     color: color,
     message: message,
     duration: duration,
+    owner: owner,
+    sticky: sticky,
     actionLabel: actionLabel,
     onAction: onAction,
   );
 }
 
+/// 顶部 toast 当前是否由 [owner] 持有。持久提示被别的 toast 顶掉后，
+/// 持有方据此重放自己的状态。
+bool isTopToastOwner(String? owner) => _globalToast.isOwner(owner);
+
 /// 立即隐藏当前顶部 Toast（若有），不等待动画。
 /// 供长时间持续提示（如"正在重连…"）在后台任务结束后主动收起。
-void hideTopToast() {
-  _globalToast._dismissNow();
+/// [owner] 非空时只隐藏同 owner 的提示。
+void hideTopToast({String? owner}) {
+  _globalToast._dismissNow(owner: owner);
 }
