@@ -4398,7 +4398,10 @@ class _ChatScreenState extends State<ChatScreen>
       case PeerTurnRecoveryPhase.cancelled:
         _hideRecoveryToast(event.requestId);
       case PeerTurnRecoveryPhase.failed:
-        // 失败提示仍属于这条票据，保留 owner 跟踪，dispose 时才能收起。
+        // 冷启动只回放 failed（不会先走 recovering 去登记 owner），
+        // 这里也要登记，dispose / 点回填才能按 owner 精确收起。
+        _recoveryToastRequestIds.add(event.requestId);
+        // 失败提示仍属于这条票据，保留 owner 跟踪。
         hideTopToast(owner: owner);
         await _controller.reloadMessagesFromDB();
         if (!mounted) return;
@@ -4409,11 +4412,13 @@ class _ChatScreenState extends State<ChatScreen>
           color: Colors.orange,
           owner: owner,
           sticky: true,
-          duration: const Duration(seconds: 20),
           actionLabel: '回填原文',
           onAction: () {
             if (!mounted) return;
-            _hideRecoveryToast(event.requestId);
+            // _TopToastWidget 在 onAction 返回后会自己 dismiss() 并调
+            // entry.remove()；这里不能再 hideTopToast()，否则 OverlayEntry
+            // 被 remove 两次会断言。只撤掉 owner 跟踪即可。
+            _recoveryToastRequestIds.remove(event.requestId);
             _controller.restoreRecoveryDraft(
               event.promptContent,
               event.requestId,

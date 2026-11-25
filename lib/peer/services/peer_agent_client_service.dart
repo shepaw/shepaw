@@ -115,6 +115,15 @@ String? remoteSessionIdFromChannelId(String channelId) =>
         ? channelId.substring(kSyncedPeerSessionPrefix.length)
         : null;
 
+/// 票据记录的是发送时的本地 channel 字符串；syncSessions 会把
+/// `psess_<sid>` 壳收敛成 legacy `<sid>`。所有入口都按主机会话口径比较，
+/// 否则「停止」与「进页回放」会找不到同一条票据。
+bool samePeerRecoveryChannel(String a, String b) {
+  if (a == b) return true;
+  return (remoteSessionIdFromChannelId(a) ?? a) ==
+      (remoteSessionIdFromChannelId(b) ?? b);
+}
+
 /// 空会话在主机上的登记结果。
 enum HostEmptySessionResult { absent, removed, notEmpty, failed }
 
@@ -2138,6 +2147,7 @@ class _PendingRequest {
       receivedLength: receivedLength,
       accumulatedContent: answerContent,
       promptContent: promptContent,
+      allowRecovery: allowRecovery,
       partialMessageId: partialMessageId,
       lastToolStatus: lastToolStatus,
       startedAtMs: startedAtMs,
@@ -2504,6 +2514,10 @@ class PeerAgentClientService {
   /// 正在跑一次恢复尝试的 requestId，防止 5s 定时器叠加同一个票据。
   final Set<String> _recoveryInFlight = <String>{};
 
+  /// 每次用户停止 / service stop 递增。飞行中的尝试在每个 await 后比对，
+  /// 不一致就放弃写回，避免把已取消的票据复活。
+  int _recoveryEpoch = 0;
+
   /// 最终没补回来的票据：聊天页重新打开时据此给一次「可手动重发」提示。
   /// 不写聊天历史；上限 50 条，用户点重发后由 [dismissRecoveryFailure] 撤掉。
   final Map<String, PeerRecoveryTicket> _recoveryFailures = {};
@@ -2529,10 +2543,10 @@ class PeerAgentClientService {
   /// 不能被后一张票据挤掉。
   List<PeerTurnRecoveryEvent> recoveryStatesFor(String channelId) => [
         for (final ticket in _recoveryFailures.values)
-          if (ticket.channelId == channelId)
+          if (samePeerRecoveryChannel(ticket.channelId, channelId))
             PeerTurnRecoveryEvent(PeerTurnRecoveryPhase.failed, ticket),
         for (final ticket in _recoveryTickets.values)
-          if (ticket.channelId == channelId)
+          if (samePeerRecoveryChannel(ticket.channelId, channelId))
             PeerTurnRecoveryEvent(PeerTurnRecoveryPhase.recovering, ticket),
       ];
 
@@ -2658,6 +2672,7 @@ class PeerAgentClientService {
     _recoveryTimer?.cancel();
     _recoveryTimer = null;
     _recoveryDriverStarted = false;
+    _recoveryEpoch++;
     _recoveryTickets.clear();
     _recoveryInFlight.clear();
     _recoveryFailures.clear();
@@ -2817,10 +2832,15 @@ class PeerAgentClientService {
     String? runtimeTurnId,
   }) async {
     if (channelId.isEmpty) return;
+    // 任何一次停止都让正在飞行的恢复尝试失效：它们在 await syncHistory /
+    // await 落盘期间不能把已被取消的票据重新写回 _recoveryTickets 或 DB。
+    _recoveryEpoch++;
     // 交接中的回合已从 _pending 摘出，但仍属于这一频道；点停止时也要拦住，
     // 否则 DB await 结束后协程会无视取消继续开票据。
     for (final entry in _handoffChannels.entries.toList()) {
-      if (entry.value == channelId) _handoffCancelled.add(entry.key);
+      if (samePeerRecoveryChannel(entry.value, channelId)) {
+        _handoffCancelled.add(entry.key);
+      }
     }
     // 用户主动停了这一会话：已经判死、还在补回的票据也一并作废。
     // 主机那条回合可能仍在跑，必须补发 agent_cancel，否则普通 syncHistory
@@ -2838,7 +2858,7 @@ class PeerAgentClientService {
       await PeerConnectionManager.instance.sendControl(peerId, frame);
     }
     for (final ticket in _recoveryTickets.values.toList()) {
-      if (ticket.channelId != channelId) continue;
+      if (!samePeerRecoveryChannel(ticket.channelId, channelId)) continue;
       _recoveryTickets.remove(ticket.requestId);
       _recoveryInFlight.remove(ticket.requestId);
       _handoffCancelled.remove(ticket.requestId);
@@ -2850,7 +2870,7 @@ class PeerAgentClientService {
       ));
     }
     for (final entry in _recoveryFailures.entries.toList()) {
-      if (entry.value.channelId != channelId) continue;
+      if (!samePeerRecoveryChannel(entry.value.channelId, channelId)) continue;
       _recoveryFailures.remove(entry.key);
       unawaited(_deleteRecoveryTicket(entry.key));
       _recoveryController.add(PeerTurnRecoveryEvent(
@@ -2864,7 +2884,7 @@ class PeerAgentClientService {
     final requestIds = <String>[
       for (final entry in _pending.entries)
         if (!entry.value.completer.isCompleted &&
-            entry.value.channelId == channelId &&
+            samePeerRecoveryChannel(entry.value.channelId, channelId) &&
             // 主机队列里的消息还没开跑：停的是当前这一轮，不能把排队回合的
             // pending 也删掉——主机随后仍会按原 request_id 推 chunk，
             // 删了就没人接，回复直接丢。要清队列请用排队面板。
@@ -3008,7 +3028,7 @@ class PeerAgentClientService {
     final requestIds = <String>[
       for (final entry in _pending.entries)
         if (!entry.value.completer.isCompleted &&
-            entry.value.channelId == channelId &&
+            samePeerRecoveryChannel(entry.value.channelId, channelId) &&
             entry.value.localAgentId == localAgentId)
           entry.key,
     ];
@@ -3394,6 +3414,7 @@ class PeerAgentClientService {
         userName: rec.userName,
         agentName: rec.agentName,
         startedAtMs: rec.startedAtMs,
+        allowRecovery: rec.allowRecovery,
       );
       pending.receivedLength = rec.receivedLength;
       pending.answerContent = rec.accumulatedContent;
@@ -4055,6 +4076,11 @@ class PeerAgentClientService {
       ));
     }
     _recoveryInFlight.add(requestId);
+    final epoch = _recoveryEpoch;
+    // 用户在这趟尝试的任何一个 await 期间点了停止：票据已从集合移除，
+    // 此处不能把它按 advanced/current 重新写回内存或 DB。
+    bool stillValid() =>
+        epoch == _recoveryEpoch && _recoveryTickets.containsKey(requestId);
     var syncSucceeded = false;
     try {
       _log.info(
@@ -4084,6 +4110,15 @@ class PeerAgentClientService {
           tag: _tag,
         );
       }
+      if (!stillValid()) return;
+      // 会话壳收敛后把票据里的 channelId 也更新成当前有效频道并落盘，
+      // 后续回放/停止即使按精确串比较也能命中。
+      if (targetChannel != advanced.channelId) {
+        final rebased = advanced.copyWith(channelId: targetChannel);
+        _recoveryTickets[requestId] = rebased;
+        unawaited(_persistRecoveryTicket(rebased));
+      }
+      if (!stillValid()) return;
       try {
         final written = await syncHistory(
           peerId: advanced.peerId,
@@ -4101,6 +4136,7 @@ class PeerAgentClientService {
           tag: _tag,
         );
       }
+      if (!stillValid()) return;
       // 主机把助手消息 id 铸成 peerhist_<requestId>；增量同步落库后这条行
       // 在不在，就是「回复已补回」的判据。幂等，不会插第二条气泡。
       bool recovered = false;
@@ -4114,6 +4150,7 @@ class PeerAgentClientService {
         _log.warning('recovery DB lookup failed requestId=$requestId: $e',
             tag: _tag);
       }
+      if (!stillValid()) return;
       if (recovered) {
         await _finishRecovery(advanced, recovered: true);
         return;
@@ -4168,11 +4205,14 @@ class PeerAgentClientService {
   }) async {
     final requestId = ticket.requestId;
     if (!_recoveryTickets.containsKey(requestId)) return;
+    final epoch = _recoveryEpoch;
     _recoveryTickets.remove(requestId);
     _recoveryInFlight.remove(requestId);
     _handoffCancelled.remove(requestId);
     if (recovered) {
       await _deleteRecoveryTicket(requestId);
+      // 删除期间用户点了停止：不要再把 recovered 事件发给已取消的回合。
+      if (epoch != _recoveryEpoch) return;
       _recoveryFailures.remove(requestId);
       _log.info('recovery succeeded requestId=$requestId', tag: _tag);
       // 聊天页可能没订阅恢复流，但一定订阅了 reconcileRequests。
@@ -4180,7 +4220,15 @@ class PeerAgentClientService {
           .add('${ticket.peerId}::${ticket.remoteAgentId}');
     } else {
       // 失败态落盘，别只放内存：进程被杀后仍要能给用户一次「回填原文」。
-      if (!await _markRecoveryFailed(ticket)) {
+      final persisted = await _markRecoveryFailed(ticket);
+      if (epoch != _recoveryEpoch) {
+        // 用户停止发生在「票据已从内存移除、failed 行正在落盘」之间：
+        // 两个 map 都查不到它，cancel 删不掉这行。这里补删并撤掉提示。
+        await _deleteRecoveryTicket(requestId);
+        _recoveryFailures.remove(requestId);
+        return;
+      }
+      if (!persisted) {
         // 写不进去就把票据放回待恢复集合，下一节拍重试；此刻不能发
         // failed 事件，否则用户点了「回填原文」后失败态会随进程消失。
         _recoveryTickets[requestId] = ticket;
@@ -4224,7 +4272,12 @@ class PeerAgentClientService {
       _pending.remove(requestId);
       _clearPersistedTurn(requestId);
       _markReconcileNeeded(requestId);
-      _closeCardsOfRequest(requestId, 'turn_ended');
+      // 只有 expired / lost（主机已无活回合）才作废审批卡。看门狗/挂起
+      // 超时时主机可能仍在跑、还在等用户答卡，不能提前关掉。
+      if (closeCards) _closeCardsOfRequest(requestId, 'turn_ended');
+      for (final e in _approvalToRequest.entries.toList()) {
+        if (e.value == requestId) _approvalToRequest.remove(e.key);
+      }
       if (!p.completer.isCompleted) {
         p.completer
             .completeError(Exception('消息未能送达主机，请重新发送'));
@@ -4233,14 +4286,19 @@ class PeerAgentClientService {
     }
     _handoffChannels[requestId] = p.channelId;
     bool opened = false;
-    try {
-      opened = await _openRecoveryTicket(
-        requestId,
-        p,
-        reason: reason,
-        autoStart: false,
-      );
-    } finally {
+    // 停止可能发生在进入本函数之前（例如看门狗刚触发、用户已点停止）。
+    if (!_handoffCancelled.contains(requestId)) {
+      try {
+        opened = await _openRecoveryTicket(
+          requestId,
+          p,
+          reason: reason,
+          autoStart: false,
+        );
+      } finally {
+        _handoffChannels.remove(requestId);
+      }
+    } else {
       _handoffChannels.remove(requestId);
     }
     final cancelled = _handoffCancelled.remove(requestId);

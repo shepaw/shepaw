@@ -23,6 +23,10 @@ class PeerInflightTurnRecord {
   /// 用户原始提问。进程被杀后恢复的在途回合若再次判死，恢复票据需要它
   /// 才能在最终失败时把原文交回输入框（票据只存指针不够）。
   final String promptContent;
+
+  /// 发送方是否允许「不写历史 + 恢复票据」。进程重启后 hydrate 出来的在途
+  /// 回合要保持同一语义，否则同一条消息重启前后失败表现不一致。
+  final bool allowRecovery;
   final String? partialMessageId;
 
   /// 最近一帧工具状态（`pending` / `in_progress` / `completed` / `failed`）。
@@ -46,6 +50,7 @@ class PeerInflightTurnRecord {
     required this.receivedLength,
     this.accumulatedContent = '',
     this.promptContent = '',
+    this.allowRecovery = false,
     this.partialMessageId,
     this.lastToolStatus = '',
     required this.startedAtMs,
@@ -76,6 +81,7 @@ class PeerInflightTurnRecord {
       receivedLength: receivedLength ?? this.receivedLength,
       accumulatedContent: accumulatedContent ?? this.accumulatedContent,
       promptContent: promptContent ?? this.promptContent,
+      allowRecovery: allowRecovery,
       partialMessageId: partialMessageId ?? this.partialMessageId,
       lastToolStatus: lastToolStatus ?? this.lastToolStatus,
       startedAtMs: startedAtMs,
@@ -97,6 +103,7 @@ class PeerInflightTurnRecord {
         'received_length': receivedLength,
         'accumulated_content': clipAccumulated(accumulatedContent),
         'prompt_content': promptContent,
+        'allow_recovery': allowRecovery ? 1 : 0,
         'partial_message_id': partialMessageId,
         'last_tool_status': lastToolStatus,
         'started_at': startedAtMs,
@@ -118,6 +125,7 @@ class PeerInflightTurnRecord {
       receivedLength: (row['received_length'] as num?)?.toInt() ?? 0,
       accumulatedContent: row['accumulated_content'] as String? ?? '',
       promptContent: row['prompt_content'] as String? ?? '',
+      allowRecovery: (row['allow_recovery'] as num?)?.toInt() == 1,
       partialMessageId: row['partial_message_id'] as String?,
       lastToolStatus: row['last_tool_status'] as String? ?? '',
       startedAtMs: (row['started_at'] as num?)?.toInt() ?? 0,

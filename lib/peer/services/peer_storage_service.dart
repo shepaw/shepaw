@@ -131,6 +131,7 @@ class PeerStorageService {
         received_length INTEGER NOT NULL DEFAULT 0,
         accumulated_content TEXT NOT NULL DEFAULT '',
         prompt_content TEXT NOT NULL DEFAULT '',
+        allow_recovery INTEGER NOT NULL DEFAULT 0,
         partial_message_id TEXT,
         last_tool_status TEXT NOT NULL DEFAULT '',
         started_at INTEGER NOT NULL,
@@ -151,6 +152,12 @@ class PeerStorageService {
     if (!inflightColumnNames.contains('prompt_content')) {
       await db.execute(
         "ALTER TABLE peer_inflight_turns ADD COLUMN prompt_content TEXT NOT NULL DEFAULT ''",
+      );
+    }
+    if (!inflightColumnNames.contains('allow_recovery')) {
+      await db.execute(
+        'ALTER TABLE peer_inflight_turns ADD COLUMN allow_recovery '
+        'INTEGER NOT NULL DEFAULT 0',
       );
     }
     await db.execute(
@@ -905,6 +912,7 @@ class PeerStorageService {
     });
     await _addMissingColumns(db, 'peer_inflight_turns', const {
       'prompt_content': "TEXT NOT NULL DEFAULT ''",
+      'allow_recovery': 'INTEGER NOT NULL DEFAULT 0',
       'last_tool_status': "TEXT NOT NULL DEFAULT ''",
     });
   }

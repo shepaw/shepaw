@@ -140,13 +140,14 @@ class PeerRecoveryTicket {
     int? firstMissAtMs,
     String? state,
     String? promptContent,
+    String? channelId,
   }) =>
       PeerRecoveryTicket(
         requestId: requestId,
         peerId: peerId,
         remoteAgentId: remoteAgentId,
         localAgentId: localAgentId,
-        channelId: channelId,
+        channelId: channelId ?? this.channelId,
         sessionId: sessionId,
         userMessageId: userMessageId,
         userId: userId,

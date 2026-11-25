@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/peer/services/peer_agent_client_service.dart';
+import 'package:shepaw/peer/services/peer_inflight_turn.dart';
 import 'package:shepaw/peer/services/peer_turn_recovery.dart';
 
 /// 恢复票据的纯逻辑 + 状态事件：不依赖 sqflite / 真实连接。
@@ -98,6 +99,38 @@ void main() {
           greaterThan(peerRecoveryRetryDelay(i - 1).inMilliseconds),
         );
       }
+    });
+  });
+
+  group('频道归一化与在途记录', () {
+    test('psess_ 壳与 legacy 会话 id 视为同一频道', () {
+      expect(samePeerRecoveryChannel('psess_s1', 'psess_s1'), isTrue);
+      expect(samePeerRecoveryChannel('psess_s1', 's1'), isTrue);
+      expect(samePeerRecoveryChannel('s1', 'psess_s1'), isTrue);
+      expect(samePeerRecoveryChannel('psess_s1', 'psess_s2'), isFalse);
+    });
+
+    test('allowRecovery 随在途记录落盘，跨进程 hydrate 不丢', () {
+      const rec = PeerInflightTurnRecord(
+        requestId: 'r',
+        peerId: 'p',
+        remoteAgentId: 'a',
+        localAgentId: 'l',
+        channelId: 'c',
+        sessionId: 's',
+        userMessageId: 'm',
+        userId: 'u',
+        userName: 'n',
+        agentName: 'agent',
+        receivedLength: 0,
+        promptContent: '你好',
+        allowRecovery: true,
+        startedAtMs: 1,
+        updatedAtMs: 2,
+      );
+      final restored = PeerInflightTurnRecord.fromMap(rec.toMap());
+      expect(restored.allowRecovery, isTrue);
+      expect(restored.promptContent, '你好');
     });
   });
 
@@ -323,6 +356,32 @@ void main() {
       expect(errors.single, isNot(isA<PeerTurnRecoverableException>()));
       expect(errors.single.toString(), contains('请重新发送'));
       expect(svc.debugRecoveryTicketCount, 0);
+    });
+
+    test('会话壳收敛后，用 legacy channelId 点停止仍能作废票据', () async {
+      svc.debugSendControlOverride = (_, __) async => true;
+      svc.debugResumeResponseTimeoutOverride = const Duration(milliseconds: 20);
+      svc
+          .debugSeedPendingTurn(
+            requestId: 'req-shell',
+            peerId: 'peer-1',
+            localAgentId: 'local-1',
+            channelId: 'psess_shell',
+            suspended: true,
+            allowRecovery: true,
+          )
+          .then((_) {}, onError: (_) {});
+      await svc.debugResumeSuspendedTurns('peer-1');
+      final deadline = DateTime.now().add(const Duration(seconds: 3));
+      while (svc.debugRecoveryTicket('req-shell') == null &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(svc.debugRecoveryTicket('req-shell'), isNotNull);
+      expect(svc.recoveryStatesFor('shell'), hasLength(1));
+      await svc.cancelInflightTurnsForChannel('shell');
+      expect(svc.debugRecoveryTicket('req-shell'), isNull);
+      await svc.cancelInflightTurnsForChannel('psess_shell');
     });
 
     test('迟到的 lost 探针应答不得提前关闭票据', () async {
