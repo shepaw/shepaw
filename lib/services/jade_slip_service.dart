@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 import '../models/jade_slip.dart';
 import '../peer/services/peer_connection_manager.dart';
 import '../storage/host_pouch_documents.dart';
+import '../storage/local_store.dart' show StoreException;
 import '../storage/slip_scope_documents.dart';
 import '../storage/store_protocol.dart';
 import 'logger_service.dart';
@@ -307,6 +308,16 @@ class JadeSlipService {
     return _readSlip(docs, '$trimmed.json');
   }
 
+  /// 读–改–写带版本重试：主机侧 `slips::mutate_slip` 同样最多 3 次。
+  ///
+  /// `SlipScopeDocuments.writeBytes` 是「meta 取版本 → commit 带
+  /// expected_version」的单次 CAS；主机 / 另一台设备 / 工作流终态回写只要在
+  /// 这两帧之间改过同一条 `slip.json`，commit 就回 `version_conflict`。以前
+  /// 这里没有重试，编辑页直接把异常变成「保存失败」。
+  ///
+  /// 重试不是拿旧的整份快照硬盖：重读权威副本，只把本次相对「调用方手里的
+  /// 基准」改过的顶层字段重新贴上去，其余字段保留主机刚写的（工作流终态、
+  /// 别的设备勾的清单），避免把并发改动吃掉。
   Future<JadeSlip> _writeAndNotify(
     HostPouchDocuments docs,
     JadeSlip next,
@@ -314,21 +325,91 @@ class JadeSlipService {
     if (next.title.trim().isEmpty) {
       throw ArgumentError('jade slip title cannot be empty');
     }
-    final prev = _snapshotDeviceId == docs.deviceId
+    final cached = _snapshotDeviceId == docs.deviceId
         ? _snapshotById[next.id]
         : null;
+    // 换设备 / 冷启动后可能没有内存快照：补读一份当前权威副本当基准，
+    // 否则冲突重试时无从判断哪些字段是本次改的。
+    final base = cached ?? await _readSlip(docs, '${next.id}.json');
+    final changedKeys = _changedTopLevelKeys(base, next);
+    // 状态锁只看「本次相对基准有没有动清单」，必须在重试循环外算一次。
+    // 若拿重读回来的权威副本再比一次，主机刚回写的终态 / 清单会被误判成
+    // 「人动了清单」，从而把 flow_status 锁清掉。
+    // 按内容比（与主机 `item_signature` 同一口径），不能按对象身份：调用方
+    // 手里的玉简可能是另一次解码出来的同值副本。
+    final touchedItems =
+        base != null && _itemSignature(base) != _itemSignature(next);
+    JadeSlip? fresh;
+    for (var attempt = 0; ; attempt++) {
+      final effective = fresh == null
+          ? next
+          : _reapplyChanges(fresh, next, changedKeys, docs.deviceId);
+      final slip = _composeWrite(docs, effective, base, touchedItems);
+      _mutationEpoch++;
+      try {
+        await _writeSlip(docs, slip);
+      } on StoreException catch (e) {
+        if (e.code != StoreError.versionConflict || attempt >= 2) rethrow;
+        // 版本被别人推进了：丢掉读缓存，拿最新副本再合一次。
+        docs.invalidate('${next.id}.json');
+        fresh = await _readSlip(
+          docs,
+          '${next.id}.json',
+          forceSnapshot: true,
+        );
+        if (fresh == null) rethrow;
+        continue;
+      }
+      _notify();
+      return slip;
+    }
+  }
+
+  /// 本次写相对基准改了哪些顶层字段（按 JSON 值比，不按对象身份）。
+  static Set<String> _changedTopLevelKeys(JadeSlip? base, JadeSlip next) {
+    final before = base?.toJson() ?? <String, dynamic>{};
+    final after = next.toJson();
+    final keys = <String>{...before.keys, ...after.keys};
+    return <String>{
+      for (final key in keys)
+        if (jsonEncode(before[key]) != jsonEncode(after[key])) key,
+    };
+  }
+
+  /// 把改动重新贴到重读回来的权威副本上；其余字段一律以权威副本为准。
+  static JadeSlip _reapplyChanges(
+    JadeSlip fresh,
+    JadeSlip next,
+    Set<String> changedKeys,
+    String deviceId,
+  ) {
+    final merged = <String, dynamic>{...fresh.toJson()};
+    final after = next.toJson();
+    for (final key in changedKeys) {
+      if (after.containsKey(key)) {
+        merged[key] = after[key];
+      } else {
+        merged.remove(key);
+      }
+    }
+    return JadeSlip.fromJson(merged, deviceId: deviceId);
+  }
+
+  JadeSlip _composeWrite(
+    HostPouchDocuments docs,
+    JadeSlip next,
+    JadeSlip? prev,
+    bool touchedItems,
+  ) {
     var now = DateTime.now().millisecondsSinceEpoch;
     if (prev != null && now <= prev.updatedAt) {
       now = prev.updatedAt + 1;
     }
     // 人动了清单（勾选 / 验收 / 退回 / 阻塞 / 增删项）就把工作流终态的状态锁
     // 交回清单派生：否则「待验收」会一直压住用户刚做的改动。
-    // 只改标题、预设输入、flowRuns 时保留锁。按内容比（与主机
-    // `item_signature` 同一口径），不能按对象身份：调用方手里的玉简可能是
-    // 另一次解码出来的同值副本。
-    final touchedItems =
-        prev != null && _itemSignature(prev) != _itemSignature(next);
-    final slip = next
+    // 只改标题、预设输入、flowRuns 时保留锁。touchedItems 由调用方在重试
+    // 循环外按基准算好，重试时不能重算。
+    return next
         .copyWith(
           title: next.title.trim(),
           deviceId: docs.deviceId,
@@ -336,10 +417,6 @@ class JadeSlipService {
           flowStatus: touchedItems ? '' : null,
         )
         .withDerivedStatus(updatedAt: now);
-    _mutationEpoch++;
-    await _writeSlip(docs, slip);
-    _notify();
-    return slip;
   }
 
   static String _itemSignature(JadeSlip slip) => jsonEncode([

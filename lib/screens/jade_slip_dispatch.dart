@@ -165,6 +165,17 @@ Future<bool> dispatchJadeSlip(
           error: e,
           stackTrace: st,
         );
+        // 不能只写日志：上面已经弹过「已交给 Agent」，发送真失败时用户会
+        // 以为任务在跑。把那句换成可见的失败提示。
+        if (context.mounted) {
+          final messenger = ScaffoldMessenger.of(context);
+          messenger.removeCurrentSnackBar();
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(l10n.common_operationFailed('$e')),
+            ),
+          );
+        }
         return null;
       }),
     );

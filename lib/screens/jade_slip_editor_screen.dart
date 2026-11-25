@@ -1218,11 +1218,16 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
                       active: slip.assigneeAgentName.isNotEmpty,
                       agents: _agents,
                       currentAgentId: slip.assigneeAgentId,
-                      onSelected: (id, name) =>
-                          unawaited(_persist(slip.copyWith(
-                        assigneeAgentId: id,
-                        assigneeAgentName: name,
-                      ))),
+                      onSelected: (id, name) {
+                        // 选人弹层开着的时候，防抖写 / 清单操作可能已经把玉简
+                        // 往前推了一版。别拿 build 时那份旧快照整份写回，
+                        // 否则刚保存的正文会被这一下覆盖掉。
+                        final base = _service.peekById(slip.id) ?? slip;
+                        unawaited(_persist(base.copyWith(
+                          assigneeAgentId: id,
+                          assigneeAgentName: name,
+                        )));
+                      },
                     ),
                   _executorSwitch(context, slip),
                 ],
@@ -1890,6 +1895,8 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
   }
 
   Future<void> _dispatch(JadeSlip slip, {JadeSlipItem? focusItem}) async {
+    // 保存没成功就别往下派发：_persist 已经弹过「保存失败」，这里不再重复
+    // 提示，只确保不会拿着一份没落盘的玉简去发任务。
     if (!await _flush()) return;
     final latest = await _service.getById(widget.slipId);
     if (latest == null || !mounted) return;
@@ -1931,16 +1938,29 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
       focusItem: target,
     );
     if (choice == null || !mounted) return;
-    await dispatchJadeSlip(
-      context,
-      latest,
-      preferredAgentId: choice.agentId,
-      focusItem: target,
-      // 单项入口由 focusItem 收窄；顶栏入口只交待办。
-      onlyOpenItems: target == null,
-      sessionTarget: choice.sessionTarget,
-      channelId: choice.channelId,
-    );
+    try {
+      await dispatchJadeSlip(
+        context,
+        latest,
+        preferredAgentId: choice.agentId,
+        focusItem: target,
+        // 单项入口由 focusItem 收窄；顶栏入口只交待办。
+        onlyOpenItems: target == null,
+        sessionTarget: choice.sessionTarget,
+        channelId: choice.channelId,
+      );
+    } catch (e) {
+      // 派发里的两次玉简写回 / 会话创建都可能抛（主机离线、
+      // version_conflict…）。不兜住就是未捕获异步错误，界面上一点反应都没有。
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AppLocalizations.of(context).common_operationFailed('$e'),
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _pickDue(JadeSlip slip) async {
