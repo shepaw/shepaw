@@ -23,6 +23,39 @@ enum AppEchoRoute {
   final String label;
 }
 
+/// 失败分类。`errors` 里只存分类后的短字符串，不塞原始堆栈文本，
+/// 否则一次测量就能把日志刷满、也带不回真机报告。
+enum AppEchoFailure {
+  timeout('timeout'),
+  appError('app_error'),
+  sendFailed('send_failed'),
+  loginRequired('login_required'),
+  hostBusy('host_busy'),
+  controlClosed('control_closed'),
+  mismatch('mismatch'),
+  invalidFrame('invalid_frame');
+
+  const AppEchoFailure(this.wireName);
+
+  final String wireName;
+
+  /// `app_error` 会附上 Spec §11 的错误码：`app_error:E_PAYLOAD_TOO_LARGE`。
+  String label([String? code]) => this == AppEchoFailure.appError
+      ? 'app_error:${code == null || code.isEmpty ? 'UNKNOWN' : code}'
+      : wireName;
+}
+
+/// 这些控制帧说明「整条链路已经不能测了」，收到就立即中止整轮，而不是
+/// 继续等 8s × 200 次超时。
+const Map<String, AppEchoFailure> kAppEchoAbortControlTypes = {
+  'pouch_login_required': AppEchoFailure.loginRequired,
+  'pouch_login_expired': AppEchoFailure.loginRequired,
+  'peer_busy': AppEchoFailure.hostBusy,
+  'agent_error': AppEchoFailure.hostBusy,
+  'rate_limited': AppEchoFailure.hostBusy,
+  'queue_full': AppEchoFailure.hostBusy,
+};
+
 class AppEchoReport {
   AppEchoReport({
     required this.route,
@@ -30,6 +63,7 @@ class AppEchoReport {
     required this.samplesMs,
     required this.failures,
     required this.errors,
+    this.abortReason,
   });
 
   final AppEchoRoute route;
@@ -37,6 +71,12 @@ class AppEchoReport {
   final List<double> samplesMs;
   final int failures;
   final List<String> errors;
+
+  /// 整轮中止原因（fail-fast / cancel / deadline）；正常跑完为 null。
+  final String? abortReason;
+
+  /// 达标的前提是「全部次数都成功」：199 次超时 + 1 次成功不算达标。
+  bool get complete => failures == 0 && samplesMs.length == count;
 
   /// nearest-rank 百分位，和主机侧 spike 报告口径一致。
   double percentile(int p) {
@@ -60,34 +100,42 @@ class AppEchoReport {
   bool get hasSamples => samplesMs.isNotEmpty;
 
   String summary() {
-    if (!hasSamples) {
-      return '${route.label}: 0/$count 次成功，$failures 次失败'
-          '${errors.isEmpty ? '' : '，首个错误：${errors.first}'}';
-    }
     final buffer = StringBuffer()
-      ..writeln('${route.label}: n=${samplesMs.length}/$count, 失败 $failures')
-      ..writeln('min=${minMs.toStringAsFixed(2)}ms')
-      ..writeln('p50=${p50.toStringAsFixed(2)}ms')
-      ..writeln('p95=${p95.toStringAsFixed(2)}ms')
-      ..writeln('p99=${p99.toStringAsFixed(2)}ms')
-      ..writeln('max=${maxMs.toStringAsFixed(2)}ms');
+      ..writeln('${route.label}: n=${samplesMs.length}/$count, '
+          '失败 $failures, ${complete ? '完整' : '未完整'}');
+    if (hasSamples) {
+      buffer
+        ..writeln('min=${minMs.toStringAsFixed(2)}ms')
+        ..writeln('p50=${p50.toStringAsFixed(2)}ms')
+        ..writeln('p95=${p95.toStringAsFixed(2)}ms')
+        ..writeln('p99=${p99.toStringAsFixed(2)}ms')
+        ..writeln('max=${maxMs.toStringAsFixed(2)}ms');
+    } else {
+      buffer.writeln('无有效样本，百分位不可用');
+    }
+    if (abortReason != null) buffer.writeln('中止: $abortReason');
     for (final error in errors.take(3)) {
       buffer.writeln('错误: $error');
     }
     return buffer.toString().trimRight();
   }
 
+  /// 空样本的百分位是 NaN，`jsonEncode` 不支持 NaN/Infinity，统一写成 null。
+  static double? _jsonMs(double value) => value.isFinite ? value : null;
+
   Map<String, dynamic> toJson() => {
         'route': route.name,
         'count': count,
         'samples': samplesMs.length,
         'failures': failures,
-        'min_ms': minMs,
-        'p50_ms': p50,
-        'p95_ms': p95,
-        'p99_ms': p99,
-        'max_ms': maxMs,
+        'complete': complete,
+        'min_ms': _jsonMs(minMs),
+        'p50_ms': _jsonMs(p50),
+        'p95_ms': _jsonMs(p95),
+        'p99_ms': _jsonMs(p99),
+        'max_ms': _jsonMs(maxMs),
         'errors': errors,
+        'abort_reason': abortReason,
       };
 }
 
@@ -97,14 +145,38 @@ class AppFrameEchoProbe {
     required this.control,
     this.timeout = const Duration(seconds: 8),
     this.requestIdPrefix = 'app-echo',
+    this.consecutiveFailureLimit = 3,
+    this.maxDuration,
   });
 
   final AppFrameSender send;
   final Stream<Map<String, dynamic>> control;
   final Duration timeout;
 
-  /// 每次运行都会拼上时间戳，避免跨两次测量串号。
+  /// 每次运行都会拼上「时间戳 + 单调计数」的 runId，避免时钟回拨串号。
   final String requestIdPrefix;
+
+  /// 连续失败达到这个数就中止整轮（链路不通时不要挂 8s × 200）。
+  final int consecutiveFailureLimit;
+
+  /// 整轮 deadline，默认 `count * timeout`（串行超时的理论上限），但最多 5 分钟。
+  final Duration? maxDuration;
+
+  /// 默认 deadline 的硬上限：正常 200 次串行 echo 远用不满， intermittent
+  /// 失败（不是连续失败、触发不了 fail-fast）也不能把整轮拖到 20+ 分钟。
+  static const Duration defaultMaxDurationCap = Duration(minutes: 5);
+
+  static int _runSeq = 0;
+
+  bool _cancelled = false;
+  bool get cancelled => _cancelled;
+  _RoundState? _activeRound;
+
+  /// 调试页 dispose / 用户点「停止」时调用：立即中止本轮，不再发新帧。
+  void cancel() {
+    _cancelled = true;
+    _activeRound?.abort(AppEchoFailure.controlClosed.label());
+  }
 
   /// 串行跑 [count] 次（默认 200）。串行是为了量「一次调用的往返」，
   /// 不让并发排队把 p95 抬上去（D18 第 3 条也是按页面会话串行）。
@@ -113,74 +185,154 @@ class AppFrameEchoProbe {
     int count = 200,
     Object? Function(int index)? payloadFor,
   }) async {
-    final pending = <String, Completer<Map<String, dynamic>>>{};
+    final round = _RoundState();
+    _activeRound = round;
+    final runId = '${DateTime.now().microsecondsSinceEpoch}-${++_runSeq}';
+    final pending = round.pending;
     final samples = <double>[];
     final errors = <String>[];
     var failures = 0;
-    final runId = DateTime.now().microsecondsSinceEpoch;
+    var consecutiveFailures = 0;
+    final theoreticalBudget = timeout * count;
+    final budget = maxDuration ??
+        (theoreticalBudget > defaultMaxDurationCap
+            ? defaultMaxDurationCap
+            : theoreticalBudget);
+    final deadlineAt = DateTime.now().add(budget);
+    Timer? deadlineTimer;
 
-    final subscription = control.listen((frame) {
-      if (!AppFrameType.isAppFrame(frame['type'])) return;
-      final id = frame['request_id'];
-      if (id is! String) return;
-      final completer = pending.remove(id);
-      if (completer != null && !completer.isCompleted) {
-        completer.complete(frame);
-      }
-    });
+    final subscription = control.listen(
+      (frame) {
+        if (round.aborted) return;
+        final type = frame['type'];
+        if (type is String) {
+          final abortKind = kAppEchoAbortControlTypes[type];
+          if (abortKind != null) {
+            round.abort(abortKind.label());
+            return;
+          }
+        }
+        if (!AppFrameType.isAppFrame(type)) return;
+        final id = frame['request_id'];
+        if (id is! String) return;
+        final completer = pending.remove(id);
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(_ProbeReply.frame(frame));
+        }
+      },
+      onDone: () => round.abort(AppEchoFailure.controlClosed.label()),
+      onError: (Object error, StackTrace stack) =>
+          round.abort(AppEchoFailure.controlClosed.label()),
+    );
 
     try {
+      deadlineTimer = Timer(
+        budget,
+        () => round.abort(AppEchoFailure.timeout.label()),
+      );
       for (var index = 0; index < count; index++) {
-        final requestId = '$requestIdPrefix-$runId-$index';
-        final payload = payloadFor?.call(index) ??
-            <String, dynamic>{
-              'seq': index,
-              'sent_at_ms': DateTime.now().millisecondsSinceEpoch,
-            };
-        final frame = buildAppEchoRequest(
-          requestId: requestId,
-          payload: payload,
-        );
-        final invalid = validateAppRequest(frame);
-        if (invalid != null) {
-          failures++;
-          errors.add('#$index 本地校验: $invalid');
-          continue;
+        // cancel / 控制流关闭 / 致命控制帧 / deadline 都不再开新的一轮。
+        if (_cancelled || round.aborted || !DateTime.now().isBefore(deadlineAt)) {
+          round.abort(round.abortReason ??
+              (_cancelled
+                  ? AppEchoFailure.controlClosed.label()
+                  : AppEchoFailure.timeout.label()));
+          break;
         }
-        final completer = Completer<Map<String, dynamic>>();
+        final requestId = '$requestIdPrefix-$runId-$index';
+        final completer = Completer<_ProbeReply>();
         pending[requestId] = completer;
         final stopwatch = Stopwatch()..start();
+        String? failure;
         try {
-          final sent = await send(frame);
-          if (!sent) throw StateError('控制帧没有发出去');
+          final payload = payloadFor?.call(index) ??
+              <String, dynamic>{
+                'seq': index,
+                'sent_at_ms': DateTime.now().millisecondsSinceEpoch,
+              };
+          final frame = buildAppEchoRequest(
+            requestId: requestId,
+            payload: payload,
+          );
+          // validateAppRequest 的 appFrameBytes 会 jsonEncode：payloadFor 注入
+          // 非 JSON 值时会抛异常，必须逐次接住，不能炸掉整轮。
+          final invalid = validateAppRequest(frame);
+          if (invalid != null) {
+            throw _ProbeFailure(AppEchoFailure.invalidFrame.label());
+          }
+          if (_cancelled || round.aborted) {
+            throw _ProbeFailure(
+              round.abortReason ?? AppEchoFailure.controlClosed.label(),
+            );
+          }
+          final bool sent;
+          try {
+            sent = await send(frame);
+          } catch (_) {
+            throw _ProbeFailure(AppEchoFailure.sendFailed.label());
+          }
+          if (!sent) {
+            throw _ProbeFailure(AppEchoFailure.sendFailed.label());
+          }
+          if (round.aborted) {
+            throw _ProbeFailure(round.abortReason!);
+          }
           final reply = await completer.future.timeout(timeout);
+          if (reply.abortReason != null) {
+            throw _ProbeFailure(reply.abortReason!);
+          }
           stopwatch.stop();
-          final parsed = parseAppFrame(reply);
+          // 形状不对（缺必填字段）会抛 AppFrameException → invalid_frame。
+          final parsed = parseAppFrame(reply.frame!);
           if (parsed == null || parsed.requestId != requestId) {
-            throw StateError('回包 request_id 对不上: $reply');
+            throw _ProbeFailure(AppEchoFailure.mismatch.label());
           }
           if (parsed.type == AppFrameType.appError) {
-            throw StateError('${parsed.errorCode}: ${parsed.errorMessage}');
+            throw _ProbeFailure(
+              AppEchoFailure.appError.label(parsed.errorCode),
+            );
           }
-          if (parsed.type != AppFrameType.appResult || parsed.op != kAppEchoOp) {
-            throw StateError('回包不是 echo 的 app_result: $reply');
+          if (parsed.type != AppFrameType.appResult ||
+              parsed.op != kAppEchoOp) {
+            throw _ProbeFailure(AppEchoFailure.mismatch.label());
           }
           final result = parsed.result;
           final echoed = result is Map ? result['payload'] : null;
           if (!_jsonEquals(echoed, payload)) {
-            throw StateError('echo 内容与请求不一致');
+            throw _ProbeFailure(AppEchoFailure.mismatch.label());
           }
           samples.add(stopwatch.elapsedMicroseconds / 1000.0);
-        } catch (err) {
-          failures++;
-          errors.add('#$index: $err');
+        } on TimeoutException {
+          failure = AppEchoFailure.timeout.label();
+        } on AppFrameException {
+          failure = AppEchoFailure.invalidFrame.label();
+        } on _ProbeFailure catch (err) {
+          failure = err.classification;
+        } catch (_) {
+          // jsonEncode 拒绝非 JSON 值等意外异常：按畸形帧计，不带堆栈文本。
+          failure = AppEchoFailure.invalidFrame.label();
         } finally {
           pending.remove(requestId);
         }
+
+        if (failure == null) {
+          consecutiveFailures = 0;
+          continue;
+        }
+        failures++;
+        errors.add(failure);
+        consecutiveFailures++;
+        if (round.aborted || _cancelled) break;
+        if (consecutiveFailures >= consecutiveFailureLimit) {
+          round.abort('consecutive_failures');
+          break;
+        }
       }
     } finally {
+      deadlineTimer?.cancel();
       await subscription.cancel();
       pending.clear();
+      if (identical(_activeRound, round)) _activeRound = null;
     }
 
     return AppEchoReport(
@@ -189,7 +341,43 @@ class AppFrameEchoProbe {
       samplesMs: samples,
       failures: failures,
       errors: errors,
+      abortReason: round.abortReason,
     );
+  }
+}
+
+/// 一次响应正常帧 / 中止标记。用普通值而非 completeError，避免 abort 发生在
+/// 「已创建 completer 但还没 await」的窗口里产生未处理的异步错误。
+class _ProbeReply {
+  const _ProbeReply.frame(this.frame) : abortReason = null;
+  const _ProbeReply.abort(this.abortReason) : frame = null;
+
+  final Map<String, dynamic>? frame;
+  final String? abortReason;
+}
+
+class _ProbeFailure implements Exception {
+  const _ProbeFailure(this.classification);
+
+  final String classification;
+}
+
+/// 本轮的 pending 记账 + 中止状态。abort 立即把所有 pending 置失败，
+/// 让正在等 8s 超时的那一次立刻收口，整轮不再继续。
+class _RoundState {
+  final pending = <String, Completer<_ProbeReply>>{};
+  String? abortReason;
+
+  bool get aborted => abortReason != null;
+
+  void abort(String reason) {
+    if (abortReason != null) return;
+    abortReason = reason;
+    for (final completer in pending.values.toList()) {
+      if (!completer.isCompleted) {
+        completer.complete(_ProbeReply.abort(reason));
+      }
+    }
   }
 }
 

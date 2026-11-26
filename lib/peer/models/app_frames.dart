@@ -2,13 +2,20 @@
 ///
 /// 与主机 `crates/protocol/src/frames.rs` 的 `InboundFrame::App*` 变体和
 /// `docs/schemas/app-frame.schema.json` 是同一份契约。Phase 0 只注册帧骨架
-/// 和调试 op `echo`，不实现任何业务 op。
+/// 和调试 op `echo`，不实现任何业务 op，也不按 op 种类挑令牌：
+/// 管理类 op 的 Principal + approval token 授权由后续阶段定义。
 library;
 
 import 'dart:convert';
 
 /// App→Host 的 JSON 控制帧上限（D18 第 7 条）：传输层 256 KiB 留信封开销。
 const int kAppFrameMaxBytes = 192 * 1024;
+
+/// 调试 `echo` 的 payload 上限（D24 第 8 条链路 spike 口径）。
+const int kAppEchoPayloadMaxBytes = 16 * 1024;
+
+/// 会话令牌的 UTF-8 字节上限（D24 第 2 条令牌矩阵）。
+const int kAppSessionTokenMaxBytes = 512;
 
 /// `app` 帧协议版本（D18 第 11 条）。主机不认的版本回 `E_CLIENT_UNSUPPORTED`。
 const int kAppProtocolVersion = 1;
@@ -18,13 +25,11 @@ const int kAppProtocolVersion = 1;
 const String kAppEchoOp = 'echo';
 
 /// Spec §11 里本帧族会用到的错误码。
-const String kAppErrorPayloadTooLarge = 'E_PAYLOAD_TOO_LARGE';
-const String kAppErrorSessionTokenKind = 'E_SESSION_TOKEN_KIND';
-const String kAppErrorCapabilityUnsupported = 'E_CAPABILITY_UNSUPPORTED';
+const String kAppErrorInputInvalid = 'E_INPUT_INVALID';
 const String kAppErrorClientUnsupported = 'E_CLIENT_UNSUPPORTED';
-
-/// D24 第 2 条令牌矩阵里必须使用 `install_session_token` 的管理类 op。
-const Set<String> kAppInstallTokenOps = {'install', 'publish', 'submit'};
+const String kAppErrorSessionTokenKind = 'E_SESSION_TOKEN_KIND';
+const String kAppErrorPayloadTooLarge = 'E_PAYLOAD_TOO_LARGE';
+const String kAppErrorCapabilityUnsupported = 'E_CAPABILITY_UNSUPPORTED';
 
 /// 帧族的四个 `type`。不要用字符串字面量到处比较，统一走这里。
 enum AppFrameType {
@@ -78,7 +83,7 @@ class AppFrame {
   AppFrame.parse(Map<String, dynamic> raw)
       : type = AppFrameType.fromWire(raw['type']) ??
             (throw const AppFrameException(
-              'E_INPUT_INVALID',
+              kAppErrorInputInvalid,
               'not an app frame type',
             )),
         raw = Map<String, dynamic>.unmodifiable(raw);
@@ -104,78 +109,143 @@ class AppFrame {
     return value is Map ? Map<String, dynamic>.from(value) : null;
   }
 
-  String? get errorCode => error?['code'] as String?;
-  String? get errorMessage => error?['message'] as String?;
+  /// 主机 / 中间设备可能给 `code` / `message` 塞任意类型，硬转会在解析帧时抛错。
+  String? get errorCode {
+    final value = error?['code'];
+    return value is String ? value : null;
+  }
+
+  String? get errorMessage {
+    final value = error?['message'];
+    return value is String ? value : null;
+  }
 
   bool get isEcho => type == AppFrameType.app && op == kAppEchoOp;
 
   Map<String, dynamic> toJson() => Map<String, dynamic>.from(raw);
 }
 
-/// 解析一个解密后的控制帧。不是 app 帧族返回 null；形状不对抛
-/// [AppFrameException]（不静默降级成聊天消息）。
+/// 解析一个解密后的控制帧。不是 app 帧族返回 null；形状不对（含缺必填字段）
+/// 抛 [AppFrameException]（不静默降级成聊天消息）。
 AppFrame? parseAppFrame(Map<String, dynamic> raw) {
   final type = AppFrameType.fromWire(raw['type']);
   if (type == null) return null;
-  final frame = AppFrame.parse(raw);
-  if (type == AppFrameType.app) {
-    if (raw.containsKey('op') && raw['op'] is! String) {
-      throw const AppFrameException('E_INPUT_INVALID', 'op must be a string');
-    }
+  switch (type) {
+    case AppFrameType.app:
+      // 请求帧：op / request_id 非空，protocolVersion 必须是 int（值是否受支持
+      // 由主机回 E_CLIENT_UNSUPPORTED，这里只管形状）。
+      _requireString(raw, 'op');
+      _requireString(raw, 'request_id');
+      if (raw['protocolVersion'] is! int) {
+        throw const AppFrameException(
+          kAppErrorInputInvalid,
+          'protocolVersion must be an int',
+        );
+      }
+      break;
+    case AppFrameType.appResult:
+      _requireString(raw, 'request_id');
+      _requireString(raw, 'op');
+      if (!raw.containsKey('result')) {
+        throw const AppFrameException(
+          kAppErrorInputInvalid,
+          'app_result requires result',
+        );
+      }
+      break;
+    case AppFrameType.appError:
+      // 请求本身畸形时主机回的 app_error 允许 request_id / op 为空串。
+      _requireString(raw, 'request_id', nonEmpty: false);
+      _requireString(raw, 'op', nonEmpty: false);
+      if (raw['error'] is! Map) {
+        throw const AppFrameException(
+          kAppErrorInputInvalid,
+          'app_error requires an error object',
+        );
+      }
+      break;
+    case AppFrameType.appEvent:
+      _requireString(raw, 'app_id', nonEmpty: false);
+      _requireString(raw, 'event');
+      if (!raw.containsKey('payload')) {
+        throw const AppFrameException(
+          kAppErrorInputInvalid,
+          'app_event requires payload',
+        );
+      }
+      break;
   }
-  if ((type == AppFrameType.app || type.isResponse) &&
-      raw.containsKey('request_id') &&
-      raw['request_id'] is! String) {
-    throw const AppFrameException('E_INPUT_INVALID', 'request_id must be a string');
-  }
-  if (type == AppFrameType.app &&
-      raw.containsKey('protocolVersion') &&
-      raw['protocolVersion'] is! int) {
-    throw const AppFrameException('E_INPUT_INVALID', 'protocolVersion must be an int');
-  }
-  if (type == AppFrameType.appError &&
-      raw.containsKey('error') &&
-      raw['error'] is! Map) {
-    throw const AppFrameException('E_INPUT_INVALID', 'error must be an object');
-  }
-  return frame;
+  return AppFrame.parse(raw);
 }
 
-/// 帧携带的会话令牌种类。`null` 表示两种都带了或一种都没带（D24 第 2 条
-/// 「带且只带一种」），主机应回 `E_SESSION_TOKEN_KIND`。
+void _requireString(
+  Map<String, dynamic> raw,
+  String key, {
+  bool nonEmpty = true,
+}) {
+  final value = raw[key];
+  if (value is! String || (nonEmpty && value.isEmpty)) {
+    throw AppFrameException(
+      kAppErrorInputInvalid,
+      '$key must be a ${nonEmpty ? 'non-empty ' : ''}string',
+    );
+  }
+}
+
+/// 帧携带的会话令牌种类。`null` 表示矩阵不合法：两种都带、一种都没带，
+/// 或某个 key 存在但值不是「非空且 ≤ 512 字节的 String」。
+/// Phase 0 骨架只做结构校验，不按 op 种类挑令牌。
 AppSessionTokenKind? appSessionTokenKind(Map<String, dynamic> frame) {
   AppSessionTokenKind? found;
   for (final kind in AppSessionTokenKind.values) {
+    if (!frame.containsKey(kind.fieldName)) continue;
     final value = frame[kind.fieldName];
-    if (value is String && value.isNotEmpty) {
-      if (found != null) return null;
-      found = kind;
+    if (value is! String ||
+        value.isEmpty ||
+        utf8.encode(value).length > kAppSessionTokenMaxBytes) {
+      return null;
     }
+    if (found != null) return null;
+    found = kind;
   }
   return found;
 }
 
-/// 帧的紧凑 JSON UTF-8 字节数，用来在发送前复核 192 KiB 上限。
+/// 帧 / 任意 JSON 值的紧凑 UTF-8 字节数。
 int appFrameBytes(Map<String, dynamic> frame) =>
     utf8.encode(jsonEncode(frame)).length;
 
+int appValueBytes(Object? value) => utf8.encode(jsonEncode(value)).length;
+
 /// 发帧前的本地校验；返回 Spec §11 错误码，`null` 表示可以发。
-/// 与主机 `app_frame_reply` 的前三道检查一一对应（大小 / 版本 / 令牌矩阵）。
+/// 顺序与主机 `app_frame_reply` 一致：大小 → 版本 → 字段形状 → 令牌矩阵 → op 分发。
+/// 注意 [appFrameBytes] 走 `jsonEncode`，注入非 JSON 值时会抛异常，调用方应
+/// 逐次 catch 并按 `invalid_frame` 分类，不要让它炸掉整轮测量。
 String? validateAppRequest(Map<String, dynamic> frame) {
   if (appFrameBytes(frame) > kAppFrameMaxBytes) {
     return kAppErrorPayloadTooLarge;
   }
   final version = frame['protocolVersion'];
-  if (version != null && (version is! int || version != kAppProtocolVersion)) {
+  if (version is! int || version != kAppProtocolVersion) {
     return kAppErrorClientUnsupported;
   }
-  final kind = appSessionTokenKind(frame);
-  if (kind == null) return kAppErrorSessionTokenKind;
+  if (frame['type'] != AppFrameType.app.wireName) {
+    return kAppErrorInputInvalid;
+  }
   final op = frame['op'];
-  if (op is String &&
-      kAppInstallTokenOps.contains(op) &&
-      kind != AppSessionTokenKind.install) {
+  final requestId = frame['request_id'];
+  if (op is! String ||
+      op.isEmpty ||
+      requestId is! String ||
+      requestId.isEmpty) {
+    return kAppErrorInputInvalid;
+  }
+  if (appSessionTokenKind(frame) == null) {
     return kAppErrorSessionTokenKind;
+  }
+  if (op == kAppEchoOp &&
+      appValueBytes(frame['payload']) > kAppEchoPayloadMaxBytes) {
+    return kAppErrorInputInvalid;
   }
   return null;
 }
@@ -202,6 +272,7 @@ Map<String, dynamic> buildAppEchoRequest({
     };
 
 /// 构造 `app_result`（主机回包形状，也供 App 侧单测/调试桩使用）。
+/// 响应一律不回显请求令牌，默认不带任何令牌；新契约下最多允许带一种。
 Map<String, dynamic> buildAppResultFrame({
   required String requestId,
   required String op,
@@ -217,29 +288,35 @@ Map<String, dynamic> buildAppResultFrame({
       if (tokenKind != null && token != null) tokenKind.fieldName: token,
     };
 
-/// 构造 `app_error`；`error` 固定是 `{code, message}`。
+/// 构造 `app_error`；`error` 固定是 `{code, message}`。默认不带令牌。
 Map<String, dynamic> buildAppErrorFrame({
   required String requestId,
   required String op,
   required String code,
   required String message,
+  AppSessionTokenKind? tokenKind,
+  String? token,
 }) =>
     {
       'type': AppFrameType.appError.wireName,
       'request_id': requestId,
       'op': op,
       'error': {'code': code, 'message': message},
+      if (tokenKind != null && token != null) tokenKind.fieldName: token,
     };
 
-/// 构造 `app_event`（主机主动推的事件，不带 request_id）。
+/// 构造 `app_event`（主机主动推的事件，不带 request_id）。默认不带令牌。
 Map<String, dynamic> buildAppEventFrame({
   required String appId,
   required String event,
   Object? payload,
+  AppSessionTokenKind? tokenKind,
+  String? token,
 }) =>
     {
       'type': AppFrameType.appEvent.wireName,
       'app_id': appId,
       'event': event,
       'payload': payload ?? <String, dynamic>{},
+      if (tokenKind != null && token != null) tokenKind.fieldName: token,
     };

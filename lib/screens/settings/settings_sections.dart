@@ -432,7 +432,10 @@ class SettingsSections {
       ListTile(
         leading: const Icon(Icons.speed_outlined),
         title: const Text('App 帧 echo 延迟（调试）'),
-        subtitle: const Text('局域网 / 经中继各 200 次往返，记录 p50/p95/p99'),
+        subtitle: const Text(
+          '局域网 / 经中继各 200 次往返，记录 p50/p95/p99；'
+          '测量期间主连接会暂时中断，结束后自动恢复',
+        ),
         trailing: const Icon(Icons.chevron_right),
         onTap: () => e.openPage(const AppFrameEchoScreen()),
       ),
