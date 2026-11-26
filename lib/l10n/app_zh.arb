@@ -3980,6 +3980,12 @@
       "name": {"type": "String"}
     }
   },
+  "jadeSlip_deleteManyBody": "确定删除选中的 {count} 条玉简吗？删除后可从储物袋回收站找回。",
+  "@jadeSlip_deleteManyBody": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
   "jadeSlip_saveFailed": "保存失败：{error}",
   "@jadeSlip_saveFailed": {
     "placeholders": {

@@ -3407,7 +3407,10 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String chat_copySessionInfoPayload(
-      String title, String sessionId, String channelId) {
+    String title,
+    String sessionId,
+    String channelId,
+  ) {
     return '标题：$title\n会话 ID：$sessionId\nchannel ID：$channelId';
   }
 
@@ -4960,7 +4963,11 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String engineManagement_perEngine(
-      int instances, int connections, int active, int queued) {
+    int instances,
+    int connections,
+    int active,
+    int queued,
+  ) {
     return '$instances 个实例 · $connections 个连接 · $active 个对话 · $queued 排队';
   }
 
@@ -4969,7 +4976,10 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String engineManagement_instanceUsage(
-      int connections, int active, int queued) {
+    int connections,
+    int active,
+    int queued,
+  ) {
     return '$connections 个连接 · $active 个对话中 · $queued 排队';
   }
 
@@ -6715,6 +6725,11 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String jadeSlip_deleteBody(String name) {
     return '确定删除「$name」吗？删除后可从储物袋回收站找回。';
+  }
+
+  @override
+  String jadeSlip_deleteManyBody(int count) {
+    return '确定删除选中的 $count 条玉简吗？删除后可从储物袋回收站找回。';
   }
 
   @override

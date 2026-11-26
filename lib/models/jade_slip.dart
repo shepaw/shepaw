@@ -102,9 +102,7 @@ class JadeSlipFlowRun {
   final String hostId;
 
   bool get isTerminal =>
-      status == 'succeeded' ||
-      status == 'failed' ||
-      status == 'cancelled';
+      status == 'succeeded' || status == 'failed' || status == 'cancelled';
 
   JadeSlipFlowRun copyWith({
     String? runId,
@@ -171,6 +169,7 @@ class JadeSlip {
     this.flowBinding,
     this.flowRuns = const [],
     this.flowStatus = '',
+    this.createdBy = '',
     required this.deviceId,
     required this.createdAt,
     required this.updatedAt,
@@ -248,6 +247,10 @@ class JadeSlip {
   /// 人验收完（全部 accepted）会清掉它。
   final String flowStatus;
 
+  /// 创建这条玉简的 Agent。空表示用户或旧数据。
+  /// App 写回时必须保留，否则主机会丢掉「创建者可改、可删」。
+  final String createdBy;
+
   bool get isFlowExecutor =>
       executorKind == JadeSlipExecutorKind.flow && flowBinding != null;
 
@@ -295,10 +298,9 @@ class JadeSlip {
 
   int get maxSubmissionRev => items.fold(
         0,
-        (max, item) =>
-            item.submission != null && item.submission!.rev > max
-                ? item.submission!.rev
-                : max,
+        (max, item) => item.submission != null && item.submission!.rev > max
+            ? item.submission!.rev
+            : max,
       );
 
   /// 还要 Agent 动手的项：未提交，或被堵住。已提交的等验收，不再派出去。
@@ -402,6 +404,7 @@ class JadeSlip {
     bool clearFlowBinding = false,
     List<JadeSlipFlowRun>? flowRuns,
     String? flowStatus,
+    String? createdBy,
     String? deviceId,
     int? updatedAt,
   }) {
@@ -430,13 +433,14 @@ class JadeSlip {
       removedItemIds: removedItemIds ?? this.removedItemIds,
       contractVersion: contractVersion ?? this.contractVersion,
       decisions: decisions ?? this.decisions,
-      currentConclusion:
-          clearConclusion ? null : (currentConclusion ?? this.currentConclusion),
+      currentConclusion: clearConclusion
+          ? null
+          : (currentConclusion ?? this.currentConclusion),
       executorKind: executorKind ?? this.executorKind,
-      flowBinding:
-          clearFlowBinding ? null : (flowBinding ?? this.flowBinding),
+      flowBinding: clearFlowBinding ? null : (flowBinding ?? this.flowBinding),
       flowRuns: flowRuns ?? this.flowRuns,
       flowStatus: flowStatus ?? this.flowStatus,
+      createdBy: createdBy ?? this.createdBy,
       deviceId: deviceId ?? this.deviceId,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -594,8 +598,7 @@ class JadeSlip {
         if (sourceInstructionId.isNotEmpty)
           'source_instruction_id': sourceInstructionId,
         if (sourceChannelId.isNotEmpty) 'source_channel_id': sourceChannelId,
-        if (events.isNotEmpty)
-          'events': [for (final e in events) e.toJson()],
+        if (events.isNotEmpty) 'events': [for (final e in events) e.toJson()],
         if (removedItemIds.isNotEmpty) 'removed_items': removedItemIds,
         if (contractVersion != 1) 'contract_version': contractVersion,
         if (decisions.isNotEmpty)
@@ -608,6 +611,7 @@ class JadeSlip {
         if (flowRuns.isNotEmpty)
           'flow_runs': [for (final r in flowRuns) r.toJson()],
         if (flowStatus.isNotEmpty) 'flow_status': flowStatus,
+        if (createdBy.isNotEmpty) 'created_by': createdBy,
         'device_id': deviceId,
         'created_at': createdAt,
         'updated_at': updatedAt,
@@ -675,8 +679,7 @@ class JadeSlip {
       sourceChannelId: (json['source_channel_id'] as String? ?? '').trim(),
       events: [
         for (final item in (json['events'] as List? ?? const []))
-          if (item is Map)
-            JadeSlipEvent.fromJson(item.cast<String, dynamic>()),
+          if (item is Map) JadeSlipEvent.fromJson(item.cast<String, dynamic>()),
       ],
       removedItemIds: [
         for (final id in (json['removed_items'] as List? ?? const []))
@@ -692,8 +695,9 @@ class JadeSlip {
           ? JadeSlipConclusion.fromJson(
               (json['current_conclusion'] as Map).cast<String, dynamic>())
           : null,
-      executorKind: JadeSlipExecutorKind.parse(
-          json['executor_kind'] is String ? json['executor_kind'] as String : ''),
+      executorKind: JadeSlipExecutorKind.parse(json['executor_kind'] is String
+          ? json['executor_kind'] as String
+          : ''),
       flowBinding: json['flow_binding'] is Map
           ? JadeSlipFlowBinding.fromJson(
               (json['flow_binding'] as Map).cast<String, dynamic>())
@@ -702,6 +706,7 @@ class JadeSlip {
       flowStatus: json['flow_status'] is String
           ? (json['flow_status'] as String).trim()
           : '',
+      createdBy: (json['created_by'] as String? ?? '').trim(),
       deviceId: (json['device_id'] as String?)?.trim().isNotEmpty == true
           ? (json['device_id'] as String).trim()
           : (deviceId ?? ''),
@@ -721,9 +726,7 @@ class JadeSlip {
       out.add(JadeSlipItem(
         id: JadeSlipItem.newId(),
         text: text,
-        state: done
-            ? JadeSlipItemState.accepted
-            : JadeSlipItemState.open,
+        state: done ? JadeSlipItemState.accepted : JadeSlipItemState.open,
       ));
     }
     return out;
@@ -796,8 +799,7 @@ class JadeSlip {
       buf.writeln('attachments:');
       for (final a in attachments) {
         final uri = attachmentUriOf?[a.id];
-        buf.writeln(
-            '- ${a.name} (attachment=${a.id} uri=${uri ?? a.uri})');
+        buf.writeln('- ${a.name} (attachment=${a.id} uri=${uri ?? a.uri})');
       }
     }
     final notes = body.trim();
@@ -815,8 +817,7 @@ class JadeSlip {
       ..writeln('contract_version: $contractVersion');
     if (isFlowExecutor) {
       final binding = flowBinding!;
-      buf.writeln(
-          'executor: flow ${binding.scope}/${binding.name}'
+      buf.writeln('executor: flow ${binding.scope}/${binding.name}'
           '${binding.revision == null ? '' : '@${binding.revision}'}');
       final latest = latestFlowRun;
       if (latest != null) {
@@ -971,10 +972,8 @@ class JadeSlipItem {
         cancelledReason: cancelledReason ?? this.cancelledReason,
         evidence: evidence ?? this.evidence,
         gaps: gaps ?? this.gaps,
-        acceptance:
-            clearAcceptance ? null : (acceptance ?? this.acceptance),
-        submission:
-            clearSubmission ? null : (submission ?? this.submission),
+        acceptance: clearAcceptance ? null : (acceptance ?? this.acceptance),
+        submission: clearSubmission ? null : (submission ?? this.submission),
         updatedAt: updatedAt ?? this.updatedAt,
       );
 
@@ -1007,8 +1006,7 @@ class JadeSlipItem {
     if (rawEvidence is List) {
       for (final raw in rawEvidence) {
         final parsed = JadeSlipEvidence.fromRaw(raw);
-        if (parsed != null &&
-            !evidence.any((e) => e.key == parsed.key)) {
+        if (parsed != null && !evidence.any((e) => e.key == parsed.key)) {
           evidence.add(parsed);
         }
       }
@@ -1052,7 +1050,8 @@ class JadeSlipItem {
     );
   }
 
-  static String newId() => const Uuid().v4().replaceAll('-', '').substring(0, 8);
+  static String newId() =>
+      const Uuid().v4().replaceAll('-', '').substring(0, 8);
 }
 
 enum JadeSlipItemState {
@@ -1343,7 +1342,6 @@ enum JadeSlipPriority {
   }
 }
 
-
 /// 结构化证据：兼容旧记录里的裸 URI 字符串。
 class JadeSlipEvidence {
   const JadeSlipEvidence({
@@ -1569,8 +1567,7 @@ class JadeSlipDecision {
         'text': text,
         if (decidedBy.isNotEmpty) 'decided_by': decidedBy,
         if (decidedAt > 0) 'decided_at': decidedAt,
-        if (sourceChannelId.isNotEmpty)
-          'source_channel_id': sourceChannelId,
+        if (sourceChannelId.isNotEmpty) 'source_channel_id': sourceChannelId,
         if (itemIds.isNotEmpty) 'item_ids': itemIds,
         if (supersedes.isNotEmpty) 'supersedes': supersedes,
       };

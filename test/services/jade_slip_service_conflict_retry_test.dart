@@ -131,12 +131,10 @@ void main() {
 
     expect(transport.fired, isTrue, reason: '应当真的走到过一次冲突并重试');
     expect(saved.title, 'B');
-    expect(saved.goal, 'from-host',
-        reason: '主机并发写的字段不能被调用方的旧快照整份覆盖掉');
+    expect(saved.goal, 'from-host', reason: '主机并发写的字段不能被调用方的旧快照整份覆盖掉');
     expect(saved.flowStatus, 'needs_review',
         reason: '重试时不能把主机回写误判成「人动了清单」而清掉状态锁');
-    expect(saved.items.length, 1,
-        reason: '主机并发加的清单项要保住');
+    expect(saved.items.length, 1, reason: '主机并发加的清单项要保住');
     expect(saved.items.single.text, '主机并发加的一项');
 
     final raw = transport.inner.files['slip:${created.id}/slip.json'];
@@ -145,5 +143,31 @@ void main() {
     expect(onDisk['title'], 'B');
     expect(onDisk['goal'], 'from-host');
     expect(onDisk['flow_status'], 'needs_review');
+  });
+
+  test('delete removes the slip from the following list', () async {
+    final transport = MemoryScopeTransport();
+    final docs = SlipScopeDocuments(
+      store: PouchScopeStore(transport: transport, pouchId: 'test-pouch'),
+      deviceId: 'delete-test-device',
+    );
+    final service = JadeSlipService.instance;
+    service.debugDocuments = () => docs;
+    addTearDown(() => service.debugDocuments = null);
+
+    final keep = await service.create(title: '留下');
+    final drop = await service.create(title: '删掉');
+    await service.list(includeArchived: true);
+    await service.delete(drop.id);
+
+    expect(service.peekById(drop.id), isNull);
+    expect(await service.getById(drop.id), isNull);
+    await expectLater(
+      service.update(drop.copyWith(title: '复活')),
+      throwsA(isA<StateError>()),
+    );
+    final listed = await service.list(includeArchived: true);
+    expect(listed.map((slip) => slip.id), contains(keep.id));
+    expect(listed.map((slip) => slip.id), isNot(contains(drop.id)));
   });
 }
