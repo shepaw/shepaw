@@ -629,7 +629,7 @@ python3 -c 'import json,jsonschema; s=json.load(open("docs/schemas/runtime-confo
 
 **另外两类需要用户知晓、但不是语义拍板的事：**
 
-- **分支坐标**：本任务基于 App `main` 的 `23e70d7e` 开 worktree（与 P0-1 一致），4 条种子取自当时的 `worktree-ai-app-platform-rfc` 分支 `305b415a`。**2026-11-26 20:28 并行提交 `fff2ddf8` 已把整套方案文档（含 v1 种子 `docs/schemas/runtime-conformance.json`）合入 main；22:59 的 `45d7d0de` 又合入 P0-1 的 `app-frame.schema.json`，`main` 当前 HEAD 为 `45d7d0de`**。两分支合流时 `runtime-conformance.json` 必然撞车，**须以本任务的 v2 文件为准**（详见 §12.3）。本文未动那些分支。
+- **分支坐标**：本任务基于 App `main` 的 `23e70d7e` 开 worktree（与 P0-1 一致），4 条种子取自当时的 `worktree-ai-app-platform-rfc` 分支 `305b415a`。**2026-11-26 20:28 并行提交 `fff2ddf8` 已把整套方案文档（含 v1 种子 `docs/schemas/runtime-conformance.json`）合入 main；22:59 的 `45d7d0de` 又合入 P0-1 的 `app-frame.schema.json`（此后 main 继续前进，本文不绑定某个具体 HEAD，冲突判定以文件路径与 §12.3 的语义清单为准）**。两分支合流时 `runtime-conformance.json` 必然撞车，**须以本任务的 v2 文件为准**（详见 §12.3）。本文未动那些分支。
 - **范围**：本文只做设计 + 语料；`app-runtime` crate、Dart 镜像、CI 接入分别是 P0-6 / P0-8 / P0-10 的工作。
 
 ### 12.3 并发上游变更登记（2026-11-26 20:28 起，**与 Q5 裁决冲突，待方案文档维护者处理**）
@@ -640,7 +640,7 @@ python3 -c 'import json,jsonschema; s=json.load(open("docs/schemas/runtime-confo
 |---|---|---|---|
 | `fad64e5f` | 20:27:57 | `worktree-ai-app-platform-rfc` | `docs: Q5 收口——revision 只由主机 patch 递增，observe 幂等改按 observation_id` |
 | `fff2ddf8` | 20:28:34 | `main` | `docs: 合入 AI 应用平台方案文档（D1–D24、RFC、Spec、operator 协议、schema 与示例）` |
-| `45d7d0de` | 22:59:01 | `main` | `Merge branch 'worktree-p0-1-app-frames-app' into main`（合入 `app-frame.schema.json`，与本任务无文件冲突；`main` 当前 HEAD） |
+| `45d7d0de` | 22:59:01 | `main` | `Merge branch 'worktree-p0-1-app-frames-app' into main`（合入 `app-frame.schema.json`，与本任务无文件冲突；此后 main 继续前进，不影响本节结论） |
 
 具体冲突点（`fad64e5f` 共改 5 个文件，逐项列出）：
 
