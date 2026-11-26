@@ -1,0 +1,4042 @@
+{
+  "version": 2,
+  "description": "页面运行时一致性用例（决策 D24 第 4–5 条、D18、D10；语义见 docs/ai_app_runtime_design.md）。主机 Rust 无头运行时是基准实现，App Dart 运行时是镜像；两端对同一 initial + events + mockResults 必须得到相同的 state、渲染树、derived、revision、页面栈、effects 与 lifecycle。v1 的 4 条种子原文保留；v2 扩充到 ≥40 例，覆盖 setData 浅合并、statePatch 与本地输入的先后、revision 递增、导航栈与 onLoad/onShow/onHide/onUnload、列表 key 稳定、request_id 幂等、effect 末尾性（E_EFFECT_NOT_TERMINAL）、renderPatch / derivedPatch 顺序、未知事件诊断。host 动作与生命周期步骤的结果由 mockResults 按 requestId 注入，两端不访问真实主机能力。格式由 docs/schemas/runtime-conformance.schema.json（draft-07）校验；cases 里带 openQuestions 的用例依赖设计文档 §12 尚未拍板的 v0 约定，裁决变更时须同步修改用例。",
+  "cases": [
+    {
+      "name": "setData-shallow-merge",
+      "initial": {
+        "page": "home",
+        "state": {
+          "draft": "",
+          "todos": [],
+          "filter": {
+            "done": false
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "draft": "买牛奶"
+          }
+        },
+        {
+          "type": "setData",
+          "patch": {
+            "filter": {
+              "keyword": "奶"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "draft": "买牛奶",
+          "todos": [],
+          "filter": {
+            "keyword": "奶"
+          }
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 2
+      }
+    },
+    {
+      "name": "invoke-statePatch-then-terminal-effect",
+      "initial": {
+        "page": "home",
+        "state": {
+          "draft": "买牛奶",
+          "todos": []
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "addTodo",
+          "requestId": "req-rt-1",
+          "input": {
+            "text": "买牛奶"
+          }
+        }
+      ],
+      "mockResults": {
+        "req-rt-1": {
+          "statePatch": {
+            "draft": "",
+            "todos": [
+              {
+                "id": "t1",
+                "text": "买牛奶",
+                "done": false
+              }
+            ]
+          },
+          "effects": [
+            {
+              "call": "ui.toast",
+              "args": {
+                "text": "已添加"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "state": {
+          "draft": "",
+          "todos": [
+            {
+              "id": "t1",
+              "text": "买牛奶",
+              "done": false
+            }
+          ]
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 1,
+        "effects": [
+          {
+            "call": "ui.toast",
+            "args": {
+              "text": "已添加"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "invoke-replay-same-request-id",
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "inc",
+          "requestId": "req-rt-2"
+        },
+        {
+          "type": "invoke",
+          "action": "inc",
+          "requestId": "req-rt-2"
+        }
+      ],
+      "mockResults": {
+        "req-rt-2": {
+          "statePatch": {
+            "count": 1
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 1
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 1
+      }
+    },
+    {
+      "name": "navigate-and-back",
+      "initial": {
+        "page": "home",
+        "state": {}
+      },
+      "events": [
+        {
+          "type": "navigate",
+          "page": "detail",
+          "params": {
+            "id": "t1"
+          }
+        },
+        {
+          "type": "back"
+        }
+      ],
+      "expect": {
+        "stack": [
+          "home"
+        ],
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow",
+          "home.onHide",
+          "detail.onLoad",
+          "detail.onShow",
+          "detail.onUnload",
+          "home.onShow"
+        ]
+      }
+    },
+    {
+      "name": "setData-object-replaced-whole",
+      "tags": [
+        "setData",
+        "merge"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "filter": {
+            "done": false,
+            "keyword": ""
+          },
+          "todos": []
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "filter": {
+              "keyword": "奶"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "filter": {
+            "keyword": "奶"
+          },
+          "todos": []
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 1
+      }
+    },
+    {
+      "name": "setData-array-replaced-whole",
+      "tags": [
+        "setData",
+        "merge"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": [
+            {
+              "id": "t1"
+            },
+            {
+              "id": "t2"
+            }
+          ]
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "todos": [
+              {
+                "id": "t3"
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "todos": [
+            {
+              "id": "t3"
+            }
+          ]
+        },
+        "revision": 1
+      }
+    },
+    {
+      "name": "setData-null-deletes-key",
+      "tags": [
+        "setData",
+        "merge"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "draft": "x",
+          "todos": []
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "draft": null
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "todos": []
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 1
+      }
+    },
+    {
+      "name": "setData-null-unknown-key-no-op",
+      "tags": [
+        "setData",
+        "merge",
+        "revision"
+      ],
+      "openQuestions": [
+        "Q5"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": []
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "missing": null
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "todos": []
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 0
+      }
+    },
+    {
+      "name": "setData-unknown-key-added",
+      "tags": [
+        "setData",
+        "merge"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {}
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "extra": {
+              "nested": 1
+            }
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "extra": {
+            "nested": 1
+          }
+        },
+        "revision": 1
+      }
+    },
+    {
+      "name": "setData-dotted-key-is-literal",
+      "tags": [
+        "setData",
+        "merge"
+      ],
+      "notes": "D18 第 1 条：v1 不支持嵌套路径，'a.b' 是字面 key，不拆层。",
+      "initial": {
+        "page": "home",
+        "state": {
+          "a.b": 1,
+          "a": {
+            "b": 2
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "a.b": 3
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "a.b": 3,
+          "a": {
+            "b": 2
+          }
+        },
+        "revision": 1
+      }
+    },
+    {
+      "name": "setData-empty-patch-no-commit",
+      "tags": [
+        "setData",
+        "revision"
+      ],
+      "openQuestions": [
+        "Q5"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {}
+        }
+      ],
+      "expect": {
+        "state": {
+          "count": 0
+        },
+        "revision": 0
+      }
+    },
+    {
+      "name": "setData-multi-keys-one-commit",
+      "tags": [
+        "setData",
+        "revision"
+      ],
+      "openQuestions": [
+        "Q5"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "a": 1,
+          "b": 2
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "b": 3,
+            "c": 4
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "a": 1,
+          "b": 3,
+          "c": 4
+        },
+        "revision": 1
+      }
+    },
+    {
+      "name": "setData-no-effective-change-no-commit",
+      "tags": [
+        "setData",
+        "revision"
+      ],
+      "openQuestions": [
+        "Q5"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "draft": "x"
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "draft": "x"
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "draft": "x"
+        },
+        "revision": 0
+      }
+    },
+    {
+      "name": "setData-scalar-types-preserved",
+      "tags": [
+        "setData",
+        "merge"
+      ],
+      "notes": "0 / false / 空串 / 空数组 / 空对象都不是 null，不触发删除或 ??。",
+      "initial": {
+        "page": "home",
+        "state": {}
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "n": 0,
+            "f": false,
+            "s": "",
+            "arr": [],
+            "obj": {}
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "n": 0,
+          "f": false,
+          "s": "",
+          "arr": [],
+          "obj": {}
+        },
+        "revision": 1
+      }
+    },
+    {
+      "name": "statePatch-null-deletes-and-unknown-adds",
+      "tags": [
+        "statepatch",
+        "merge"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "draft": "x",
+          "keep": 1
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "clearDraft",
+          "requestId": "req-sp-1"
+        }
+      ],
+      "mockResults": {
+        "req-sp-1": {
+          "statePatch": {
+            "draft": null,
+            "added": 2
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "keep": 1,
+          "added": 2
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 1
+      }
+    },
+    {
+      "name": "statePatch-shallow-object-replace",
+      "tags": [
+        "statepatch",
+        "merge"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "filter": {
+            "done": false,
+            "keyword": ""
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "setFilter",
+          "requestId": "req-sp-2"
+        }
+      ],
+      "mockResults": {
+        "req-sp-2": {
+          "statePatch": {
+            "filter": {
+              "done": true
+            }
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "filter": {
+            "done": true
+          }
+        },
+        "revision": 1
+      }
+    },
+    {
+      "name": "statePatch-vs-local-input-same-key",
+      "tags": [
+        "statepatch-race",
+        "revision"
+      ],
+      "notes": "本地输入与在途 statePatch 撞同一个 key；v0 约定主机按 key 覆盖。",
+      "openQuestions": [
+        "Q4"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "draft": "",
+          "todos": []
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "draft": "用户刚输入的"
+          }
+        },
+        {
+          "type": "invoke",
+          "action": "addTodo",
+          "requestId": "req-sp-3"
+        }
+      ],
+      "mockResults": {
+        "req-sp-3": {
+          "statePatch": {
+            "draft": "",
+            "todos": [
+              {
+                "id": "t1"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "draft": "",
+          "todos": [
+            {
+              "id": "t1"
+            }
+          ]
+        },
+        "revision": 2
+      }
+    },
+    {
+      "name": "statePatch-vs-local-input-other-key",
+      "tags": [
+        "statepatch-race"
+      ],
+      "openQuestions": [
+        "Q4"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "draft": "",
+          "note": "",
+          "todos": []
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "draft": "买牛奶",
+            "note": "本地备注"
+          }
+        },
+        {
+          "type": "invoke",
+          "action": "addTodo",
+          "requestId": "req-sp-4"
+        }
+      ],
+      "mockResults": {
+        "req-sp-4": {
+          "statePatch": {
+            "draft": "",
+            "todos": []
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "draft": "",
+          "note": "本地备注",
+          "todos": []
+        },
+        "revision": 2
+      }
+    },
+    {
+      "name": "invoke-output-merged-when-no-statePatch",
+      "tags": [
+        "statepatch-race",
+        "output"
+      ],
+      "openQuestions": [
+        "Q15"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": []
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "askAi",
+          "requestId": "req-out-1"
+        }
+      ],
+      "mockResults": {
+        "req-out-1": {
+          "data": {
+            "draft": "done"
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "todos": [],
+          "draft": "done"
+        },
+        "revision": 1
+      }
+    },
+    {
+      "name": "invoke-output-ignored-when-statePatch-present",
+      "tags": [
+        "statepatch-race",
+        "output"
+      ],
+      "openQuestions": [
+        "Q15"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "a": 1
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "acts",
+          "requestId": "req-out-2"
+        }
+      ],
+      "mockResults": {
+        "req-out-2": {
+          "data": {
+            "b": 2
+          },
+          "statePatch": {
+            "a": 3
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "a": 3
+        },
+        "revision": 1
+      }
+    },
+    {
+      "name": "invoke-error-result-no-commit",
+      "tags": [
+        "diagnostics",
+        "revision"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "fail",
+          "requestId": "req-err-1"
+        }
+      ],
+      "mockResults": {
+        "req-err-1": {
+          "ok": false,
+          "error": {
+            "code": "E_INPUT_INVALID"
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 0
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 0,
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_INPUT_INVALID"
+          }
+        ]
+      }
+    },
+    {
+      "name": "invoke-stale-revision-rejected",
+      "tags": [
+        "revision",
+        "diagnostics"
+      ],
+      "notes": "mock 结果存在但不得被消费；stale 事件也不进 requestLog（Q14）。",
+      "openQuestions": [
+        "Q14"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "inc",
+          "requestId": "req-stale-1",
+          "revision": 3
+        }
+      ],
+      "mockResults": {
+        "req-stale-1": {
+          "statePatch": {
+            "count": 9
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 0
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 0,
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_REVISION_STALE"
+          }
+        ]
+      }
+    },
+    {
+      "name": "eval-stale-revision-rejected",
+      "tags": [
+        "revision",
+        "diagnostics"
+      ],
+      "openQuestions": [
+        "Q14"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": []
+        },
+        "derived": {
+          "s4": 0
+        }
+      },
+      "events": [
+        {
+          "type": "eval",
+          "requestId": "req-stale-2",
+          "changedPaths": [
+            "state.todos"
+          ],
+          "revision": 5
+        }
+      ],
+      "mockResults": {
+        "req-stale-2": {
+          "derivedPatch": {
+            "s4": 9
+          }
+        }
+      },
+      "expect": {
+        "derived": {
+          "s4": 0
+        },
+        "state": {
+          "todos": []
+        },
+        "revision": 0,
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_REVISION_STALE"
+          }
+        ]
+      }
+    },
+    {
+      "name": "eval-derivedPatch-updates-host-slot",
+      "tags": [
+        "derived",
+        "render-tree"
+      ],
+      "openQuestions": [
+        "Q11"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": []
+        },
+        "derived": {
+          "s4": 0
+        },
+        "tree": {
+          "type": "text",
+          "text": {
+            "$slot": "s4"
+          }
+        },
+        "bindings": {
+          "s4": {
+            "kind": "host",
+            "expr": "sum(host.storage.todos, 'amount')",
+            "deps": [
+              "host.storage.todos"
+            ],
+            "type": "number"
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "eval",
+          "requestId": "req-eval-1",
+          "changedPaths": [
+            "state.todos"
+          ]
+        }
+      ],
+      "mockResults": {
+        "req-eval-1": {
+          "derivedPatch": {
+            "s4": 12
+          }
+        }
+      },
+      "expect": {
+        "derived": {
+          "s4": 12
+        },
+        "tree": {
+          "type": "text",
+          "text": 12
+        },
+        "state": {
+          "todos": []
+        },
+        "revision": 1
+      }
+    },
+    {
+      "name": "eval-derivedPatch-null-deletes-slot",
+      "tags": [
+        "derived",
+        "render-tree"
+      ],
+      "notes": "host 槽位缺值 → undefined → 跨进程规范化为 null（D2）。",
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": []
+        },
+        "derived": {
+          "s4": 42
+        },
+        "tree": {
+          "type": "text",
+          "text": {
+            "$slot": "s4"
+          }
+        },
+        "bindings": {
+          "s4": {
+            "kind": "host",
+            "expr": "sum(host.storage.todos, 'amount')",
+            "deps": [
+              "host.storage.todos"
+            ],
+            "type": "number"
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "eval",
+          "requestId": "req-eval-2",
+          "changedPaths": [
+            "state.todos"
+          ]
+        }
+      ],
+      "mockResults": {
+        "req-eval-2": {
+          "derivedPatch": {
+            "s4": null
+          }
+        }
+      },
+      "expect": {
+        "derived": {},
+        "tree": {
+          "type": "text",
+          "text": null
+        },
+        "revision": 1
+      }
+    },
+    {
+      "name": "derivedPatch-base-revision-mismatch-discarded",
+      "tags": [
+        "derived",
+        "revision",
+        "diagnostics"
+      ],
+      "openQuestions": [
+        "Q11"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": []
+        },
+        "derived": {
+          "s4": 0
+        },
+        "tree": {
+          "type": "text",
+          "text": {
+            "$slot": "s1"
+          }
+        },
+        "bindings": {
+          "s1": {
+            "kind": "local",
+            "expr": "${len(state.todos)}",
+            "deps": [
+              "state.todos"
+            ],
+            "type": "number"
+          },
+          "s4": {
+            "kind": "host",
+            "expr": "sum(host.storage.todos, 'amount')",
+            "deps": [
+              "state.todos"
+            ],
+            "type": "number"
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "todos": [
+              {
+                "id": "t1"
+              }
+            ]
+          }
+        },
+        {
+          "type": "eval",
+          "requestId": "req-eval-3",
+          "changedPaths": [
+            "state.todos"
+          ]
+        }
+      ],
+      "mockResults": {
+        "req-eval-3": {
+          "baseRevision": 0,
+          "derivedPatch": {
+            "s4": 9
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "todos": [
+            {
+              "id": "t1"
+            }
+          ]
+        },
+        "derived": {
+          "s4": 0
+        },
+        "tree": {
+          "type": "text",
+          "text": 1
+        },
+        "stale": [
+          "s4"
+        ],
+        "revision": 1,
+        "errors": [
+          {
+            "index": 1,
+            "code": "E_REVISION_STALE"
+          }
+        ]
+      }
+    },
+    {
+      "name": "local-slot-recomputed-after-setData",
+      "tags": [
+        "render-tree",
+        "binding"
+      ],
+      "openQuestions": [
+        "Q12"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": []
+        },
+        "tree": {
+          "type": "text",
+          "text": {
+            "$slot": "s1"
+          }
+        },
+        "bindings": {
+          "s1": {
+            "kind": "local",
+            "expr": "${len(state.todos)}",
+            "deps": [
+              "state.todos"
+            ],
+            "type": "number"
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "todos": [
+              {
+                "id": "t1"
+              },
+              {
+                "id": "t2"
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "todos": [
+            {
+              "id": "t1"
+            },
+            {
+              "id": "t2"
+            }
+          ]
+        },
+        "tree": {
+          "type": "text",
+          "text": 2
+        },
+        "stale": [],
+        "revision": 1
+      }
+    },
+    {
+      "name": "host-slot-marked-stale-on-local-change",
+      "tags": [
+        "derived",
+        "render-tree"
+      ],
+      "openQuestions": [
+        "Q11"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": []
+        },
+        "derived": {
+          "s4": 0
+        },
+        "tree": {
+          "type": "text",
+          "text": {
+            "$slot": "s1"
+          }
+        },
+        "bindings": {
+          "s1": {
+            "kind": "local",
+            "expr": "${len(state.todos)}",
+            "deps": [
+              "state.todos"
+            ],
+            "type": "number"
+          },
+          "s4": {
+            "kind": "host",
+            "expr": "sum(host.storage.todos, 'amount')",
+            "deps": [
+              "state.todos"
+            ],
+            "type": "number"
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "todos": [
+              {
+                "id": "t1"
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "derived": {
+          "s4": 0
+        },
+        "tree": {
+          "type": "text",
+          "text": 1
+        },
+        "stale": [
+          "s4"
+        ],
+        "revision": 1
+      }
+    },
+    {
+      "name": "eval-clears-stale-slot",
+      "tags": [
+        "derived",
+        "render-tree",
+        "revision"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": []
+        },
+        "derived": {
+          "s4": 0
+        },
+        "tree": {
+          "type": "column",
+          "children": [
+            {
+              "type": "text",
+              "text": {
+                "$slot": "s1"
+              }
+            },
+            {
+              "type": "text",
+              "text": {
+                "$slot": "s4"
+              }
+            }
+          ]
+        },
+        "bindings": {
+          "s1": {
+            "kind": "local",
+            "expr": "${len(state.todos)}",
+            "deps": [
+              "state.todos"
+            ],
+            "type": "number"
+          },
+          "s4": {
+            "kind": "host",
+            "expr": "sum(host.storage.todos, 'amount')",
+            "deps": [
+              "state.todos"
+            ],
+            "type": "number"
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "todos": [
+              {
+                "id": "t1"
+              }
+            ]
+          }
+        },
+        {
+          "type": "eval",
+          "requestId": "req-eval-4",
+          "changedPaths": [
+            "state.todos"
+          ]
+        }
+      ],
+      "mockResults": {
+        "req-eval-4": {
+          "derivedPatch": {
+            "s4": 5
+          }
+        }
+      },
+      "expect": {
+        "derived": {
+          "s4": 5
+        },
+        "tree": {
+          "type": "column",
+          "children": [
+            {
+              "type": "text",
+              "text": 1
+            },
+            {
+              "type": "text",
+              "text": 5
+            }
+          ]
+        },
+        "stale": [],
+        "revision": 2
+      }
+    },
+    {
+      "name": "path-slot-from-state",
+      "tags": [
+        "render-tree",
+        "binding"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "draft": "hi"
+        },
+        "tree": {
+          "type": "text",
+          "text": {
+            "$slot": "s1"
+          }
+        },
+        "bindings": {
+          "s1": {
+            "kind": "path",
+            "expr": "${state.draft}",
+            "deps": [
+              "state.draft"
+            ],
+            "type": "string"
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "draft": "买牛奶"
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "draft": "买牛奶"
+        },
+        "tree": {
+          "type": "text",
+          "text": "买牛奶"
+        },
+        "revision": 1
+      }
+    },
+    {
+      "name": "renderPatch-base-revision-mismatch-discarded",
+      "tags": [
+        "render-tree",
+        "revision",
+        "diagnostics"
+      ],
+      "openQuestions": [
+        "Q11"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": []
+        },
+        "tree": {
+          "type": "text",
+          "text": {
+            "$slot": "s1"
+          }
+        },
+        "bindings": {
+          "s1": {
+            "kind": "local",
+            "expr": "${len(state.todos)}",
+            "deps": [
+              "state.todos"
+            ],
+            "type": "number"
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "todos": [
+              {
+                "id": "t1"
+              }
+            ]
+          }
+        },
+        {
+          "type": "invoke",
+          "action": "refresh",
+          "requestId": "req-rp-1"
+        }
+      ],
+      "mockResults": {
+        "req-rp-1": {
+          "baseRevision": 0,
+          "renderPatch": {
+            "baseRevision": 0,
+            "nodes": {
+              "n1": {
+                "type": "text",
+                "text": "过期"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "todos": [
+            {
+              "id": "t1"
+            }
+          ]
+        },
+        "tree": {
+          "type": "text",
+          "text": 1
+        },
+        "revision": 1,
+        "errors": [
+          {
+            "index": 1,
+            "code": "E_REVISION_STALE"
+          }
+        ]
+      }
+    },
+    {
+      "name": "renderPatch-applied-after-statePatch",
+      "tags": [
+        "render-tree",
+        "statepatch"
+      ],
+      "notes": "应用顺序 statePatch → local 重算 → derivedPatch → renderPatch；整组只 +1 revision。",
+      "openQuestions": [
+        "Q11"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "title": "旧"
+        },
+        "tree": {
+          "type": "text",
+          "id": "n1",
+          "text": {
+            "$slot": "s1"
+          }
+        },
+        "bindings": {
+          "s1": {
+            "kind": "path",
+            "expr": "${state.title}",
+            "deps": [
+              "state.title"
+            ],
+            "type": "string"
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "refresh",
+          "requestId": "req-rp-2"
+        }
+      ],
+      "mockResults": {
+        "req-rp-2": {
+          "statePatch": {
+            "title": "新"
+          },
+          "renderPatch": {
+            "baseRevision": 0,
+            "nodes": {
+              "n1": {
+                "type": "text",
+                "id": "n1",
+                "text": "静态"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "title": "新"
+        },
+        "tree": {
+          "type": "text",
+          "id": "n1",
+          "text": "静态"
+        },
+        "revision": 1
+      }
+    },
+    {
+      "name": "host-outcome-all-patches-one-commit",
+      "tags": [
+        "statepatch",
+        "derived",
+        "render-tree",
+        "effects",
+        "revision"
+      ],
+      "openQuestions": [
+        "Q11"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": [],
+          "draft": ""
+        },
+        "derived": {
+          "s4": 0
+        },
+        "tree": {
+          "type": "column",
+          "children": [
+            {
+              "type": "text",
+              "text": {
+                "$slot": "s1"
+              }
+            },
+            {
+              "type": "text",
+              "text": {
+                "$slot": "s4"
+              }
+            }
+          ]
+        },
+        "bindings": {
+          "s1": {
+            "kind": "local",
+            "expr": "${len(state.todos)}",
+            "deps": [
+              "state.todos"
+            ],
+            "type": "number"
+          },
+          "s4": {
+            "kind": "host",
+            "expr": "sum(host.storage.todos, 'amount')",
+            "deps": [
+              "host.storage.todos"
+            ],
+            "type": "number"
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "addTodo",
+          "requestId": "req-order-1"
+        }
+      ],
+      "mockResults": {
+        "req-order-1": {
+          "statePatch": {
+            "todos": [
+              {
+                "id": "t1"
+              }
+            ]
+          },
+          "derivedPatch": {
+            "s4": 7
+          },
+          "renderPatch": {
+            "baseRevision": 0,
+            "nodes": {}
+          },
+          "effects": [
+            {
+              "call": "ui.toast",
+              "args": {
+                "text": "ok"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "state": {
+          "todos": [
+            {
+              "id": "t1"
+            }
+          ],
+          "draft": ""
+        },
+        "derived": {
+          "s4": 7
+        },
+        "tree": {
+          "type": "column",
+          "children": [
+            {
+              "type": "text",
+              "text": 1
+            },
+            {
+              "type": "text",
+              "text": 7
+            }
+          ]
+        },
+        "effects": [
+          {
+            "call": "ui.toast",
+            "args": {
+              "text": "ok"
+            }
+          }
+        ],
+        "revision": 1
+      }
+    },
+    {
+      "name": "navigate-params-merge-into-data",
+      "tags": [
+        "lifecycle",
+        "navigation"
+      ],
+      "openQuestions": [
+        "Q1",
+        "Q5"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "pages": {
+          "home": {
+            "data": {}
+          },
+          "detail": {
+            "data": {
+              "id": "",
+              "title": "详情"
+            }
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "navigate",
+          "page": "detail",
+          "params": {
+            "id": "t1"
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "id": "t1",
+          "title": "详情"
+        },
+        "stack": [
+          "home",
+          "detail"
+        ],
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow",
+          "home.onHide",
+          "detail.onLoad",
+          "detail.onShow"
+        ],
+        "revision": 0
+      }
+    },
+    {
+      "name": "navigate-params-replace-object-whole",
+      "tags": [
+        "lifecycle",
+        "navigation",
+        "merge"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "pages": {
+          "home": {
+            "data": {}
+          },
+          "detail": {
+            "data": {
+              "filter": {
+                "done": false,
+                "keyword": ""
+              }
+            }
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "navigate",
+          "page": "detail",
+          "params": {
+            "filter": {
+              "keyword": "奶"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "filter": {
+            "keyword": "奶"
+          }
+        },
+        "stack": [
+          "home",
+          "detail"
+        ],
+        "revision": 0
+      }
+    },
+    {
+      "name": "navigate-unknown-page-diagnostic",
+      "tags": [
+        "lifecycle",
+        "navigation",
+        "diagnostics"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "pages": {
+          "home": {
+            "data": {}
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "navigate",
+          "page": "ghost"
+        }
+      ],
+      "expect": {
+        "state": {},
+        "stack": [
+          "home"
+        ],
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow"
+        ],
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_PAGE_NOT_FOUND"
+          }
+        ],
+        "revision": 0
+      }
+    },
+    {
+      "name": "back-on-root-closes-app",
+      "tags": [
+        "lifecycle",
+        "navigation"
+      ],
+      "notes": "根页 back 关闭应用；运行时不报错，protocol 层映射 E_PAGE_ROOT。",
+      "openQuestions": [
+        "Q1",
+        "Q7"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {}
+      },
+      "events": [
+        {
+          "type": "back"
+        }
+      ],
+      "expect": {
+        "stack": [],
+        "closed": true,
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow",
+          "home.onUnload"
+        ],
+        "revision": 0
+      }
+    },
+    {
+      "name": "back-preserves-home-state-and-revision",
+      "tags": [
+        "lifecycle",
+        "navigation",
+        "revision"
+      ],
+      "openQuestions": [
+        "Q1"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "draft": "x"
+        },
+        "pages": {
+          "home": {
+            "data": {}
+          },
+          "detail": {
+            "data": {}
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "draft": "y"
+          }
+        },
+        {
+          "type": "navigate",
+          "page": "detail"
+        },
+        {
+          "type": "back"
+        }
+      ],
+      "expect": {
+        "state": {
+          "draft": "y"
+        },
+        "stack": [
+          "home"
+        ],
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow",
+          "home.onHide",
+          "detail.onLoad",
+          "detail.onShow",
+          "detail.onUnload",
+          "home.onShow"
+        ],
+        "revision": 1
+      }
+    },
+    {
+      "name": "navigate-twice-then-back-twice",
+      "tags": [
+        "lifecycle",
+        "navigation",
+        "revision"
+      ],
+      "openQuestions": [
+        "Q1"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "pages": {
+          "home": {
+            "data": {}
+          },
+          "detail": {
+            "data": {}
+          },
+          "more": {
+            "data": {}
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "navigate",
+          "page": "detail"
+        },
+        {
+          "type": "navigate",
+          "page": "more"
+        },
+        {
+          "type": "back"
+        },
+        {
+          "type": "back"
+        }
+      ],
+      "expect": {
+        "stack": [
+          "home"
+        ],
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow",
+          "home.onHide",
+          "detail.onLoad",
+          "detail.onShow",
+          "detail.onHide",
+          "more.onLoad",
+          "more.onShow",
+          "more.onUnload",
+          "detail.onShow",
+          "detail.onUnload",
+          "home.onShow"
+        ],
+        "revision": 0
+      }
+    },
+    {
+      "name": "onLoad-runs-once-per-mount",
+      "tags": [
+        "lifecycle",
+        "navigation"
+      ],
+      "notes": "detail.onLoad 出现两次（两次挂载），home.onLoad 只一次；返回已挂载页不再 onLoad。",
+      "openQuestions": [
+        "Q1"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "pages": {
+          "home": {
+            "data": {}
+          },
+          "detail": {
+            "data": {}
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "navigate",
+          "page": "detail"
+        },
+        {
+          "type": "back"
+        },
+        {
+          "type": "navigate",
+          "page": "detail"
+        }
+      ],
+      "expect": {
+        "stack": [
+          "home",
+          "detail"
+        ],
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow",
+          "home.onHide",
+          "detail.onLoad",
+          "detail.onShow",
+          "detail.onUnload",
+          "home.onShow",
+          "home.onHide",
+          "detail.onLoad",
+          "detail.onShow"
+        ]
+      }
+    },
+    {
+      "name": "navigate-same-page-new-instance-fresh-state",
+      "tags": [
+        "lifecycle",
+        "navigation",
+        "revision"
+      ],
+      "notes": "新实例的 state 来自页面 data，不继承栈内前一个同名实例。",
+      "initial": {
+        "page": "home",
+        "state": {
+          "draft": "edited"
+        },
+        "pages": {
+          "home": {
+            "data": {
+              "draft": "",
+              "todos": []
+            }
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "navigate",
+          "page": "home"
+        }
+      ],
+      "expect": {
+        "state": {
+          "draft": "",
+          "todos": []
+        },
+        "stack": [
+          "home",
+          "home"
+        ],
+        "revision": 0
+      }
+    },
+    {
+      "name": "back-from-duplicate-page-restores-original-state",
+      "tags": [
+        "lifecycle",
+        "navigation",
+        "revision"
+      ],
+      "notes": "setData 作用在第二个实例上并随 pop 丢弃；原 home 的 revision 保持 0。",
+      "initial": {
+        "page": "home",
+        "state": {
+          "draft": "edited"
+        },
+        "pages": {
+          "home": {
+            "data": {
+              "draft": "",
+              "todos": []
+            }
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "navigate",
+          "page": "home"
+        },
+        {
+          "type": "setData",
+          "patch": {
+            "draft": "second"
+          }
+        },
+        {
+          "type": "back"
+        }
+      ],
+      "expect": {
+        "state": {
+          "draft": "edited"
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 0
+      }
+    },
+    {
+      "name": "onLoad-result-applied-at-mount",
+      "tags": [
+        "lifecycle",
+        "navigation"
+      ],
+      "notes": "生命周期步骤的 as 结果由主机合并进 statePatch 下发（Spec §4.2），属于初始化不计 revision。",
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": []
+        },
+        "pages": {
+          "home": {
+            "data": {}
+          },
+          "detail": {
+            "data": {
+              "todos": []
+            },
+            "onLoad": {
+              "resultRequestId": "req-load-detail"
+            }
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "navigate",
+          "page": "detail"
+        }
+      ],
+      "mockResults": {
+        "req-load-detail": {
+          "statePatch": {
+            "todos": [
+              {
+                "id": "t1"
+              }
+            ],
+            "title": "已加载"
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "todos": [
+            {
+              "id": "t1"
+            }
+          ],
+          "title": "已加载"
+        },
+        "stack": [
+          "home",
+          "detail"
+        ],
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow",
+          "home.onHide",
+          "detail.onLoad",
+          "detail.onShow"
+        ],
+        "revision": 0
+      }
+    },
+    {
+      "name": "appEvent-declared-navigation",
+      "tags": [
+        "lifecycle",
+        "navigation",
+        "diagnostics"
+      ],
+      "openQuestions": [
+        "Q1"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "pages": {
+          "home": {
+            "data": {},
+            "onEvent": {
+              "notification.clicked": {
+                "navigate": "detail",
+                "params": {
+                  "id": "n1"
+                }
+              }
+            }
+          },
+          "detail": {
+            "data": {
+              "id": ""
+            }
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "appEvent",
+          "name": "notification.clicked",
+          "payload": {
+            "notificationId": "n1"
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "id": "n1"
+        },
+        "stack": [
+          "home",
+          "detail"
+        ],
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow",
+          "home.onHide",
+          "detail.onLoad",
+          "detail.onShow"
+        ]
+      }
+    },
+    {
+      "name": "appEvent-undeclared-known-event-ignored",
+      "tags": [
+        "lifecycle",
+        "diagnostics"
+      ],
+      "notes": "Spec §5.1：未声明处理器的系统事件被忽略，不产生诊断。",
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        }
+      },
+      "events": [
+        {
+          "type": "appEvent",
+          "name": "app.resume",
+          "payload": {
+            "reason": "fg"
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "count": 0
+        },
+        "stack": [
+          "home"
+        ],
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow"
+        ],
+        "revision": 0,
+        "errors": []
+      }
+    },
+    {
+      "name": "appEvent-deeplink-navigates",
+      "tags": [
+        "lifecycle",
+        "navigation"
+      ],
+      "openQuestions": [
+        "Q1"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "pages": {
+          "home": {
+            "data": {}
+          },
+          "detail": {
+            "data": {
+              "id": ""
+            }
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "appEvent",
+          "name": "notification.clicked",
+          "payload": {
+            "notificationId": "n2",
+            "deepLink": "shepaw://app/com.example.todo/detail?id=t2"
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "id": "t2"
+        },
+        "stack": [
+          "home",
+          "detail"
+        ],
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow",
+          "home.onHide",
+          "detail.onLoad",
+          "detail.onShow"
+        ]
+      }
+    },
+    {
+      "name": "appEvent-deeplink-unknown-page",
+      "tags": [
+        "lifecycle",
+        "navigation",
+        "diagnostics"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "pages": {
+          "home": {
+            "data": {}
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "appEvent",
+          "name": "notification.clicked",
+          "payload": {
+            "deepLink": "shepaw://app/com.example.todo/ghost?id=t2"
+          }
+        }
+      ],
+      "expect": {
+        "stack": [
+          "home"
+        ],
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow"
+        ],
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_PAGE_NOT_FOUND"
+          }
+        ]
+      }
+    },
+    {
+      "name": "list-keys-and-node-ids",
+      "tags": [
+        "list-key",
+        "render-tree"
+      ],
+      "openQuestions": [
+        "Q9"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": [
+            {
+              "id": "t1",
+              "text": "A"
+            },
+            {
+              "id": "t2",
+              "text": "B"
+            }
+          ]
+        },
+        "list": {
+          "nodeId": "todoItem",
+          "itemsPath": "todos",
+          "keyPath": "id"
+        }
+      },
+      "events": [],
+      "expect": {
+        "keys": [
+          "t1",
+          "t2"
+        ],
+        "nodeIds": [
+          "todoItem@dDE",
+          "todoItem@dDI"
+        ],
+        "stack": [
+          "home"
+        ],
+        "revision": 0
+      }
+    },
+    {
+      "name": "list-reorder-keeps-node-ids",
+      "tags": [
+        "list-key",
+        "render-tree"
+      ],
+      "openQuestions": [
+        "Q9"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": [
+            {
+              "id": "t1",
+              "text": "A"
+            },
+            {
+              "id": "t2",
+              "text": "B"
+            }
+          ]
+        },
+        "list": {
+          "nodeId": "todoItem",
+          "itemsPath": "todos",
+          "keyPath": "id"
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "todos": [
+              {
+                "id": "t2",
+                "text": "B"
+              },
+              {
+                "id": "t1",
+                "text": "A"
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "keys": [
+          "t2",
+          "t1"
+        ],
+        "nodeIds": [
+          "todoItem@dDI",
+          "todoItem@dDE"
+        ],
+        "revision": 1
+      }
+    },
+    {
+      "name": "list-new-item-gets-new-node-id",
+      "tags": [
+        "list-key"
+      ],
+      "openQuestions": [
+        "Q9"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": [
+            {
+              "id": "t1"
+            }
+          ]
+        },
+        "list": {
+          "nodeId": "todoItem",
+          "itemsPath": "todos",
+          "keyPath": "id"
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "todos": [
+              {
+                "id": "t1"
+              },
+              {
+                "id": "t2"
+              },
+              {
+                "id": "t3"
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "keys": [
+          "t1",
+          "t2",
+          "t3"
+        ],
+        "nodeIds": [
+          "todoItem@dDE",
+          "todoItem@dDI",
+          "todoItem@dDM"
+        ],
+        "revision": 1
+      }
+    },
+    {
+      "name": "list-empty-renders-empty",
+      "tags": [
+        "list-key"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": []
+        },
+        "list": {
+          "nodeId": "todoItem",
+          "itemsPath": "todos",
+          "keyPath": "id"
+        }
+      },
+      "events": [],
+      "expect": {
+        "keys": [],
+        "nodeIds": [],
+        "revision": 0
+      }
+    },
+    {
+      "name": "list-duplicate-key-rejected",
+      "tags": [
+        "list-key",
+        "diagnostics"
+      ],
+      "notes": "初始化阶段的展开诊断用 index = -1。",
+      "openQuestions": [
+        "Q9"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": [
+            {
+              "id": "t1"
+            },
+            {
+              "id": "t1"
+            }
+          ]
+        },
+        "list": {
+          "nodeId": "todoItem",
+          "itemsPath": "todos",
+          "keyPath": "id"
+        }
+      },
+      "events": [],
+      "expect": {
+        "keys": [],
+        "nodeIds": [],
+        "errors": [
+          {
+            "index": -1,
+            "code": "E_PAGE_NODE_INVALID"
+          }
+        ],
+        "revision": 0
+      }
+    },
+    {
+      "name": "list-missing-key-rejected",
+      "tags": [
+        "list-key",
+        "diagnostics"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": [
+            {
+              "id": "t1"
+            },
+            {
+              "text": "无 id"
+            }
+          ]
+        },
+        "list": {
+          "nodeId": "todoItem",
+          "itemsPath": "todos",
+          "keyPath": "id"
+        }
+      },
+      "events": [],
+      "expect": {
+        "keys": [],
+        "nodeIds": [],
+        "errors": [
+          {
+            "index": -1,
+            "code": "E_PAGE_NODE_INVALID"
+          }
+        ]
+      }
+    },
+    {
+      "name": "list-numeric-key-stringified",
+      "tags": [
+        "list-key"
+      ],
+      "notes": "数字 key 按十进制转字符串，去掉无意义的 .0（D18 第 10 条）。",
+      "openQuestions": [
+        "Q9"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": [
+            {
+              "id": 1
+            },
+            {
+              "id": 2
+            }
+          ]
+        },
+        "list": {
+          "nodeId": "todoItem",
+          "itemsPath": "todos",
+          "keyPath": "id"
+        }
+      },
+      "events": [],
+      "expect": {
+        "keys": [
+          "1",
+          "2"
+        ],
+        "nodeIds": [
+          "todoItem@MQ",
+          "todoItem@Mg"
+        ]
+      }
+    },
+    {
+      "name": "invoke-replay-does-not-reemit-effects",
+      "tags": [
+        "idempotency",
+        "effects",
+        "revision"
+      ],
+      "openQuestions": [
+        "Q8"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "inc",
+          "requestId": "req-idem-1"
+        },
+        {
+          "type": "invoke",
+          "action": "inc",
+          "requestId": "req-idem-1"
+        }
+      ],
+      "mockResults": {
+        "req-idem-1": {
+          "statePatch": {
+            "count": 1
+          },
+          "effects": [
+            {
+              "call": "ui.toast",
+              "args": {
+                "text": "一次"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 1
+        },
+        "stack": [
+          "home"
+        ],
+        "effects": [
+          {
+            "call": "ui.toast",
+            "args": {
+              "text": "一次"
+            }
+          }
+        ],
+        "revision": 1
+      }
+    },
+    {
+      "name": "invoke-replay-with-different-input-returns-first-result",
+      "tags": [
+        "idempotency"
+      ],
+      "notes": "相同 requestId 不同 action/input：不重新执行、静默返回首次结果（v0 约定）。",
+      "openQuestions": [
+        "Q8"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "inc",
+          "requestId": "req-idem-2",
+          "input": {
+            "by": 1
+          }
+        },
+        {
+          "type": "invoke",
+          "action": "dec",
+          "requestId": "req-idem-2",
+          "input": {
+            "by": 5
+          }
+        }
+      ],
+      "mockResults": {
+        "req-idem-2": {
+          "statePatch": {
+            "count": 1
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 1
+        },
+        "revision": 1,
+        "errors": []
+      }
+    },
+    {
+      "name": "distinct-request-ids-independent",
+      "tags": [
+        "idempotency",
+        "revision"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "inc",
+          "requestId": "req-a"
+        },
+        {
+          "type": "invoke",
+          "action": "inc",
+          "requestId": "req-b"
+        }
+      ],
+      "mockResults": {
+        "req-a": {
+          "statePatch": {
+            "count": 1
+          }
+        },
+        "req-b": {
+          "statePatch": {
+            "count": 2
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 2
+        },
+        "revision": 2
+      }
+    },
+    {
+      "name": "replay-after-interleaved-setData-is-still-noop",
+      "tags": [
+        "idempotency",
+        "revision"
+      ],
+      "openQuestions": [
+        "Q8"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "setCount",
+          "requestId": "req-idem-3"
+        },
+        {
+          "type": "setData",
+          "patch": {
+            "note": "local"
+          }
+        },
+        {
+          "type": "invoke",
+          "action": "setCount",
+          "requestId": "req-idem-3"
+        }
+      ],
+      "mockResults": {
+        "req-idem-3": {
+          "statePatch": {
+            "count": 10
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 10,
+          "note": "local"
+        },
+        "revision": 2
+      }
+    },
+    {
+      "name": "eval-replay-same-request-id",
+      "tags": [
+        "idempotency",
+        "derived",
+        "revision"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": []
+        },
+        "derived": {
+          "s4": 0
+        },
+        "bindings": {
+          "s4": {
+            "kind": "host",
+            "expr": "sum(host.storage.todos, 'amount')",
+            "deps": [
+              "host.storage.todos"
+            ],
+            "type": "number"
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "eval",
+          "requestId": "req-eval-idem",
+          "changedPaths": [
+            "state.todos"
+          ]
+        },
+        {
+          "type": "eval",
+          "requestId": "req-eval-idem",
+          "changedPaths": [
+            "state.todos"
+          ]
+        }
+      ],
+      "mockResults": {
+        "req-eval-idem": {
+          "derivedPatch": {
+            "s4": 5
+          }
+        }
+      },
+      "expect": {
+        "derived": {
+          "s4": 5
+        },
+        "revision": 1,
+        "errors": []
+      }
+    },
+    {
+      "name": "replay-error-result-not-duplicated",
+      "tags": [
+        "idempotency",
+        "diagnostics"
+      ],
+      "openQuestions": [
+        "Q8"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "fail",
+          "requestId": "req-idem-4"
+        },
+        {
+          "type": "invoke",
+          "action": "fail",
+          "requestId": "req-idem-4"
+        }
+      ],
+      "mockResults": {
+        "req-idem-4": {
+          "ok": false,
+          "error": {
+            "code": "E_TIMEOUT"
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 0
+        },
+        "revision": 0,
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_TIMEOUT"
+          }
+        ]
+      }
+    },
+    {
+      "name": "effect-terminal-toast-allowed",
+      "tags": [
+        "effect-terminality",
+        "effects"
+      ],
+      "openQuestions": [
+        "Q2",
+        "Q3"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "ok": false
+        },
+        "actions": {
+          "add": {
+            "type": "declarative",
+            "steps": [
+              {
+                "call": "storage.get",
+                "args": {}
+              },
+              {
+                "call": "ui.toast",
+                "args": {}
+              }
+            ]
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "add",
+          "requestId": "req-eff-1"
+        }
+      ],
+      "mockResults": {
+        "req-eff-1": {
+          "statePatch": {
+            "ok": true
+          },
+          "effects": [
+            {
+              "call": "ui.toast",
+              "args": {
+                "text": "已添加"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "state": {
+          "ok": true
+        },
+        "stack": [
+          "home"
+        ],
+        "effects": [
+          {
+            "call": "ui.toast",
+            "args": {
+              "text": "已添加"
+            }
+          }
+        ],
+        "revision": 1,
+        "errors": []
+      }
+    },
+    {
+      "name": "effect-not-terminal-rejected",
+      "tags": [
+        "effect-terminality",
+        "diagnostics"
+      ],
+      "notes": "末尾 effect 出现在 index < last；mock 结果不得被消费。",
+      "openQuestions": [
+        "Q2"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        },
+        "actions": {
+          "bad": {
+            "type": "declarative",
+            "steps": [
+              {
+                "call": "ui.toast",
+                "args": {}
+              },
+              {
+                "call": "storage.get",
+                "args": {}
+              }
+            ]
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "bad",
+          "requestId": "req-eff-2"
+        }
+      ],
+      "mockResults": {
+        "req-eff-2": {
+          "statePatch": {
+            "count": 9
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 0
+        },
+        "stack": [
+          "home"
+        ],
+        "effects": [],
+        "revision": 0,
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_EFFECT_NOT_TERMINAL"
+          }
+        ]
+      }
+    },
+    {
+      "name": "effect-value-returning-ui-modal-anywhere-rejected",
+      "tags": [
+        "effect-terminality",
+        "diagnostics"
+      ],
+      "openQuestions": [
+        "Q2"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        },
+        "actions": {
+          "bad": {
+            "type": "declarative",
+            "steps": [
+              {
+                "call": "ui.modal",
+                "args": {}
+              },
+              {
+                "call": "storage.get",
+                "args": {}
+              }
+            ]
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "bad",
+          "requestId": "req-eff-3"
+        }
+      ],
+      "mockResults": {
+        "req-eff-3": {
+          "statePatch": {
+            "count": 9
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 0
+        },
+        "revision": 0,
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_EFFECT_NOT_TERMINAL"
+          }
+        ]
+      }
+    },
+    {
+      "name": "effect-value-returning-at-tail-still-rejected",
+      "tags": [
+        "effect-terminality",
+        "diagnostics"
+      ],
+      "notes": "Spec §6.1：回值 effect 在任何位置都拒绝，挂在 steps 末尾也不例外。",
+      "openQuestions": [
+        "Q2"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        },
+        "actions": {
+          "bad": {
+            "type": "declarative",
+            "steps": [
+              {
+                "call": "storage.get",
+                "args": {}
+              },
+              {
+                "call": "ui.modal",
+                "args": {}
+              }
+            ]
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "bad",
+          "requestId": "req-eff-4"
+        }
+      ],
+      "mockResults": {
+        "req-eff-4": {
+          "statePatch": {
+            "count": 9
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 0
+        },
+        "revision": 0,
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_EFFECT_NOT_TERMINAL"
+          }
+        ]
+      }
+    },
+    {
+      "name": "effect-clipboard-read-rejected",
+      "tags": [
+        "effect-terminality",
+        "diagnostics"
+      ],
+      "openQuestions": [
+        "Q2"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "actions": {
+          "bad": {
+            "type": "declarative",
+            "steps": [
+              {
+                "call": "clipboard.read",
+                "args": {}
+              }
+            ]
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "bad",
+          "requestId": "req-eff-5"
+        }
+      ],
+      "mockResults": {
+        "req-eff-5": {
+          "statePatch": {
+            "text": "x"
+          }
+        }
+      },
+      "expect": {
+        "state": {},
+        "revision": 0,
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_EFFECT_NOT_TERMINAL"
+          }
+        ]
+      }
+    },
+    {
+      "name": "effect-device-call-rejected",
+      "tags": [
+        "effect-terminality",
+        "diagnostics"
+      ],
+      "openQuestions": [
+        "Q2"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "actions": {
+          "bad": {
+            "type": "declarative",
+            "steps": [
+              {
+                "call": "device.gallery.pick",
+                "args": {}
+              }
+            ]
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "bad",
+          "requestId": "req-eff-6"
+        }
+      ],
+      "mockResults": {
+        "req-eff-6": {
+          "statePatch": {
+            "files": []
+          }
+        }
+      },
+      "expect": {
+        "state": {},
+        "revision": 0,
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_EFFECT_NOT_TERMINAL"
+          }
+        ]
+      }
+    },
+    {
+      "name": "effect-clipboard-write-terminal-allowed",
+      "tags": [
+        "effect-terminality",
+        "effects"
+      ],
+      "openQuestions": [
+        "Q2",
+        "Q3"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "copied": false
+        },
+        "actions": {
+          "copy": {
+            "type": "declarative",
+            "steps": [
+              {
+                "call": "storage.get",
+                "args": {}
+              },
+              {
+                "call": "clipboard.write",
+                "args": {}
+              }
+            ]
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "copy",
+          "requestId": "req-eff-7"
+        }
+      ],
+      "mockResults": {
+        "req-eff-7": {
+          "statePatch": {
+            "copied": true
+          },
+          "effects": [
+            {
+              "call": "clipboard.write",
+              "args": {
+                "text": "x"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "state": {
+          "copied": true
+        },
+        "effects": [
+          {
+            "call": "clipboard.write",
+            "args": {
+              "text": "x"
+            }
+          }
+        ],
+        "revision": 1,
+        "errors": []
+      }
+    },
+    {
+      "name": "effect-multiple-terminal-in-order",
+      "tags": [
+        "effect-terminality",
+        "effects",
+        "navigation",
+        "lifecycle"
+      ],
+      "notes": "多个连续末尾 effect 按数组顺序执行；ui.navigate 由运行时改栈。",
+      "openQuestions": [
+        "Q1",
+        "Q2",
+        "Q6"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "done": false
+        },
+        "pages": {
+          "home": {
+            "data": {}
+          },
+          "detail": {
+            "data": {
+              "from": "navigate"
+            }
+          }
+        },
+        "actions": {
+          "add": {
+            "type": "declarative",
+            "steps": [
+              {
+                "call": "storage.get",
+                "args": {}
+              },
+              {
+                "call": "ui.toast",
+                "args": {}
+              },
+              {
+                "call": "ui.navigate",
+                "args": {}
+              }
+            ]
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "add",
+          "requestId": "req-eff-8"
+        }
+      ],
+      "mockResults": {
+        "req-eff-8": {
+          "statePatch": {
+            "done": true
+          },
+          "effects": [
+            {
+              "call": "ui.toast",
+              "args": {
+                "text": "ok"
+              }
+            },
+            {
+              "call": "ui.navigate",
+              "args": {
+                "page": "detail"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "state": {
+          "from": "navigate"
+        },
+        "stack": [
+          "home",
+          "detail"
+        ],
+        "effects": [
+          {
+            "call": "ui.toast",
+            "args": {
+              "text": "ok"
+            }
+          },
+          {
+            "call": "ui.navigate",
+            "args": {
+              "page": "detail"
+            }
+          }
+        ],
+        "revisions": {
+          "home": 1,
+          "detail": 0
+        },
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow",
+          "home.onHide",
+          "detail.onLoad",
+          "detail.onShow"
+        ],
+        "errors": []
+      }
+    },
+    {
+      "name": "effect-back-applies-to-stack",
+      "tags": [
+        "effect-terminality",
+        "effects",
+        "navigation",
+        "lifecycle"
+      ],
+      "openQuestions": [
+        "Q1",
+        "Q6"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "pages": {
+          "home": {
+            "data": {}
+          },
+          "detail": {
+            "data": {}
+          }
+        },
+        "actions": {
+          "goBack": {
+            "type": "declarative",
+            "steps": [
+              {
+                "call": "storage.get",
+                "args": {}
+              },
+              {
+                "call": "ui.back",
+                "args": {}
+              }
+            ]
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "navigate",
+          "page": "detail"
+        },
+        {
+          "type": "invoke",
+          "action": "goBack",
+          "requestId": "req-eff-9"
+        }
+      ],
+      "mockResults": {
+        "req-eff-9": {
+          "effects": [
+            {
+              "call": "ui.back",
+              "args": {}
+            }
+          ]
+        }
+      },
+      "expect": {
+        "stack": [
+          "home"
+        ],
+        "state": {},
+        "effects": [
+          {
+            "call": "ui.back",
+            "args": {}
+          }
+        ],
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow",
+          "home.onHide",
+          "detail.onLoad",
+          "detail.onShow",
+          "detail.onUnload",
+          "home.onShow"
+        ],
+        "revisions": {
+          "home": 0,
+          "detail": 0
+        }
+      }
+    },
+    {
+      "name": "unknown-event-type-diagnostic",
+      "tags": [
+        "diagnostics"
+      ],
+      "notes": "Spec §11.2 没有 E_EVENT_*；v0 复用 E_INPUT_INVALID，见 Q10。",
+      "openQuestions": [
+        "Q10"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        }
+      },
+      "events": [
+        {
+          "type": "unknown",
+          "name": "tapGhost",
+          "payload": {
+            "x": 1
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "count": 0
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 0,
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_INPUT_INVALID"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown-action-diagnostic",
+      "tags": [
+        "diagnostics"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        },
+        "actions": {
+          "known": {
+            "type": "declarative",
+            "steps": [
+              {
+                "call": "storage.get",
+                "args": {}
+              }
+            ]
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "ghostAction",
+          "requestId": "req-ghost"
+        }
+      ],
+      "mockResults": {
+        "req-ghost": {
+          "statePatch": {
+            "shouldNotApply": true
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 0
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 0,
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_ACTION_NOT_FOUND"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown-event-does-not-interrupt-later-events",
+      "tags": [
+        "diagnostics",
+        "revision"
+      ],
+      "openQuestions": [
+        "Q10"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        }
+      },
+      "events": [
+        {
+          "type": "unknown",
+          "name": "tapGhost"
+        },
+        {
+          "type": "setData",
+          "patch": {
+            "count": 1
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "count": 1
+        },
+        "revision": 1,
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_INPUT_INVALID"
+          }
+        ]
+      }
+    },
+    {
+      "name": "diagnostics-accumulate-in-event-order",
+      "tags": [
+        "diagnostics",
+        "revision"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "a": 0
+        },
+        "pages": {
+          "home": {
+            "data": {}
+          }
+        },
+        "actions": {
+          "known": {
+            "type": "declarative",
+            "steps": [
+              {
+                "call": "storage.get",
+                "args": {}
+              }
+            ]
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "invoke",
+          "action": "ghostAction",
+          "requestId": "req-ghost-2"
+        },
+        {
+          "type": "navigate",
+          "page": "ghost"
+        },
+        {
+          "type": "setData",
+          "patch": {
+            "a": 1
+          }
+        }
+      ],
+      "mockResults": {
+        "req-ghost-2": {
+          "statePatch": {
+            "shouldNotApply": true
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "a": 1
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 1,
+        "errors": [
+          {
+            "index": 0,
+            "code": "E_ACTION_NOT_FOUND"
+          },
+          {
+            "index": 1,
+            "code": "E_PAGE_NOT_FOUND"
+          }
+        ]
+      }
+    },
+    {
+      "name": "revision-per-page-instance",
+      "tags": [
+        "revision",
+        "navigation"
+      ],
+      "openQuestions": [
+        "Q5"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "pages": {
+          "home": {
+            "data": {}
+          },
+          "detail": {
+            "data": {
+              "x": 0
+            }
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "count": 1
+          }
+        },
+        {
+          "type": "navigate",
+          "page": "detail"
+        },
+        {
+          "type": "setData",
+          "patch": {
+            "x": 5
+          }
+        },
+        {
+          "type": "setData",
+          "patch": {
+            "x": 6
+          }
+        }
+      ],
+      "expect": {
+        "state": {
+          "x": 6
+        },
+        "stack": [
+          "home",
+          "detail"
+        ],
+        "revisions": {
+          "home": 1,
+          "detail": 2
+        }
+      }
+    },
+    {
+      "name": "revision-preserved-on-return",
+      "tags": [
+        "revision",
+        "lifecycle"
+      ],
+      "openQuestions": [
+        "Q1",
+        "Q5"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "pages": {
+          "home": {
+            "data": {}
+          },
+          "detail": {
+            "data": {}
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "a": 1
+          }
+        },
+        {
+          "type": "setData",
+          "patch": {
+            "b": 2
+          }
+        },
+        {
+          "type": "navigate",
+          "page": "detail"
+        },
+        {
+          "type": "back"
+        }
+      ],
+      "expect": {
+        "state": {
+          "a": 1,
+          "b": 2
+        },
+        "stack": [
+          "home"
+        ],
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow",
+          "home.onHide",
+          "detail.onLoad",
+          "detail.onShow",
+          "detail.onUnload",
+          "home.onShow"
+        ],
+        "revision": 2
+      }
+    },
+    {
+      "name": "revision-new-instance-starts-zero",
+      "tags": [
+        "revision",
+        "navigation"
+      ],
+      "openQuestions": [
+        "Q5"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {},
+        "pages": {
+          "home": {
+            "data": {}
+          },
+          "detail": {
+            "data": {}
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "navigate",
+          "page": "detail"
+        },
+        {
+          "type": "setData",
+          "patch": {
+            "x": 1
+          }
+        },
+        {
+          "type": "back"
+        }
+      ],
+      "expect": {
+        "stack": [
+          "home"
+        ],
+        "revision": 0,
+        "lifecycle": [
+          "home.onLoad",
+          "home.onShow",
+          "home.onHide",
+          "detail.onLoad",
+          "detail.onShow",
+          "detail.onUnload",
+          "home.onShow"
+        ]
+      }
+    },
+    {
+      "name": "revision-not-increased-by-errors-and-replay",
+      "tags": [
+        "revision",
+        "diagnostics"
+      ],
+      "openQuestions": [
+        "Q5",
+        "Q10",
+        "Q14"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "count": 1
+          }
+        },
+        {
+          "type": "unknown",
+          "name": "tapGhost"
+        },
+        {
+          "type": "invoke",
+          "action": "inc",
+          "requestId": "req-stale-3",
+          "revision": 8
+        },
+        {
+          "type": "setData",
+          "patch": {
+            "count": 2
+          }
+        }
+      ],
+      "mockResults": {
+        "req-stale-3": {
+          "statePatch": {
+            "count": 99
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 2
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 2,
+        "errors": [
+          {
+            "index": 1,
+            "code": "E_INPUT_INVALID"
+          },
+          {
+            "index": 2,
+            "code": "E_REVISION_STALE"
+          }
+        ]
+      }
+    }
+  ]
+}

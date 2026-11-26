@@ -1,0 +1,398 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://shepaw.dev/schemas/runtime-conformance.schema.json",
+  "title": "Shepaw AI App Runtime Conformance Corpus (v2)",
+  "description": "docs/schemas/runtime-conformance.json 的格式 schema（P0-2）。约束页面运行时一致性语料的信封、事件词汇、initial / mockResults / expect 字段。语料的语义由 docs/ai_app_runtime_design.md 定义：主机 Rust 无头运行时是基准，App Dart 运行时是镜像，同一 initial + events + mockResults 必须得到逐字段相同的 state / 渲染树 / derived / revision / 页面栈 / effects / lifecycle。依据：D24 第 3–5 条、D18、D10、Spec §1.4–1.6 / §6 / §11.2、RFC §10.4。本 schema 只约束语料形状，不约束页面树内部结构（由 page.schema.json 管）；语义自检清单见设计文档 §11.3。",
+  "type": "object",
+  "required": ["version", "description", "cases"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 2,
+      "description": "v1 = worktree-ai-app-platform-rfc 分支上的 4 条种子；v2 = 保留种子原文 + 扩充用例 + 新增可选事件/断言字段。格式演进只增可选字段。"
+    },
+    "description": { "type": "string", "minLength": 1 },
+    "cases": {
+      "type": "array",
+      "minItems": 40,
+      "maxItems": 500,
+      "description": "D24 第 5 条 / 玉简 8e5fa846 第 2 项：Phase 0 退出条件要求 ≥40 例；用 minItems 强制。",
+      "items": { "$ref": "#/definitions/case" }
+    }
+  },
+  "definitions": {
+    "pageName": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9_]*$", "maxLength": 64 },
+    "actionName": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9_]*$", "maxLength": 64 },
+    "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "slotId": { "type": "string", "pattern": "^s[0-9]+$" },
+    "callName": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9_.]*$", "maxLength": 64 },
+    "jsonObject": { "type": "object" },
+    "jsonValue": {},
+
+    "case": {
+      "type": "object",
+      "required": ["name", "initial", "events", "expect"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$" },
+        "tags": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 8,
+          "items": { "type": "string", "minLength": 1, "maxLength": 48 }
+        },
+        "notes": { "type": "string", "maxLength": 512 },
+        "openQuestions": {
+          "type": "array",
+          "description": "设计文档 §12 里尚未拍板的语义编号；该用例的期望值依赖对应 v0 约定，裁决变更时须同步改用例。",
+          "uniqueItems": true,
+          "maxItems": 8,
+          "items": { "type": "string", "pattern": "^Q[0-9]+$" }
+        },
+        "initial": { "$ref": "#/definitions/initial" },
+        "events": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "可为空数组：用于只断言初始化结果（如列表 key 展开）的用例。",
+          "items": { "$ref": "#/definitions/event" }
+        },
+        "mockResults": {
+          "type": "object",
+          "description": "以 requestId 为键的 HostOutcome 表；语料 runner 的 MockExecutor 从这里取注入结果，两端都不访问真实主机能力。",
+          "propertyNames": { "$ref": "#/definitions/requestId" },
+          "additionalProperties": { "$ref": "#/definitions/hostOutcome" }
+        },
+        "expect": { "$ref": "#/definitions/expect" }
+      }
+    },
+
+    "initial": {
+      "type": "object",
+      "description": "页面 JSON（编译产物）+ state + 环境。initial.tree / bindings / derived / list 描述根页面；initial.pages.<name> 可为其它页面覆盖同名编译产物。",
+      "required": ["page"],
+      "additionalProperties": false,
+      "properties": {
+        "page": { "$ref": "#/definitions/pageName" },
+        "state": { "$ref": "#/definitions/jsonObject", "description": "根页面实例已初始化完的 state；给出时优先于 initial.pages.<page>.data" },
+        "pages": {
+          "type": "object",
+          "description": "page_id → PageDef。可选：未声明时页面注册表视为开放（任何 page 名合法、data={}，4 条种子用例如此）；声明了才校验 navigate 的目标页，未命中回 E_PAGE_NOT_FOUND。真实主机交付时必填，由 app.validate 保证。",
+          "propertyNames": { "$ref": "#/definitions/pageName" },
+          "additionalProperties": { "$ref": "#/definitions/pageDef" }
+        },
+        "actions": {
+          "type": "object",
+          "description": "action_id → ActionDef。用于 effect 末尾性校验（E_EFFECT_NOT_TERMINAL）；steps 的实际执行仍由 MockExecutor 注入结果。",
+          "propertyNames": { "$ref": "#/definitions/actionName" },
+          "additionalProperties": { "$ref": "#/definitions/actionDef" }
+        },
+        "derived": { "$ref": "#/definitions/jsonObject", "description": "host 槽位初值，键为 slotId" },
+        "tree": { "$ref": "#/definitions/compiledTree" },
+        "bindings": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/definitions/slotId" },
+          "additionalProperties": { "$ref": "#/definitions/binding" }
+        },
+        "list": { "$ref": "#/definitions/listSpec" },
+        "env": { "$ref": "#/definitions/env" },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "仅用于 stale 用例：显式设定根页面初始 revision，默认 0。真实运行时初始化后 revision 恒为 0。"
+        }
+      }
+    },
+
+    "compiledTree": {
+      "type": "object",
+      "description": "D10 编译产物 tree：节点字段里可以放 {\"$slot\":\"sN\"} 占位，运行时用 bindings 的结果替换。节点内部形状由 page.schema.json 与组件注册表约束，本 schema 只要求是 JSON 对象。"
+    },
+
+    "binding": {
+      "type": "object",
+      "required": ["kind", "expr", "deps", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["path", "local", "host"] },
+        "expr": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "deps": { "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 32 },
+        "type": { "enum": ["string", "number", "boolean", "array", "object", "any"] }
+      }
+    },
+
+    "listSpec": {
+      "type": "object",
+      "description": "编译后的列表描述（v0 语料简化：itemsPath 是顶层 state key，keyPath 是顶层 item 字段）。真实协议是 items=\"${state.todos}\" + key=\"${item.id}\"。",
+      "required": ["nodeId", "itemsPath", "keyPath"],
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
+        "itemsPath": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "keyPath": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+
+    "env": {
+      "type": "object",
+      "description": "D2 / D18：一次页面加载或动作调用内冻结；语料固定注入，不用真实时钟或随机。",
+      "additionalProperties": false,
+      "properties": {
+        "now": { "type": "string", "minLength": 1 },
+        "timezone": { "type": "string", "minLength": 1 },
+        "uuid": { "type": "string", "minLength": 1 },
+        "platform": { "type": "string" },
+        "locale": { "type": "string" },
+        "theme": { "type": "string" }
+      }
+    },
+
+    "pageDef": {
+      "type": "object",
+      "description": "页面定义。data 初始化 state；navigate.params 先浅合并进 data 再执行 onLoad。",
+      "additionalProperties": false,
+      "properties": {
+        "data": { "$ref": "#/definitions/jsonObject" },
+        "onLoad": { "$ref": "#/definitions/lifecycleHandler" },
+        "onShow": { "$ref": "#/definitions/lifecycleHandler" },
+        "onHide": { "$ref": "#/definitions/lifecycleHandler" },
+        "onUnload": { "$ref": "#/definitions/lifecycleHandler" },
+        "onEvent": {
+          "type": "object",
+          "description": "系统事件名 → 事件处理器。v0 语料只支持导航型处理器。",
+          "propertyNames": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "additionalProperties": { "$ref": "#/definitions/eventHandler" }
+        },
+        "tree": { "$ref": "#/definitions/compiledTree" },
+        "bindings": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/definitions/slotId" },
+          "additionalProperties": { "$ref": "#/definitions/binding" }
+        },
+        "derived": { "$ref": "#/definitions/jsonObject" },
+        "list": { "$ref": "#/definitions/listSpec" }
+      }
+    },
+
+    "lifecycleHandler": {
+      "type": "object",
+      "description": "生命周期步骤在主机执行；其 as 结果由主机合并进 statePatch 下发（Spec §4.2）。语料用 resultRequestId 从 mockResults 注入这份 statePatch。",
+      "required": ["resultRequestId"],
+      "additionalProperties": false,
+      "properties": { "resultRequestId": { "$ref": "#/definitions/requestId" } }
+    },
+
+    "eventHandler": {
+      "type": "object",
+      "required": ["navigate"],
+      "additionalProperties": false,
+      "properties": {
+        "navigate": { "$ref": "#/definitions/pageName" },
+        "params": { "$ref": "#/definitions/jsonObject" }
+      }
+    },
+
+    "actionDef": {
+      "description": "v0 语料只用 declarative 的 steps 做末尾性校验；agent / flow 动作不含 steps。",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "steps"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "declarative" },
+            "steps": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/definitions/step" } }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": { "type": { "enum": ["agent", "flow"] } },
+          "additionalProperties": true
+        }
+      ]
+    },
+
+    "step": {
+      "type": "object",
+      "required": ["call"],
+      "additionalProperties": false,
+      "properties": {
+        "call": { "$ref": "#/definitions/callName" },
+        "args": { "$ref": "#/definitions/jsonObject" },
+        "as": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9_]*$" },
+        "when": { "$ref": "#/definitions/jsonValue" },
+        "onError": { "$ref": "#/definitions/jsonValue" }
+      }
+    },
+
+    "effect": {
+      "type": "object",
+      "description": "RuntimeEffect。语料与运行时内部统一 {call,args}（与 steps 一致）；Spec §6.4 示例用 {type,text}，冲突见设计文档 Q3。",
+      "required": ["call"],
+      "additionalProperties": false,
+      "properties": {
+        "call": { "$ref": "#/definitions/callName" },
+        "args": { "$ref": "#/definitions/jsonObject" }
+      }
+    },
+
+    "hostOutcome": {
+      "type": "object",
+      "description": "注入 executor 的一次返回。statePatch / derivedPatch / renderPatch 应用顺序固定；baseRevision 不匹配时丢弃 derivedPatch / renderPatch 并回 E_REVISION_STALE。",
+      "additionalProperties": false,
+      "properties": {
+        "ok": { "type": "boolean" },
+        "data": { "$ref": "#/definitions/jsonValue", "description": "动作 output；无 statePatch 时按 Spec §6.4 浅合并进 state" },
+        "statePatch": { "$ref": "#/definitions/jsonObject" },
+        "derivedPatch": { "$ref": "#/definitions/jsonObject" },
+        "renderPatch": {
+          "type": ["object", "null"],
+          "description": "结构变化时的子树替换；v0 形状 {baseRevision, nodes}，Spec 缺 schema，见 Q11。"
+        },
+        "effects": { "type": "array", "items": { "$ref": "#/definitions/effect" } },
+        "error": {
+          "type": "object",
+          "required": ["code"],
+          "additionalProperties": false,
+          "properties": {
+            "code": { "type": "string", "pattern": "^E_[A-Z0-9_]+$" },
+            "message": { "type": "string" }
+          }
+        },
+        "baseRevision": { "type": "integer", "minimum": 0 }
+      }
+    },
+
+    "event": {
+      "description": "事件词汇（设计文档 §2.2）。unknown 是语料专用的「不在词汇表里的事件类型」表示，用于诊断路径。",
+      "oneOf": [
+        { "$ref": "#/definitions/setDataEvent" },
+        { "$ref": "#/definitions/invokeEvent" },
+        { "$ref": "#/definitions/evalEvent" },
+        { "$ref": "#/definitions/navigateEvent" },
+        { "$ref": "#/definitions/backEvent" },
+        { "$ref": "#/definitions/appEventEvent" },
+        { "$ref": "#/definitions/unknownEvent" }
+      ]
+    },
+
+    "setDataEvent": {
+      "type": "object",
+      "required": ["type", "patch"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "setData" },
+        "patch": { "$ref": "#/definitions/jsonObject" }
+      }
+    },
+    "invokeEvent": {
+      "type": "object",
+      "required": ["type", "action", "requestId"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "invoke" },
+        "action": { "$ref": "#/definitions/actionName" },
+        "requestId": { "$ref": "#/definitions/requestId" },
+        "input": { "$ref": "#/definitions/jsonObject" },
+        "revision": { "type": "integer", "minimum": 0, "description": "带上当前 revision；与运行时不符回 E_REVISION_STALE" }
+      }
+    },
+    "evalEvent": {
+      "type": "object",
+      "required": ["type", "requestId"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "eval" },
+        "requestId": { "$ref": "#/definitions/requestId" },
+        "changedPaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 64 },
+        "revision": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "navigateEvent": {
+      "type": "object",
+      "required": ["type", "page"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "navigate" },
+        "page": { "$ref": "#/definitions/pageName" },
+        "params": { "$ref": "#/definitions/jsonObject" }
+      }
+    },
+    "backEvent": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "back" } }
+    },
+    "appEventEvent": {
+      "type": "object",
+      "required": ["type", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "appEvent" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "payload": { "$ref": "#/definitions/jsonObject" }
+      }
+    },
+    "unknownEvent": {
+      "type": "object",
+      "required": ["type", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "unknown" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "payload": { "$ref": "#/definitions/jsonObject" }
+      }
+    },
+
+    "expect": {
+      "type": "object",
+      "description": "子集精确断言：出现的字段按结构化深比较逐字段相等，未出现的不检查。effects / lifecycle / errors 是跨所有事件累计的序列，幂等重放不重复计入。",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "state": { "$ref": "#/definitions/jsonObject", "description": "栈顶页面实例的完整 state" },
+        "states": {
+          "type": "object",
+          "description": "page_id → 该实例 state；只在栈内 page_id 不重复时使用",
+          "propertyNames": { "$ref": "#/definitions/pageName" },
+          "additionalProperties": { "$ref": "#/definitions/jsonObject" }
+        },
+        "stack": { "type": "array", "items": { "$ref": "#/definitions/pageName" } },
+        "revision": { "type": "integer", "minimum": 0, "description": "栈顶页面实例的 revision" },
+        "revisions": {
+          "type": "object",
+          "description": "page_id → revision；只在栈内 page_id 不重复时使用",
+          "propertyNames": { "$ref": "#/definitions/pageName" },
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "derived": { "$ref": "#/definitions/jsonObject", "description": "host 槽位值" },
+        "tree": { "$ref": "#/definitions/compiledTree", "description": "$slot 全部解析后的编译树；列表展开的身份部分用 keys / nodeIds 断言" },
+        "effects": { "type": "array", "items": { "$ref": "#/definitions/effect" } },
+        "lifecycle": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-zA-Z0-9_]*\\.(onLoad|onShow|onHide|onUnload)(#[A-Za-z0-9_-]+)?$"
+          }
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["index", "code"],
+            "additionalProperties": false,
+            "properties": {
+              "index": { "type": "integer", "minimum": -1, "description": "0-based 事件序号；初始化阶段的诊断用 -1" },
+              "code": { "type": "string", "pattern": "^E_[A-Z0-9_]+$" }
+            }
+          }
+        },
+        "keys": { "type": "array", "items": { "type": "string" }, "description": "列表项解析后的 key，有序" },
+        "nodeIds": { "type": "array", "items": { "type": "string" }, "description": "与 keys 对齐的列表项实例 id，有序" },
+        "stale": { "type": "array", "items": { "$ref": "#/definitions/slotId" }, "description": "本地变更后被标 stale 的 host 槽位" },
+        "closed": { "type": "boolean" }
+      }
+    }
+  }
+}
