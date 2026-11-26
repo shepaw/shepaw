@@ -33,6 +33,7 @@ import '../../storage/store_service.dart';
 import '../models/paired_peer.dart';
 import '../models/pairing_payload.dart';
 import '../pairing_endpoints.dart';
+import 'peer_endpoint_utils.dart';
 import '../models/peer_store_share.dart';
 import 'peer_channel_bridge.dart';
 import 'peer_connection_manager.dart';
@@ -455,6 +456,7 @@ class PeerPairingService {
     // 本机扫码优先内网。主机替客户端握手时外网优先。
     WebSocketChannel? ws;
     Object? lastError;
+    ({String url, bool channel})? reached;
     final endpoints = info.connectOrder(preferChannel: preferChannel);
     if (endpoints.isEmpty) {
       _state = PairingSessionState.failed;
@@ -471,6 +473,7 @@ class PeerPairingService {
         final ioSocket =
             await io.WebSocket.connect(endpoint.url).timeout(timeout);
         ws = IOWebSocketChannel(ioSocket);
+        reached = endpoint;
         _log.info(
           'Connected via ${endpoint.channel ? 'channel relay' : 'local network'}',
           tag: _tag,
@@ -486,6 +489,7 @@ class PeerPairingService {
       _state = PairingSessionState.failed;
       throw StateError('无法连接到对方设备: $lastError');
     }
+    final dialed = reached;
 
     try {
       // 创建 Noise Initiator session
@@ -572,7 +576,11 @@ class PeerPairingService {
         peerFingerprint: peerFingerprint,
         localCliFingerprint: localCli?.fingerprint,
         loopbackEndpoint: localCli?.localEndpoint,
-        offeredLocal: response.localEndpoint ?? info.localEndpoint,
+        offeredLocal: directEndpointToRemember(
+          dialedDirect: dialed != null && !dialed.channel ? dialed.url : null,
+          hubAdvertised: response.localEndpoint,
+          linkDirect: info.localEndpoint,
+        ),
         offeredChannel: offeredChannel == null || offeredChannel.isEmpty
             ? null
             : dialableChannelUrl(offeredChannel),
@@ -617,7 +625,8 @@ class PeerPairingService {
         );
       }
       if (!connectAfter) {
-        _log.info('Pairing successful: ${peer.deviceName} (${peer.fingerprint})',
+        _log.info(
+            'Pairing successful: ${peer.deviceName} (${peer.fingerprint})',
             tag: _tag);
         return peer;
       }
@@ -636,8 +645,9 @@ class PeerPairingService {
       return peer;
     } catch (e) {
       ws.sink.close();
-      if (e is PairingRejectedException || e is PairingTimeoutException)
+      if (e is PairingRejectedException || e is PairingTimeoutException) {
         rethrow;
+      }
       _state = PairingSessionState.failed;
       rethrow;
     }

@@ -86,7 +86,8 @@ void main() {
       );
     });
 
-    test('does not overwrite Nexuspouch port with default on same-machine inbound',
+    test(
+        'does not overwrite Nexuspouch port with default on same-machine inbound',
         () {
       // App at .16:18792; Nexuspouch on same host :19000 connects in.
       // remoteAddress is App's LAN IP; must keep port 19000.
@@ -208,6 +209,83 @@ void main() {
           localIpv4s: {'192.168.1.8'},
         ),
         isFalse,
+      );
+    });
+
+    test('a public address is dialed from another network', () {
+      expect(isLanOnlyHost('43.160.236.83'), isFalse);
+      expect(
+        shouldDialStoredDirect(
+          'ws://43.160.236.83:18793/peer/ws',
+          onPeerLan: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('a private address is not dialed from another network', () {
+      expect(isLanOnlyHost('10.3.0.15'), isTrue);
+      expect(isLanOnlyHost('192.168.31.21'), isTrue);
+      expect(isLanOnlyHost('100.64.1.8'), isTrue);
+      expect(
+        shouldDialStoredDirect(
+          'ws://10.3.0.15:18793/peer/ws',
+          onPeerLan: false,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldDialStoredDirect(
+          'ws://10.3.0.15:18793/peer/ws',
+          onPeerLan: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('pairing keeps the public address that just connected', () {
+      expect(
+        directEndpointToRemember(
+          dialedDirect: 'ws://43.160.236.83:18793/peer/ws',
+          hubAdvertised: 'ws://10.3.0.15:18793/peer/ws',
+          linkDirect: 'ws://43.160.236.83:18793/peer/ws',
+        ),
+        'ws://43.160.236.83:18793/peer/ws',
+      );
+      expect(
+        directEndpointToRemember(
+          hubAdvertised: 'ws://10.3.0.15:18793/peer/ws',
+          linkDirect: 'ws://43.160.236.83:18793/peer/ws',
+        ),
+        'ws://43.160.236.83:18793/peer/ws',
+      );
+    });
+
+    test('pairing on a home LAN keeps the private address', () {
+      expect(
+        directEndpointToRemember(
+          dialedDirect: 'ws://192.168.1.5:18793/peer/ws',
+          hubAdvertised: 'ws://192.168.1.5:18793/peer/ws',
+          linkDirect: 'ws://192.168.1.5:18793/peer/ws',
+        ),
+        'ws://192.168.1.5:18793/peer/ws',
+      );
+    });
+
+    test('a later private advertisement does not replace a public address', () {
+      expect(
+        shouldReplaceLocalEndpoint(
+          'ws://43.160.236.83:18793/peer/ws',
+          'ws://10.3.0.15:18793/peer/ws',
+        ),
+        isFalse,
+      );
+      expect(
+        shouldReplaceLocalEndpoint(
+          'ws://192.168.1.5:18793/peer/ws',
+          'ws://192.168.1.8:18793/peer/ws',
+        ),
+        isTrue,
       );
     });
 
