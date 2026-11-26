@@ -1,0 +1,127 @@
+{
+  "type": "page",
+  "title": "AI 待办",
+  "data": {
+    "todos": [],
+    "draft": "",
+    "category": ""
+  },
+  "agent": {
+    "summary": "待办列表：输入待办、添加、AI 建议分类、删除。",
+    "exposeState": ["draft", "category"]
+  },
+  "onLoad": {
+    "call": "storage.get",
+    "args": {
+      "key": "todos"
+    },
+    "as": "todos"
+  },
+  "body": {
+    "type": "column",
+    "padding": 16,
+    "gap": 12,
+    "children": [
+      {
+        "type": "row",
+        "gap": 8,
+        "children": [
+          {
+            "type": "input",
+            "id": "draftInput",
+            "flex": 1,
+            "value": "${state.draft}",
+            "placeholder": "要做什么？",
+            "onInput": {
+              "setData": {
+                "draft": "${event.text}"
+              }
+            }
+          },
+          {
+            "type": "button",
+            "id": "addButton",
+            "text": "添加",
+            "variant": "primary",
+            "agent": {
+              "label": "添加待办"
+            },
+            "onTap": {
+              "action": "addTodo",
+              "input": {
+                "text": "${state.draft}"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "gap": 8,
+        "align": "center",
+        "children": [
+          {
+            "type": "button",
+            "id": "suggestButton",
+            "text": "AI 建议分类",
+            "variant": "secondary",
+            "onTap": {
+              "action": "askAi",
+              "input": {
+                "text": "${state.draft}"
+              }
+            }
+          },
+          {
+            "type": "text",
+            "text": "${state.category}",
+            "color": "$muted"
+          }
+        ]
+      },
+      {
+        "type": "list",
+        "id": "todoList",
+        "items": "${state.todos}",
+        "item": {
+          "type": "card",
+          "id": "todoItem",
+          "key": "${item.id}",
+          "children": [
+            {
+              "type": "row",
+              "justify": "between",
+              "align": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "${item.text}"
+                },
+                {
+                  "type": "button",
+                  "id": "removeButton",
+                  "text": "删除",
+                  "variant": "text",
+                  "agent": {
+                    "label": "删除待办",
+                    "description": "删除当前列表项对应的待办"
+                  },
+                  "onTap": {
+                    "action": "removeTodo",
+                    "input": {
+                      "id": "${item.id}"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "empty": {
+          "type": "empty",
+          "text": "还没有待办"
+        }
+      }
+    ]
+  }
+}

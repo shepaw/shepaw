@@ -1,0 +1,40 @@
+{
+  "type": "declarative",
+  "agent": {
+    "title": "删除待办",
+    "description": "按 id 删除一条待办",
+    "risk": "high",
+    "confirm": true,
+    "reversible": false
+  },
+  "input": {
+    "id": {
+      "type": "string"
+    }
+  },
+  "steps": [
+    {
+      "call": "storage.get",
+      "args": {
+        "key": "todos"
+      },
+      "as": "todos"
+    },
+    {
+      "call": "storage.set",
+      "args": {
+        "key": "todos",
+        "value": "${without(todos ?? [], 'id', input.id)}"
+      }
+    },
+    {
+      "call": "ui.toast",
+      "args": {
+        "text": "已删除"
+      }
+    }
+  ],
+  "output": {
+    "todos": "${without(todos ?? [], 'id', input.id)}"
+  }
+}

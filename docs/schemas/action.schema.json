@@ -1,0 +1,331 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://shepaw.dev/schemas/action.schema.json",
+  "title": "Shepaw App Action",
+  "description": "actions/*.json 与页面事件的通用定义",
+  "definitions": {
+    "handler": {
+      "oneOf": [
+        { "$ref": "#/definitions/step" },
+        {
+          "type": "array",
+          "maxItems": 50,
+          "items": { "$ref": "#/definitions/step" }
+        },
+        { "$ref": "#/definitions/actionRef" },
+        { "$ref": "#/definitions/uiShortcut" }
+      ]
+    },
+    "actionRef": {
+      "type": "object",
+      "required": ["action"],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9_]*$"
+        },
+        "input": {
+          "type": "object"
+        }
+      }
+    },
+    "uiShortcut": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["setData"],
+          "additionalProperties": false,
+          "properties": {
+            "setData": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["navigate"],
+          "additionalProperties": false,
+          "properties": {
+            "navigate": {
+              "type": "string",
+              "pattern": "^[a-z][a-zA-Z0-9_]*$"
+            },
+            "params": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["back"],
+          "additionalProperties": false,
+          "properties": {
+            "back": {
+              "const": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["toast"],
+          "additionalProperties": false,
+          "properties": {
+            "toast": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["modal"],
+          "additionalProperties": false,
+          "properties": {
+            "modal": {
+              "type": "object",
+              "required": ["title"],
+              "additionalProperties": false,
+              "properties": {
+                "title": { "type": "string" },
+                "content": { "type": "string" },
+                "confirmText": { "type": "string" },
+                "cancelText": { "type": "string" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["refresh"],
+          "additionalProperties": false,
+          "properties": {
+            "refresh": {
+              "const": true
+            }
+          }
+        }
+      ]
+    },
+    "step": {
+      "type": "object",
+      "required": ["call"],
+      "additionalProperties": false,
+      "properties": {
+        "call": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9_.]*$"
+        },
+        "args": {
+          "type": "object"
+        },
+        "as": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9_]*$"
+        },
+        "when": {},
+        "onError": {
+          "oneOf": [
+            { "enum": ["fail", "continue"] },
+            {
+              "type": "object",
+              "required": ["message"],
+              "additionalProperties": false,
+              "properties": {
+                "message": {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                "code": {
+                  "type": "string",
+                  "maxLength": 64
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "bindable": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "number" },
+        { "type": "boolean" },
+        { "type": "array" },
+        { "type": "object" }
+      ]
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["type"],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": ["string", "number", "integer", "boolean", "array", "object"]
+          },
+          "minLength": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxLength": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "minimum": {
+            "type": "number"
+          },
+          "maximum": {
+            "type": "number"
+          },
+          "enum": {
+            "type": "array"
+          },
+          "default": {},
+          "description": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "agentActionMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "risk": {
+          "enum": ["low", "medium", "high", "critical"]
+        },
+        "confirm": {
+          "type": "boolean"
+        },
+        "sensitive": {
+          "type": "boolean"
+        },
+        "reversible": {
+          "type": "boolean"
+        }
+      }
+    },
+    "action": {
+      "oneOf": [
+        { "$ref": "#/definitions/declarativeAction" },
+        { "$ref": "#/definitions/agentAction" },
+        { "$ref": "#/definitions/flowAction" }
+      ]
+    },
+    "declarativeAction": {
+      "type": "object",
+      "required": ["type", "steps"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "declarative"
+        },
+        "agent": {
+          "$ref": "#/definitions/agentActionMeta"
+        },
+        "input": {
+          "$ref": "#/definitions/inputSchema"
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/definitions/step"
+          }
+        },
+        "output": {
+          "type": "object"
+        },
+        "offline": {
+          "enum": ["reject", "queue"],
+          "default": "reject",
+          "description": "queue 要求步骤仅含 storage.* 且不含 net/agent/flow/pouch；尾部 ui.toast/ui.modal 可选。主机离线时按整个动作幂等重放（决策 D15、D21）。D24：离线写队列后移到 Phase 2.5 之后，在此之前字段保留但不生效；agent.confirm = true 的动作不能声明 queue"
+        }
+      },
+      "not": {
+        "required": ["agent", "offline"],
+        "properties": {
+          "agent": { "required": ["confirm"], "properties": { "confirm": { "const": true } } },
+          "offline": { "const": "queue" }
+        }
+      }
+    },
+    "agentAction": {
+      "type": "object",
+      "required": ["type", "prompt"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "agent"
+        },
+        "agent": {
+          "$ref": "#/definitions/agentActionMeta"
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000
+        },
+        "input": {
+          "$ref": "#/definitions/inputSchema"
+        },
+        "system": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "tools": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string"
+          }
+        },
+        "output": {
+          "type": "object"
+        },
+        "model": {
+          "enum": ["installer", "author", "platform"]
+        },
+        "maxTokens": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 32768
+        }
+      }
+    },
+    "flowAction": {
+      "type": "object",
+      "required": ["type", "flow"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "flow"
+        },
+        "agent": {
+          "$ref": "#/definitions/agentActionMeta"
+        },
+        "flow": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "input": {
+          "$ref": "#/definitions/inputSchema"
+        },
+        "output": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

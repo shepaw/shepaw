@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "添加待办",
+      "page": "home",
+      "state": {
+        "todos": []
+      },
+      "steps": [
+        {
+          "action": "addTodo",
+          "input": {
+            "text": "买牛奶"
+          },
+          "expect": {
+            "ok": true,
+            "state": {
+              "todos": [{ "text": "买牛奶", "done": false }]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "空输入被拒绝",
+      "page": "home",
+      "steps": [
+        {
+          "action": "addTodo",
+          "input": {
+            "text": ""
+          },
+          "expect": {
+            "ok": false,
+            "error": {
+              "code": "E_INPUT_INVALID"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "离线入队 → 联网重放（addTodo，request_id 幂等）",
+      "page": "home",
+      "offline": true,
+      "state": {
+        "todos": []
+      },
+      "steps": [
+        {
+          "action": "addTodo",
+          "input": {
+            "text": "买牛奶"
+          },
+          "requestId": "req-fixed-add-1",
+          "replayTwice": true,
+          "expect": {
+            "ok": true,
+            "state": {
+              "todos": [{ "text": "买牛奶", "done": false }]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

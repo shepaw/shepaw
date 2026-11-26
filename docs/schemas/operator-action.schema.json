@@ -1,0 +1,549 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://shepaw.dev/schemas/operator-action.schema.json",
+  "title": "Shepaw Operator Request & Action v1",
+  "description": "Agent 对已安装 T1 应用发起的三种主机命令请求：observe / act / close（决策 D23、docs/ai_app_operator_protocol_v0.md §4.1）。command/request_id 是 Command Bus 信封，其余为 payload。",
+  "oneOf": [
+    { "$ref": "#/definitions/observeRequest" },
+    { "$ref": "#/definitions/actRequest" },
+    { "$ref": "#/definitions/closeRequest" }
+  ],
+  "definitions": {
+    "observeRequest": {
+      "type": "object",
+      "required": ["app_id", "request_id"],
+      "additionalProperties": false,
+      "properties": {
+        "command": { "const": "app.agent.observe" },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{8,128}$"
+        },
+        "app_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
+          "maxLength": 128
+        },
+        "operator_session_id": {
+          "type": ["string", "null"],
+          "pattern": "^ops_[A-Za-z0-9_-]{8,64}$"
+        },
+        "page": {
+          "type": ["string", "null"],
+          "pattern": "^[a-z][a-zA-Z0-9_]*$",
+          "maxLength": 64
+        },
+        "max_nodes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "default": 500
+        },
+        "cursor": {
+          "type": ["string", "null"],
+          "maxLength": 256
+        }
+      }
+    },
+    "closeRequest": {
+      "type": "object",
+      "required": ["operator_session_id", "request_id"],
+      "additionalProperties": false,
+      "properties": {
+        "command": { "const": "app.agent.close" },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{8,128}$"
+        },
+        "operator_session_id": {
+          "type": "string",
+          "pattern": "^ops_[A-Za-z0-9_-]{8,64}$"
+        }
+      }
+    },
+    "actRequest": {
+      "type": "object",
+      "required": [
+        "operator_session_id",
+        "observation_id",
+        "revision",
+        "request_id",
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "command": { "const": "app.agent.act" },
+        "app_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
+          "maxLength": 128,
+          "description": "仅作路由提示，主机按已安装记录解析（D14）"
+        },
+        "operator_session_id": {
+          "type": "string",
+          "pattern": "^ops_[A-Za-z0-9_-]{8,64}$"
+        },
+        "observation_id": {
+          "type": "string",
+          "pattern": "^obs_[A-Za-z0-9_-]{8,64}$"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "page_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9_]*$",
+          "maxLength": 64,
+          "description": "revision 的作用域，与 observation.page.id 一致（§8）"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{8,128}$"
+        },
+        "confirmation_id": {
+          "type": ["string", "null"],
+          "pattern": "^cfm_[A-Za-z0-9_-]{8,64}$",
+          "description": "仅供主机内部关联；批准状态只由主机在用户批准后写入，Agent 传入一律不作为批准依据（§9.2）"
+        },
+        "wait_for_confirmation_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120000,
+          "default": 0
+        },
+        "action": {
+          "$ref": "#/definitions/action"
+        }
+      }
+    },
+    "scalar": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "number" },
+        { "type": "boolean" },
+        { "type": "null" }
+      ]
+    },
+    "value": {
+      "type": ["string", "number", "boolean", "array", "object", "null"]
+    },
+    "observedOrigin": {
+      "type": "object",
+      "required": ["kind", "observation_id", "node_id", "app_id"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "observed"
+        },
+        "observation_id": {
+          "type": "string",
+          "pattern": "^obs_[A-Za-z0-9_-]{8,64}$"
+        },
+        "node_id": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "app_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
+          "maxLength": 128
+        }
+      }
+    },
+    "valueEnvelope": {
+      "type": "object",
+      "required": ["value"],
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "$ref": "#/definitions/value",
+          "description": "origin=observed 时主机必须取回观察值核对；不一致拒绝或覆盖（§8）"
+        },
+        "origin": {
+          "oneOf": [
+            { "const": "literal" },
+            { "$ref": "#/definitions/observedOrigin" }
+          ]
+        }
+      }
+    },
+    "fieldValue": {
+      "type": "object",
+      "required": ["node_id", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "node_id": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "value": {
+          "$ref": "#/definitions/valueEnvelope"
+        }
+      }
+    },
+    "shareIntent": {
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "share"
+        },
+        "text": {
+          "type": ["string", "null"],
+          "maxLength": 8000
+        },
+        "url": {
+          "type": ["string", "null"],
+          "maxLength": 2048
+        },
+        "pouch_uri": {
+          "type": ["string", "null"],
+          "maxLength": 2048,
+          "description": "源引用（已授权 scope 内的内容寻址引用），不是写入目标；目标由主机能力网关解析（§6.7）"
+        },
+        "mime": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "target": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        }
+      },
+      "anyOf": [
+        {
+          "required": ["text"],
+          "properties": { "text": { "type": "string", "minLength": 1 } }
+        },
+        {
+          "required": ["url"],
+          "properties": { "url": { "type": "string", "minLength": 1 } }
+        },
+        {
+          "required": ["pouch_uri"],
+          "properties": { "pouch_uri": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "exportIntent": {
+      "type": "object",
+      "required": ["kind", "format"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "export"
+        },
+        "format": {
+          "enum": ["json", "csv", "txt", "md"]
+        },
+        "data": {
+          "$ref": "#/definitions/value",
+          "description": "只能来自 observe 值或动作输出，禁止 Agent 自由构造跨应用内容（§6.7）"
+        },
+        "pouch_uri": {
+          "type": ["string", "null"],
+          "maxLength": 2048,
+          "description": "源引用；需要 document.export capability（Spec §6.5）"
+        },
+        "filename": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        }
+      },
+      "anyOf": [
+        { "required": ["data"] },
+        { "required": ["pouch_uri"] }
+      ]
+    },
+    "intent": {
+      "oneOf": [
+        { "$ref": "#/definitions/shareIntent" },
+        { "$ref": "#/definitions/exportIntent" }
+      ]
+    },
+    "invokeAction": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "invoke"
+        },
+        "node_id": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "action_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "trigger": {
+          "enum": ["tap", "longPress", "submit"],
+          "default": "tap"
+        },
+        "input": {
+          "type": "object",
+          "description": "仅在按 action_id 直接调用时允许，且按该动作的 params_schema 校验"
+        }
+      },
+      "oneOf": [
+        { "required": ["node_id"] },
+        { "required": ["action_id"] }
+      ],
+      "not": {
+        "required": ["node_id", "input"],
+        "description": "通过 node_id 调用时 MUST 使用页面绑定的事件入参，不接受 input 覆盖（§6.1）"
+      }
+    },
+    "setValueAction": {
+      "type": "object",
+      "required": ["type", "node_id", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "setValue"
+        },
+        "node_id": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "value": {
+          "$ref": "#/definitions/valueEnvelope"
+        }
+      }
+    },
+    "fillAction": {
+      "type": "object",
+      "required": ["type", "fields"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "fill"
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/definitions/fieldValue"
+          }
+        }
+      }
+    },
+    "selectAction": {
+      "type": "object",
+      "required": ["type", "node_id"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "select"
+        },
+        "node_id": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "option": {
+          "$ref": "#/definitions/scalar"
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/definitions/scalar"
+          }
+        }
+      },
+      "oneOf": [
+        { "required": ["option"] },
+        { "required": ["options"] }
+      ]
+    },
+    "longPressAction": {
+      "type": "object",
+      "required": ["type", "node_id"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "longPress"
+        },
+        "node_id": {
+          "type": "string",
+          "maxLength": 160
+        }
+      }
+    },
+    "scrollAction": {
+      "type": "object",
+      "required": ["type", "node_id", "direction"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "scroll"
+        },
+        "node_id": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "direction": {
+          "enum": ["up", "down", "left", "right"]
+        },
+        "amount": {
+          "oneOf": [
+            { "enum": ["page", "half"] },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000
+            }
+          ],
+          "default": "page"
+        },
+        "to_node_id": {
+          "type": ["string", "null"],
+          "maxLength": 160
+        }
+      }
+    },
+    "refreshAction": {
+      "type": "object",
+      "required": ["type", "node_id"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "refresh"
+        },
+        "node_id": {
+          "type": "string",
+          "maxLength": 160
+        }
+      }
+    },
+    "navigateAction": {
+      "type": "object",
+      "required": ["type", "page"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "navigate"
+        },
+        "page": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9_]*$",
+          "maxLength": 64,
+          "description": "与 D7 / app.schema.json 的页面名规则一致"
+        },
+        "params": {
+          "type": "object"
+        }
+      }
+    },
+    "backAction": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "back"
+        }
+      }
+    },
+    "dismissAction": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "dismiss"
+        },
+        "node_id": {
+          "type": ["string", "null"],
+          "maxLength": 160
+        }
+      }
+    },
+    "openAction": {
+      "type": "object",
+      "required": ["type", "app_id", "page"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "open"
+        },
+        "app_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
+          "maxLength": 128
+        },
+        "page": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9_]*$",
+          "maxLength": 64
+        },
+        "params": {
+          "type": "object"
+        }
+      }
+    },
+    "shareAction": {
+      "type": "object",
+      "required": ["type", "intent"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "share"
+        },
+        "intent": {
+          "$ref": "#/definitions/shareIntent"
+        }
+      }
+    },
+    "exportAction": {
+      "type": "object",
+      "required": ["type", "intent"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "export"
+        },
+        "intent": {
+          "$ref": "#/definitions/exportIntent"
+        }
+      }
+    },
+    "resumeAction": {
+      "type": "object",
+      "required": ["type", "confirmation_id"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "resume"
+        },
+        "confirmation_id": {
+          "type": "string",
+          "pattern": "^cfm_[A-Za-z0-9_-]{8,64}$"
+        }
+      }
+    },
+    "action": {
+      "oneOf": [
+        { "$ref": "#/definitions/invokeAction" },
+        { "$ref": "#/definitions/setValueAction" },
+        { "$ref": "#/definitions/fillAction" },
+        { "$ref": "#/definitions/selectAction" },
+        { "$ref": "#/definitions/longPressAction" },
+        { "$ref": "#/definitions/scrollAction" },
+        { "$ref": "#/definitions/refreshAction" },
+        { "$ref": "#/definitions/navigateAction" },
+        { "$ref": "#/definitions/backAction" },
+        { "$ref": "#/definitions/dismissAction" },
+        { "$ref": "#/definitions/openAction" },
+        { "$ref": "#/definitions/shareAction" },
+        { "$ref": "#/definitions/exportAction" },
+        { "$ref": "#/definitions/resumeAction" }
+      ]
+    }
+  }
+}

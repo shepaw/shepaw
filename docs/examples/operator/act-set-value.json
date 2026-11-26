@@ -1,0 +1,15 @@
+{
+  "operator_session_id": "ops_01J9Z3K4M5N6P7Q8",
+  "observation_id": "obs_01J9Z3K4M5N6P7Q8",
+  "revision": 7,
+  "request_id": "req_01J9Z3K4M5N6P7Q9",
+  "wait_for_confirmation_ms": 0,
+  "action": {
+    "type": "setValue",
+    "node_id": "draftInput",
+    "value": {
+      "value": "买牛奶",
+      "origin": "literal"
+    }
+  }
+}
