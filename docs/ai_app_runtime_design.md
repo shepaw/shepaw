@@ -29,7 +29,7 @@
 1. **确定性**：给定 `(config, initial, events, env, executor 响应序列)`，输出完全确定；禁止时钟、随机、IO、平台差异参与求值。
 2. **单一真相**：`state` 的写入只有三条路径 —— `setData`、`HostOutcome.statePatch`（或缺省时的 `data`）、页面 `data` + 导航 `params` 初始化。三者共用同一套浅合并规则。
 3. **一次事件一次提交**：一个事件最多让栈顶实例 `revision` +1；一个 `HostOutcome` 内的多个 patch 属于**同一次提交**。
-4. **错误不产生状态变化**：任何诊断 / 错误 / 幂等重放都不改变 `state` / `derived` / 栈 / `revision`。
+4. **被拒绝的事件不产生状态变化**：任何诊断 / 错误 / 幂等重放 / 过期请求都不改变 `state` / `derived` / 栈 / `revision`。**唯一例外**见 §4.2：一个已被 executor 返回的 `HostOutcome` 若只是 `derivedPatch` / `renderPatch` 因 `baseRevision` 不匹配被丢弃，其 `statePatch` 仍照常应用并照常计一次提交 —— 这是「主机权威」，不是「事件被拒绝」。
 
 ---
 
@@ -206,7 +206,18 @@ pub struct RuntimeSnapshot {
 }
 ```
 
-`expect` 是**子集精确断言**：出现的字段按结构化深比较逐字段相等；未出现的字段不检查（见 §11.2）。`effects` / `lifecycle` / `errors` 在语料里是**跨所有事件累计**后的序列。
+语料 runner 比较的不是 `RuntimeSnapshot` 本身，而是 `ConformanceResult`：
+
+```
+pub struct ConformanceResult {
+    pub snapshot: RuntimeSnapshot,        // 事件序列跑完后的最终快照
+    pub effects: Vec<RuntimeEffect>,      // 所有事件的 StepOutput.effects 累计
+    pub lifecycle: Vec<LifecycleEvent>,   // 所有事件的 StepOutput.lifecycle 累计
+    pub errors: Vec<Diagnostic>,          // 所有事件的 StepOutput.diagnostics 累计
+}
+```
+
+`expect` 是**子集精确断言**：出现的字段按结构化深比较逐字段相等；未出现的字段不检查（见 §11.2）。`effects` / `lifecycle` / `errors` 对应上面三个累计序列（幂等重放不重复计入），其余字段对应 `snapshot`。
 
 ### 2.4 语料 MockExecutor
 
@@ -274,7 +285,8 @@ effects        → 按数组顺序交给 App（§9）
 ```
 
 - 顺序固定为 `statePatch → derivedPatch → renderPatch`（Spec §6.4、D10 第 5 条、RFC §10.4）。
-- `derivedPatch` / `renderPatch` 的 `baseRevision`：取 `HostOutcome.baseRevision`，缺省时取 `renderPatch.baseRevision`，两者都缺省则不检查。与**应用该 `HostOutcome` 之前**的页面 revision 不符则丢弃这两项、发 `E_REVISION_STALE`、请求全量 `render`，但 `statePatch` 仍照常应用（D18 第 2 条）。Spec / RFC 目前没有定义 `baseRevision` 字段，见 Q11 / Q17。
+- `derivedPatch` / `renderPatch` 的 `baseRevision`：取 `HostOutcome.baseRevision`，缺省时取 `renderPatch.baseRevision`，两者都缺省则不检查。与**应用该 `HostOutcome` 之前**的页面 revision 不符则丢弃这两项、发 `E_REVISION_STALE`、请求全量 `render`，但 `statePatch` 仍照常应用并照常计一次提交（D18 第 2 条、§0 不变量 4 的唯一例外）。Spec / RFC 目前没有定义 `baseRevision` 字段，见 Q11 / Q17。
+  - **两个方向不要混**：D18 说的「主机每次下发 `render` / `derivedPatch` / `renderPatch` 都带 `revision`」指的是**提交后**的新 revision；`baseRevision` 是**提交前**的基准值，只用于丢弃判定。v0 语料只在 `HostOutcome` 上写 `baseRevision`，提交后的 revision 由运行时按 §5 自行递增得出，不需要 executor 下发。
 - 上述所有 patch 属于**同一次提交**：最多 `revision + 1`。
 - `renderPatch` 的节点定位结构在 Spec 只有一句描述、没有 schema，列为 Q11。
 
@@ -302,11 +314,11 @@ effects        → 按数组顺序交给 App（§9）
   - `setData` 有效 → +1；`invoke` / `eval` 的 patch 有效 → +1；一个含 `statePatch + derivedPatch + renderPatch` 的结果只 +1。
   - 空 patch、写入与当前值相同、`{}` patch → **无 commit，不 +1**。
   - 导航 / 返回 / 生命周期本身 → 不改变任何实例的 revision；新实例从 0 开始；返回已挂载实例保留其 revision。
-  - 诊断 / 错误 / 过期请求 / 幂等重放 / 被忽略的系统事件 → **不 +1**。
+  - 诊断 / 错误 / 过期请求 / 幂等重放 / 被忽略的系统事件 → **不 +1**（§4.2 的 `baseRevision` 例外按其 `statePatch` 是否有效照常判定）。
   - 只有 effects、没有任何 patch 的结果 → 不 +1（effect 不是 state 提交）。
 - **携带**：主机每次下发 `render` / `derivedPatch` / `renderPatch` 都带新的 revision；App 的 `eval` / `invoke` 带当前 revision（D18 第 2 条）。
 - **过期**：事件自带 `revision` 且与当前栈顶实例 revision 不符 → `E_REVISION_STALE`，不调用 executor、不改变状态；App 重新 `render` 后再试。
-- **语料断言**：`expect.revision` = 栈顶实例的 revision；`expect.revisions` = `page_id → revision`（只在栈内页面名唯一时使用）。
+- **语料断言**：`expect.revision` = 栈顶实例的 revision；`expect.revisions` / `expect.states` 是**当前栈内实例**（pop 后不再包含被卸载的实例）按 `page_id` 索引的映射，只在栈内页面名唯一时使用。
 
 > D18 只写了「单调递增」与「主机每次下发都带 revision」，没有定义「什么算一次递增」。上面是让语料可执行的 v0 约定，见 Q5。
 
@@ -341,7 +353,7 @@ effects        → 按数组顺序交给 App（§9）
 
 ### 6.3 `ui.navigate` / `ui.back` effect 与栈
 
-v0 语料约定：`HostOutcome.effects` 里的 `ui.navigate` / `ui.back` **由运行时按 effect 顺序应用到自己的导航栈**（因此会连带产生生命周期事件），其余 effect（`ui.toast` / `clipboard.write`）只透传给 App。生产实现若规定「只有 App 改栈」，需要同步改语料，见 Q6。
+v0 语料约定：**所有** effect 都进入 `StepOutput.effects`（包括 `ui.navigate` / `ui.back`），语料的累计 `expect.effects` 因此也包含它们；其中 `ui.navigate` / `ui.back` **额外**由运行时按 effect 顺序应用到自己的导航栈（连带产生生命周期事件），`ui.toast` / `clipboard.write` 只透传给 App、不改运行时状态。生产实现若规定「只有 App 改栈」，需要同步改语料，见 Q6。
 
 ---
 
@@ -387,7 +399,7 @@ v0 语料约定：`HostOutcome.effects` 里的 `ui.navigate` / `ui.back` **由�
 | **需要回值的调用** | `ui.modal`、`ui.share`、`clipboard.read`、设备类（`device.*` / `media.*` / `document.*` / `speech.*` …） | **禁止出现在 `steps` 的任何位置**，挂起 / 恢复协议在 Phase 2 前定（D24 第 3 条） |
 | 主机能力步骤 | `storage.*`、`pouch.*`、`net.*`、`events.emit` … | 由 executor 执行，不是 effect |
 
-这里的「不回值」指**后续步骤不消费它的返回值**，不是「调用没有返回对象」：Spec §6.5 给这些调用都定义了 `{ok:true}`。D24 第 3 条把它们写成「toast / navigate / back / copy」，`copy` 不是契约表里的 call 名，`ui.share` 未进回值清单、`events.emit` 未分类，见 Q18。`ui.modal` 被 D15 / Spec §6.5 当作「尾部可选通知」保留，又被 Spec §6.1 全面禁止，本文按 §6.1 从严拒绝（Q2 / Q18）。
+**分类按 `call` 名硬编码**（就是上面这张表），不是按「后续步骤是否真的消费了返回值」动态推断：`ui.modal` 即使放在末尾、后面没有任何步骤，仍属「需回值调用」被拒绝；`storage.get` 返回结果但属于「主机能力步骤」，不参与末尾性校验。「不回值」只是说后续步骤不消费它的结果，**不是**说调用没有返回对象 —— Spec §6.5 给这些调用都定义了 `{ok:true}`。D24 第 3 条把它们写成「toast / navigate / back / copy」，`copy` 不是契约表里的 call 名，`ui.share` 未进回值清单、`events.emit` 未分类，见 Q18。`ui.modal` 被 D15 / Spec §6.5 当作「尾部可选通知」保留，又被 Spec §6.1 全面禁止，本文按 §6.1 从严拒绝（Q2 / Q18）。
 
 ### 9.2 运行时侧校验（纯计算，executor 之前）
 
@@ -453,12 +465,20 @@ invoke(action_id) 时：
 for case in cases:
   rt = Runtime(config = case.initial, env = case.initial.env ?? frozen,
                executor = MockExecutor(case.mockResults))
+  acc_effects, acc_lifecycle, acc_errors = [], [], []
   for (i, ev) in case.events.enumerate():
       out = rt.applyEvent(ev)
-  snapshot = rt.snapshot()
+      acc_effects   += out.effects
+      acc_lifecycle += out.lifecycle
+      acc_errors    += out.diagnostics
+  result = ConformanceResult(
+      snapshot = rt.snapshot(),
+      effects = acc_effects, lifecycle = acc_lifecycle, errors = acc_errors)
   # expect 里出现的每个字段按结构化深比较；未出现的不检查
-  assert snapshot == case.expect (逐字段)
+  assert result == case.expect (逐字段)
 ```
+
+- `ConformanceResult` 的定义见 §2.3：不要把「本事件的 `StepOutput.effects`」和「累计的 `expect.effects`」混为一谈。
 
 - 两端用**同一份文件**（P0-10 校验副本 hash），不允许「Rust 版语料」和「Dart 版语料」。
 - 深比较规则：对象键无序；数字按 IEEE-754 double（`1` == `1.0`）；`undefined` → `null`；数组有序；字符串按 Unicode 码点。

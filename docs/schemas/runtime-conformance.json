@@ -1131,6 +1131,72 @@
       }
     },
     {
+      "name": "base-revision-mismatch-still-applies-statePatch",
+      "tags": [
+        "statepatch",
+        "derived",
+        "revision",
+        "diagnostics"
+      ],
+      "notes": "§0 不变量 4 的唯一例外：derivedPatch 因 baseRevision 不匹配被丢弃，statePatch 仍照常应用并计一次提交；baseRevision 是提交前的基准值。",
+      "openQuestions": [
+        "Q5",
+        "Q11",
+        "Q17"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 0
+        },
+        "derived": {
+          "s4": 0
+        }
+      },
+      "events": [
+        {
+          "type": "setData",
+          "patch": {
+            "count": 1
+          }
+        },
+        {
+          "type": "invoke",
+          "action": "refresh",
+          "requestId": "req-mix-1"
+        }
+      ],
+      "mockResults": {
+        "req-mix-1": {
+          "statePatch": {
+            "count": 2
+          },
+          "baseRevision": 0,
+          "derivedPatch": {
+            "s4": 9
+          }
+        }
+      },
+      "expect": {
+        "state": {
+          "count": 2
+        },
+        "derived": {
+          "s4": 0
+        },
+        "stack": [
+          "home"
+        ],
+        "revision": 2,
+        "errors": [
+          {
+            "index": 1,
+            "code": "E_REVISION_STALE"
+          }
+        ]
+      }
+    },
+    {
       "name": "local-slot-recomputed-after-setData",
       "tags": [
         "render-tree",
@@ -3585,8 +3651,7 @@
           "home.onShow"
         ],
         "revisions": {
-          "home": 0,
-          "detail": 0
+          "home": 0
         }
       }
     },

@@ -354,7 +354,7 @@
         "state": { "$ref": "#/definitions/jsonObject", "description": "栈顶页面实例的完整 state" },
         "states": {
           "type": "object",
-          "description": "page_id → 该实例 state；只在栈内 page_id 不重复时使用",
+          "description": "当前栈内实例 page_id → 该实例 state；pop 后不再包含被卸载的实例；只在栈内 page_id 不重复时使用",
           "propertyNames": { "$ref": "#/definitions/pageName" },
           "additionalProperties": { "$ref": "#/definitions/jsonObject" }
         },
@@ -362,7 +362,7 @@
         "revision": { "type": "integer", "minimum": 0, "description": "栈顶页面实例的 revision" },
         "revisions": {
           "type": "object",
-          "description": "page_id → revision；只在栈内 page_id 不重复时使用",
+          "description": "当前栈内实例 page_id → revision；pop 后不再包含被卸载的实例；只在栈内 page_id 不重复时使用",
           "propertyNames": { "$ref": "#/definitions/pageName" },
           "additionalProperties": { "type": "integer", "minimum": 0 }
         },
