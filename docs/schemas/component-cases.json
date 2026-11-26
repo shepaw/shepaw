@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "description": "componentRegistry 语义校验一致性用例；主机 Rust 与 App Dart 都必须跑通（决策 D6）",
+  "cases": [
+    {
+      "name": "Phase 0 最小页面合法",
+      "node": {
+        "type": "column",
+        "children": [
+          { "type": "text", "text": "标题" },
+          { "type": "input", "placeholder": "输入" },
+          { "type": "button", "text": "确定" }
+        ]
+      },
+      "expect": { "ok": true }
+    },
+    {
+      "name": "list 缺少 items 被拒绝",
+      "node": {
+        "type": "list",
+        "item": { "type": "text", "key": "${item.id}", "text": "${item.text}" }
+      },
+      "expect": {
+        "ok": false,
+        "error": { "code": "E_PAGE_NODE_INVALID", "field": "items" }
+      }
+    },
+    {
+      "name": "list 缺少 item 被拒绝",
+      "node": { "type": "list", "items": "${state.todos}" },
+      "expect": {
+        "ok": false,
+        "error": { "code": "E_PAGE_NODE_INVALID", "field": "item" }
+      }
+    },
+    {
+      "name": "list item 根节点缺少 key 被拒绝",
+      "node": {
+        "type": "list",
+        "items": "${state.todos}",
+        "item": { "type": "text", "text": "${item.text}" }
+      },
+      "expect": {
+        "ok": false,
+        "error": { "code": "E_PAGE_NODE_INVALID", "field": "item.key" }
+      }
+    },
+    {
+      "name": "list item 根节点带 key 合法",
+      "node": {
+        "type": "list",
+        "items": "${state.todos}",
+        "item": { "type": "text", "key": "${item.id}", "text": "${item.text}" }
+      },
+      "expect": { "ok": true }
+    },
+    {
+      "name": "button 同时缺少 text 与 icon 被拒绝",
+      "node": { "type": "button", "variant": "primary" },
+      "expect": {
+        "ok": false,
+        "error": { "code": "E_PAGE_NODE_INVALID", "field": "text" }
+      }
+    },
+    {
+      "name": "button 只有 icon 合法",
+      "node": { "type": "button", "icon": "plus" },
+      "expect": { "ok": true }
+    },
+    {
+      "name": "text 缺少 text 被拒绝",
+      "node": { "type": "text", "size": 16 },
+      "expect": {
+        "ok": false,
+        "error": { "code": "E_PAGE_NODE_INVALID", "field": "text" }
+      }
+    },
+    {
+      "name": "image 缺少 src 被拒绝",
+      "node": { "type": "image", "mode": "cover" },
+      "expect": {
+        "ok": false,
+        "error": { "code": "E_PAGE_NODE_INVALID", "field": "src" }
+      }
+    },
+    {
+      "name": "select 缺少 options 被拒绝",
+      "node": { "type": "select", "value": "${state.kind}" },
+      "expect": {
+        "ok": false,
+        "error": { "code": "E_PAGE_NODE_INVALID", "field": "options" }
+      }
+    },
+    {
+      "name": "未知组件类型被拒绝",
+      "node": { "type": "grid" },
+      "expect": {
+        "ok": false,
+        "error": { "code": "E_PAGE_NODE_INVALID", "field": "type" }
+      }
+    },
+    {
+      "name": "Phase 0 以外组件在 Phase 0 校验中被拒绝",
+      "phase": 0,
+      "node": { "type": "swiper", "items": [], "item": { "type": "text", "key": "${item.id}", "text": "" } },
+      "expect": {
+        "ok": false,
+        "error": { "code": "E_PAGE_NODE_INVALID", "field": "type" }
+      }
+    }
+  ]
+}

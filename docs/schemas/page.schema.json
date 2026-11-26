@@ -1,0 +1,505 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://shepaw.dev/schemas/page.schema.json",
+  "title": "Shepaw App Page",
+  "description": "pages/*.json：声明式页面",
+  "type": "object",
+  "required": ["type", "body"],
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "page"
+    },
+    "title": {
+      "$ref": "#/definitions/bindableString"
+    },
+    "data": {
+      "type": "object"
+    },
+    "agent": {
+      "$ref": "#/definitions/pageAgentMeta"
+    },
+    "onLoad": {
+      "$ref": "action.schema.json#/definitions/handler"
+    },
+    "onShow": {
+      "$ref": "action.schema.json#/definitions/handler"
+    },
+    "onUnload": {
+      "$ref": "action.schema.json#/definitions/handler"
+    },
+    "onEvent": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": {
+        "pattern": "^[a-z][a-zA-Z0-9]*(\\.[a-z][a-zA-Z0-9]*)+$",
+        "maxLength": 64
+      },
+      "additionalProperties": {
+        "$ref": "action.schema.json#/definitions/handler"
+      }
+    },
+    "style": {
+      "$ref": "#/definitions/style"
+    },
+    "body": {
+      "$ref": "#/definitions/node"
+    }
+  },
+  "definitions": {
+    "bindableString": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "binding": {
+      "type": "string",
+      "pattern": "^\\$\\{[\\s\\S]+\\}$"
+    },
+    "scalar": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "number" },
+        { "type": "boolean" },
+        { "type": "null" }
+      ]
+    },
+    "value": {
+      "anyOf": [
+        { "$ref": "#/definitions/scalar" },
+        { "type": "array" },
+        { "type": "object" },
+        { "$ref": "#/definitions/binding" }
+      ]
+    },
+    "spacing": {
+      "oneOf": [
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 400
+        },
+        {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 4,
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 400
+          }
+        }
+      ]
+    },
+    "style": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "background": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "radius": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 200
+        },
+        "border": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "width": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 20
+            },
+            "color": {
+              "type": "string",
+              "maxLength": 32
+            }
+          }
+        },
+        "shadow": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "color": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "blur": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "x": {
+              "type": "number",
+              "minimum": -100,
+              "maximum": 100
+            },
+            "y": {
+              "type": "number",
+              "minimum": -100,
+              "maximum": 100
+            }
+          }
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "pageAgentMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "summary": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "entryHint": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "exposeState": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+          }
+        }
+      }
+    },
+    "agentMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "sensitive": {
+          "type": "boolean"
+        },
+        "confirm": {
+          "type": "boolean"
+        },
+        "reversible": {
+          "type": "boolean"
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/definitions/nodeType"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+        },
+        "agent": {
+          "$ref": "#/definitions/agentMeta"
+        },
+        "key": {
+          "$ref": "#/definitions/bindableString"
+        },
+        "defaultValue": {
+          "$ref": "#/definitions/value"
+        },
+        "children": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/definitions/node"
+          }
+        },
+        "visible": {
+          "oneOf": [
+            { "type": "boolean" },
+            { "$ref": "#/definitions/binding" }
+          ]
+        },
+        "flex": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "width": {
+          "$ref": "#/definitions/size"
+        },
+        "height": {
+          "$ref": "#/definitions/size"
+        },
+        "padding": {
+          "$ref": "#/definitions/spacing"
+        },
+        "margin": {
+          "$ref": "#/definitions/spacing"
+        },
+        "gap": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "align": {
+          "enum": ["start", "center", "end", "stretch"]
+        },
+        "justify": {
+          "enum": ["start", "center", "end", "between", "around"]
+        },
+        "style": {
+          "$ref": "#/definitions/style"
+        },
+        "text": {
+          "$ref": "#/definitions/bindableString"
+        },
+        "size": {
+          "type": "number",
+          "minimum": 8,
+          "maximum": 96
+        },
+        "weight": {
+          "enum": [400, 500, 600, 700]
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "maxLines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "src": {
+          "$ref": "#/definitions/bindableString"
+        },
+        "mode": {
+          "enum": ["cover", "contain", "fill"]
+        },
+        "radius": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 200
+        },
+        "variant": {
+          "enum": ["primary", "secondary", "text", "danger"]
+        },
+        "icon": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "disabled": {
+          "oneOf": [
+            { "type": "boolean" },
+            { "$ref": "#/definitions/binding" }
+          ]
+        },
+        "value": {
+          "$ref": "#/definitions/value"
+        },
+        "placeholder": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "keyboard": {
+          "enum": ["text", "number", "decimal", "email", "phone", "url"]
+        },
+        "multiline": {
+          "type": "boolean"
+        },
+        "options": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "required": ["label", "value"],
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "value": {
+                "$ref": "#/definitions/scalar"
+              }
+            }
+          }
+        },
+        "checked": {
+          "oneOf": [
+            { "type": "boolean" },
+            { "$ref": "#/definitions/binding" }
+          ]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "items": {
+          "oneOf": [
+            {
+              "type": "array",
+              "maxItems": 5000
+            },
+            {
+              "$ref": "#/definitions/binding"
+            }
+          ]
+        },
+        "item": {
+          "$ref": "#/definitions/node"
+        },
+        "empty": {
+          "$ref": "#/definitions/node"
+        },
+        "title": {
+          "$ref": "#/definitions/bindableString"
+        },
+        "subtitle": {
+          "$ref": "#/definitions/bindableString"
+        },
+        "direction": {
+          "enum": ["vertical", "horizontal"]
+        },
+        "autoplay": {
+          "type": "boolean"
+        },
+        "interval": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 20000
+        },
+        "tabs": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "required": ["label", "value"],
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "value": {
+                "$ref": "#/definitions/scalar"
+              }
+            }
+          }
+        },
+        "active": {
+          "$ref": "#/definitions/value"
+        },
+        "kind": {
+          "enum": ["bar", "line", "pie"]
+        },
+        "data": {
+          "$ref": "#/definitions/value"
+        },
+        "x": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "y": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "agentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sessionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "max": {
+          "type": "number",
+          "minimum": 1
+        },
+        "thickness": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 20
+        },
+        "onTap": {
+          "$ref": "action.schema.json#/definitions/handler"
+        },
+        "onLongPress": {
+          "$ref": "action.schema.json#/definitions/handler"
+        },
+        "onInput": {
+          "$ref": "action.schema.json#/definitions/handler"
+        },
+        "onChange": {
+          "$ref": "action.schema.json#/definitions/handler"
+        },
+        "onConfirm": {
+          "$ref": "action.schema.json#/definitions/handler"
+        },
+        "onRefresh": {
+          "$ref": "action.schema.json#/definitions/handler"
+        },
+        "onEndReached": {
+          "$ref": "action.schema.json#/definitions/handler"
+        }
+      }
+    },
+    "nodeType": {
+      "enum": [
+        "view",
+        "row",
+        "column",
+        "text",
+        "image",
+        "button",
+        "input",
+        "textarea",
+        "select",
+        "checkbox",
+        "switch",
+        "list",
+        "card",
+        "scroll",
+        "swiper",
+        "tabs",
+        "markdown",
+        "chart",
+        "chat",
+        "qr",
+        "progress",
+        "divider",
+        "spacer",
+        "empty",
+        "loading",
+        "form",
+        "canvas"
+      ]
+    },
+    "size": {
+      "oneOf": [
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        {
+          "enum": ["auto", "100%"]
+        },
+        {
+          "$ref": "#/definitions/binding"
+        }
+      ]
+    }
+  }
+}

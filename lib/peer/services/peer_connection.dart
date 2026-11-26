@@ -369,6 +369,13 @@ class PeerConnection {
     // 多 she 网络（docs/storage_space_plan.md §8，M8）。
     'memory',
     'she',
+    // AI 应用平台 Phase 0 帧族（RFC §6.3、docs/schemas/app-frame.schema.json）。
+    // 四个 type 都不走聊天持久化，必须进 control 流：不列入会被静默丢掉，
+    // 请求方只能等到超时。响应/事件方向跟随请求（D24 第 15 条）。
+    'app',
+    'app_result',
+    'app_error',
+    'app_event',
   };
 
   /// 连接状态变化
@@ -528,7 +535,8 @@ class PeerConnection {
 
       // 学习对端端点是纯记账（内部吞掉所有错误、只写库），不能让它拖累
       // 一条已经握成功的加密连接：一次慢 DB 写不该触发上面的超时把连接关掉。
-      unawaited(_learnEndpointsFromPayload(msg2Payload, attemptGen: attemptGen));
+      unawaited(
+          _learnEndpointsFromPayload(msg2Payload, attemptGen: attemptGen));
 
       // 握手已完成、会话就绪。把握手窗口内缓冲的帧按到达顺序补放。
       // 同步逐个 invoke（不 await）：_handleIncomingFrame 内部用 _recvLock 串行化，按
@@ -808,10 +816,12 @@ class PeerConnection {
         }
         return;
       }
-      if (local != null && local.isNotEmpty && local != peer.localEndpoint) {
+      final learnedLocal = local;
+      if (learnedLocal != null &&
+          shouldReplaceLocalEndpoint(peer.localEndpoint, learnedLocal)) {
         final server = PeerLocalServer.instance;
         if (isOwnLocalEndpoint(
-          local,
+          learnedLocal,
           ownHost: server.address,
           ownPort: server.port,
         )) {
@@ -820,9 +830,11 @@ class PeerConnection {
             tag: _tag,
           );
         } else {
-          await storage.updateLocalEndpoint(peer.id, local);
-          _log.debug('Learned local endpoint for ${peer.deviceName}: $local',
-              tag: _tag);
+          await storage.updateLocalEndpoint(peer.id, learnedLocal);
+          _log.debug(
+            'Learned local endpoint for ${peer.deviceName}: $learnedLocal',
+            tag: _tag,
+          );
         }
       }
     } catch (e) {

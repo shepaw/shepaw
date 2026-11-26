@@ -1,0 +1,178 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://shepaw.dev/schemas/app-frame.schema.json",
+  "title": "Shepaw AI 应用平台 app 帧族（Phase 0 骨架）",
+  "description": "RFC §6.3 / D24 第 2、15 条 / D18 第 7、11 条。四个 type 共用一个 serde(tag=\"type\") 帧族：app 是通用 op 请求，app_result / app_error 是对某个 request_id 的响应（方向跟随请求），app_event 是主机主动推的事件。Phase 0 只实现调试 op \"echo\"，其余 op 由主机回 app_error / E_CAPABILITY_UNSUPPORTED，不静默丢帧。App→Host 的 JSON 控制帧上限 192 KiB = 196608 字节（传输层 256 KiB 留信封开销），超限回 E_PAYLOAD_TOO_LARGE；echo 的 payload 上限 16 KiB。校验顺序：大小 → 版本 → 字段形状 → 令牌矩阵 → op 分发；错误消息不内嵌原始 op（防放大）。响应帧一律不回显请求令牌。",
+  "oneOf": [
+    { "$ref": "#/definitions/appRequest" },
+    { "$ref": "#/definitions/appResult" },
+    { "$ref": "#/definitions/appError" },
+    { "$ref": "#/definitions/appEvent" }
+  ],
+  "definitions": {
+    "nonEmptyString": { "type": "string", "minLength": 1 },
+    "requestId": { "type": "string", "minLength": 1, "description": "10 分钟内幂等；超时只能用同一 id 重试（D18 第 3/4 条）" },
+    "sessionToken": { "type": "string", "minLength": 1, "maxLength": 512, "description": "非空字符串，UTF-8 长度 ≤ 512 字节（maxLength 是码点数上限，与两端按字节校验一致且不会误杀）" },
+    "sessionTokens": {
+      "description": "D24 第 2 条令牌矩阵：带且只带一种。草稿预览用 preview_session_token（绑定 app_id + draft_id + draft_revision + device_id）；本机自装/正式安装用 install_session_token（绑定 app_id + app_version + package_hash + device_id）。Phase 0 骨架只校验令牌结构；管理类 op 的 Principal + approval token 授权由后续阶段定义。",
+      "type": "object",
+      "properties": {
+        "preview_session_token": { "$ref": "#/definitions/sessionToken" },
+        "install_session_token": { "$ref": "#/definitions/sessionToken" }
+      },
+      "oneOf": [
+        {
+          "required": ["preview_session_token"],
+          "not": { "required": ["install_session_token"] }
+        },
+        {
+          "required": ["install_session_token"],
+          "not": { "required": ["preview_session_token"] }
+        }
+      ]
+    },
+    "optionalSessionTokens": {
+      "description": "app_result / app_error / app_event 允许零或一种令牌；响应一律不回显请求令牌（RFC §6.3 出站示例不带令牌），这里只禁止两种 key 同时出现。",
+      "type": "object",
+      "properties": {
+        "preview_session_token": { "$ref": "#/definitions/sessionToken" },
+        "install_session_token": { "$ref": "#/definitions/sessionToken" }
+      },
+      "not": { "required": ["preview_session_token", "install_session_token"] }
+    },
+    "errorBody": {
+      "type": "object",
+      "description": "Spec §11 错误码表，本帧族只会用这 5 个：E_INPUT_INVALID / E_CLIENT_UNSUPPORTED / E_SESSION_TOKEN_KIND / E_PAYLOAD_TOO_LARGE / E_CAPABILITY_UNSUPPORTED。",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "E_INPUT_INVALID",
+            "E_CLIENT_UNSUPPORTED",
+            "E_SESSION_TOKEN_KIND",
+            "E_PAYLOAD_TOO_LARGE",
+            "E_CAPABILITY_UNSUPPORTED"
+          ]
+        },
+        "message": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "appRequest": {
+      "type": "object",
+      "description": "App → Host 的通用 op 帧。op 专属字段随 op 扩展，骨架不解析；echo 的 payload 会被主机原样装进 app_result.result.payload。Phase 0 骨架只校验令牌结构，不按 op 种类挑令牌。",
+      "required": ["type", "op", "protocolVersion", "request_id"],
+      "properties": {
+        "type": { "const": "app" },
+        "op": { "$ref": "#/definitions/nonEmptyString" },
+        "protocolVersion": { "const": 1, "description": "D18 第 11 条；缺失或不支持的版本回 E_CLIENT_UNSUPPORTED" },
+        "request_id": { "$ref": "#/definitions/requestId" },
+        "app_id": { "type": "string", "description": "只是路由提示，不是授权依据（D14 / D24 第 2 条）" },
+        "app_version": { "type": "string" },
+        "preview_session_token": { "$ref": "#/definitions/sessionToken" },
+        "install_session_token": { "$ref": "#/definitions/sessionToken" },
+        "payload": { "description": "echo 专用：任意 JSON，UTF-8 编码后 ≤ 16 KiB，主机原样回显" }
+      },
+      "allOf": [{ "$ref": "#/definitions/sessionTokens" }],
+      "additionalProperties": true,
+      "examples": [
+        {
+          "type": "app",
+          "op": "echo",
+          "protocolVersion": 1,
+          "request_id": "spike-1",
+          "app_id": "com.shepaw.spike",
+          "app_version": "0.0.1",
+          "preview_session_token": "spike-preview-token",
+          "payload": { "seq": 1, "text": "ping" }
+        }
+      ]
+    },
+    "appResult": {
+      "type": "object",
+      "description": "成功响应。方向跟随请求：App 发起的 op 由主机回，主机发起的 op（Phase 4 的 agent_observe 等）由 App 回（D24 第 15 条）。statePatch / derivedPatch / renderPatch 应用顺序见 RFC §10.4，对不需要的 op 可省略。响应一律不回显请求令牌。",
+      "required": ["type", "request_id", "op", "result"],
+      "properties": {
+        "type": { "const": "app_result" },
+        "request_id": { "$ref": "#/definitions/requestId" },
+        "op": { "$ref": "#/definitions/nonEmptyString" },
+        "result": { "description": "op 的结果对象；echo 为 {\"payload\": <原请求 payload>}" },
+        "statePatch": { "type": "object" },
+        "derivedPatch": { "type": "object" },
+        "renderPatch": { "type": ["object", "null"] },
+        "revision": { "type": "integer", "minimum": 0 },
+        "preview_session_token": { "$ref": "#/definitions/sessionToken" },
+        "install_session_token": { "$ref": "#/definitions/sessionToken" }
+      },
+      "allOf": [{ "$ref": "#/definitions/optionalSessionTokens" }],
+      "additionalProperties": true,
+      "examples": [
+        {
+          "type": "app_result",
+          "request_id": "spike-1",
+          "op": "echo",
+          "result": { "payload": { "seq": 1, "text": "ping" } }
+        }
+      ]
+    },
+    "appError": {
+      "type": "object",
+      "description": "失败响应。未知 op、超限帧、令牌种类错、协议版本不支持都走这一条，而不是静默丢帧或关连接。响应一律不回显请求令牌；当请求本身畸形时 request_id / op 允许空串。",
+      "required": ["type", "request_id", "op", "error"],
+      "properties": {
+        "type": { "const": "app_error" },
+        "request_id": { "type": "string", "description": "请求本身畸形时为空串" },
+        "op": { "type": "string", "description": "请求本身畸形时为空串；错误消息不内嵌原始 op" },
+        "error": { "$ref": "#/definitions/errorBody" },
+        "preview_session_token": { "$ref": "#/definitions/sessionToken" },
+        "install_session_token": { "$ref": "#/definitions/sessionToken" }
+      },
+      "allOf": [{ "$ref": "#/definitions/optionalSessionTokens" }],
+      "additionalProperties": true,
+      "examples": [
+        {
+          "type": "app_error",
+          "request_id": "spike-2",
+          "op": "invoke",
+          "error": {
+            "code": "E_CAPABILITY_UNSUPPORTED",
+            "message": "op is not implemented in the Phase 0 frame spike"
+          }
+        },
+        {
+          "type": "app_error",
+          "request_id": "spike-3",
+          "op": "echo",
+          "error": {
+            "code": "E_PAYLOAD_TOO_LARGE",
+            "message": "app frame exceeds 196608 bytes (D18)"
+          }
+        }
+      ]
+    },
+    "appEvent": {
+      "type": "object",
+      "description": "主机主动推的事件：draft_changed / published / submitted / review_status / update_available / installed / uninstalled / telemetry / operator_mirror 等（RFC §6.3）。不带 request_id；多余字段忽略。",
+      "required": ["type", "app_id", "event", "payload"],
+      "properties": {
+        "type": { "const": "app_event" },
+        "app_id": { "type": "string" },
+        "event": { "$ref": "#/definitions/nonEmptyString" },
+        "payload": {},
+        "preview_session_token": { "$ref": "#/definitions/sessionToken" },
+        "install_session_token": { "$ref": "#/definitions/sessionToken" }
+      },
+      "allOf": [{ "$ref": "#/definitions/optionalSessionTokens" }],
+      "additionalProperties": true,
+      "examples": [
+        {
+          "type": "app_event",
+          "app_id": "com.shepaw.spike",
+          "event": "draft_changed",
+          "payload": { "source": "workspace", "snapshot_id": "s1" }
+        }
+      ]
+    }
+  }
+}

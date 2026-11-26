@@ -8,13 +8,17 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../l10n/app_localizations.dart';
 import '../../peer/models/paired_peer.dart';
 import '../../peer/models/pairing_payload.dart';
+import '../../peer/pairing_endpoints.dart';
 import '../../peer/pouch_pair.dart';
 import '../../peer/screens/peer_scan_screen.dart';
 import '../../peer/services/peer_connection_manager.dart';
+import '../../peer/services/peer_endpoint_utils.dart';
+import '../../peer/services/peer_storage_service.dart';
 import '../../services/logger_service.dart';
 import '../../utils/platform_utils.dart';
 import 'gate_entry.dart';
 import 'host_entry.dart';
+import 'phone_host_store.dart';
 import 'joining_view.dart';
 import 'wait_host_view.dart';
 import 'widgets/gate_widgets.dart';
@@ -143,28 +147,33 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
   }
 
   void _onJoined(PairedPeer? peer, JoinOutcome outcome) {
-    if (peer == null) {
+    final info = _joining;
+    void showOffline(String hostName) {
       setState(() {
         _joining = null;
-        _offline = _OfflineJoin(info: _joining!, hostName: '');
+        if (info != null) {
+          _offline = _OfflineJoin(info: info, hostName: hostName);
+        }
       });
+    }
+
+    final joined = peer;
+    if (joined == null) {
+      showOffline('');
       return;
     }
     switch (outcome) {
       case JoinOutcome.entered:
         unawaited(_goHome());
       case JoinOutcome.unlock:
-        unawaited(_goUnlock(peer.id));
+        unawaited(_goUnlock(joined.id));
       case JoinOutcome.waitHost:
         setState(() {
           _joining = null;
-          _waitingHostId = peer.id;
+          _waitingHostId = joined.id;
         });
       case JoinOutcome.offline:
-        setState(() {
-          _joining = null;
-          _offline = _OfflineJoin(info: _joining!, hostName: peer.deviceName);
-        });
+        showOffline(joined.deviceName);
     }
   }
 
@@ -192,7 +201,7 @@ class _OfflineJoin {
 }
 
 /// 手机上第一次进来：扫码加入，或者粘贴链接。
-class _PhoneJoinView extends StatelessWidget {
+class _PhoneJoinView extends StatefulWidget {
   const _PhoneJoinView({
     required this.onScan,
     required this.onPaste,
@@ -206,11 +215,74 @@ class _PhoneJoinView extends StatelessWidget {
   final VoidCallback? onRetry;
 
   @override
+  State<_PhoneJoinView> createState() => _PhoneJoinViewState();
+}
+
+class _PhoneJoinViewState extends State<_PhoneJoinView> {
+  String? _rememberedHost;
+  bool _hostReady = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadRememberedHost());
+  }
+
+  Future<void> _loadRememberedHost() async {
+    try {
+      final id = await PhoneHostStore.read();
+      if (!mounted) return;
+      setState(() {
+        _rememberedHost = id;
+        _hostReady = true;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _hostReady = true);
+    }
+  }
+
+  /// 栈里有上一页就回去。已经是栈底、但记着一台主机时，回到那台主机的登录页。
+  void _leave() {
+    final nav = Navigator.of(context);
+    if (nav.canPop()) {
+      nav.pop();
+      return;
+    }
+    final host = remoteConnectLoginHost(
+      canPop: false,
+      rememberedHostId: _rememberedHost,
+    );
+    if (host == null) return;
+    nav.pushReplacementNamed(
+      '/unlock',
+      arguments: UnlockArgs(hostPeerId: host),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final scheme = Theme.of(context).colorScheme;
+    final nav = Navigator.of(context);
+    final canPop = nav.canPop();
+    final loginHost = _hostReady
+        ? remoteConnectLoginHost(
+            canPop: canPop,
+            rememberedHostId: _rememberedHost,
+          )
+        : null;
+    final canLeave = canPop || loginHost != null;
     return PopScope(
-      canPop: false,
+      // 还没读完上次的主机时先别把返回交给系统，避免闪一下就退出。
+      // 读完之后：有上一页就返回；栈底但记着主机就回登录页；都没有才允许退出。
+      canPop: canPop || (_hostReady && loginHost == null),
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || loginHost == null) return;
+        Navigator.of(context).pushReplacementNamed(
+          '/unlock',
+          arguments: UnlockArgs(hostPeerId: loginHost),
+        );
+      },
       child: Scaffold(
         body: SafeArea(
           child: Center(
@@ -219,12 +291,21 @@ class _PhoneJoinView extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.all(24),
                 children: [
-                  const SizedBox(height: 48),
-                  Center(
-                    child: Icon(
-                      Icons.pets_outlined,
-                      size: 64,
-                      color: scheme.primary,
+                  if (canLeave)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: BackButton(onPressed: _leave),
+                    )
+                  else
+                    const SizedBox(height: 48),
+                  const Center(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.all(Radius.circular(18)),
+                      child: Image(
+                        image: AssetImage('assets/images/shepaw_icon.png'),
+                        width: 72,
+                        height: 72,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 24),
@@ -240,21 +321,23 @@ class _PhoneJoinView extends StatelessWidget {
                   ),
                   const SizedBox(height: 32),
                   FilledButton.icon(
-                    onPressed: onScan,
+                    onPressed: widget.onScan,
                     icon: const Icon(Icons.qr_code_scanner),
                     label: Text(l10n.welcome_scan),
                   ),
                   TextButton(
-                    onPressed: onPaste,
+                    onPressed: widget.onPaste,
                     child: Text(l10n.welcome_paste),
                   ),
-                  if (offline != null) ...[
+                  if (widget.offline != null) ...[
                     const SizedBox(height: 16),
                     GateStatusCard(
-                      title: l10n.connect_savedButOffline(offline!.hostName),
+                      title: l10n.connect_savedButOffline(
+                        widget.offline!.hostName,
+                      ),
                       body: l10n.connect_offlineHint,
                       primaryLabel: l10n.connect_tryAgain,
-                      onPrimary: onRetry,
+                      onPrimary: widget.onRetry,
                     ),
                   ],
                   const SizedBox(height: 32),
@@ -515,27 +598,35 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
     });
     try {
       await HostModeStore.write(HostMode.remote);
-      final peer = await PouchPairing.request(info);
+      PairedPeer peer;
+      try {
+        peer = await PouchPairing.request(info);
+      } catch (error) {
+        LoggerService()
+            .error('remote pair failed', tag: 'Welcome', error: error);
+        final saved = await _savedPeer(info);
+        if (saved == null) {
+          if (mounted) {
+            setState(() {
+              _error = l10n.gate_errorGeneric;
+              _busy = false;
+            });
+          }
+          return;
+        }
+        peer = saved;
+      }
+      if (!mounted) return;
+      peer = await _preferLinkAddress(peer);
       if (!mounted) return;
       if (widget.popOnPaired) {
         Navigator.of(context).pop(peer);
         return;
       }
-      final online =
-          PeerConnectionManager.instance.connectedPeerIds.contains(peer.id);
-      if (!online) {
-        setState(() {
-          _offline = true;
-          _offlineHost = peer.deviceName;
-          _busy = false;
-        });
-        return;
-      }
-      if (!mounted) return;
-      await _enter(peer);
+      await _openSession(peer);
     } catch (error) {
-      LoggerService().error('remote connect failed',
-          tag: 'Welcome', error: error);
+      LoggerService()
+          .error('remote connect failed', tag: 'Welcome', error: error);
       if (mounted) {
         setState(() {
           _error = l10n.gate_errorGeneric;
@@ -563,31 +654,60 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
       return;
     }
     try {
-      final peers = await PeerConnectionManager.instance.getAllPeers();
-      final peer = peers
-          .where((item) => item.fingerprint == info.fingerprint)
-          .firstOrNull;
-      if (peer == null) {
+      final saved = await _savedPeer(info);
+      if (saved == null) {
         setState(() {
           _busy = false;
           _error = AppLocalizations.of(context).gate_errorGeneric;
         });
         return;
       }
+      final peer = await _preferLinkAddress(saved);
       await PeerConnectionManager.instance.disconnectPeer(peer.id);
-      await PeerConnectionManager.instance.connectToPeer(
-        peer,
-        ignoreTieBreak: true,
-      );
-      if (!mounted) return;
-      if (PeerConnectionManager.instance.connectedPeerIds.contains(peer.id)) {
-        await _enter(peer);
-        return;
-      }
-      setState(() => _busy = false);
+      await _openSession(peer);
     } catch (_) {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<PairedPeer?> _savedPeer(PeerPairingInfo info) async {
+    final peers = await PeerConnectionManager.instance.getAllPeers();
+    return peers
+        .where((item) => sameFingerprint(item.fingerprint, info.fingerprint))
+        .firstOrNull;
+  }
+
+  /// 加入链接里的公网地址盖过已经记下的内网地址。云主机的网卡地址外网拨不通。
+  Future<PairedPeer> _preferLinkAddress(PairedPeer peer) async {
+    final remembered = directEndpointToRemember(
+      hubAdvertised: peer.localEndpoint,
+      linkDirect: _parsed?.localEndpoint,
+    );
+    if (remembered == null || remembered == peer.localEndpoint) return peer;
+    await PeerStorageService().updateLocalEndpoint(peer.id, remembered);
+    return peer.copyWith(localEndpoint: remembered);
+  }
+
+  /// 等这条连接真正拨上，再去输主机密码。拨不上就留在离线卡片。
+  Future<void> _openSession(PairedPeer peer) async {
+    if (!PeerConnectionManager.instance.connectedPeerIds.contains(peer.id)) {
+      try {
+        await PeerConnectionManager.instance.connectToPeer(
+          peer,
+          ignoreTieBreak: true,
+        );
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    if (!PeerConnectionManager.instance.connectedPeerIds.contains(peer.id)) {
+      setState(() {
+        _offline = true;
+        _offlineHost = peer.deviceName;
+        _busy = false;
+      });
+      return;
+    }
+    await _enter(peer);
   }
 
   @override
@@ -596,8 +716,7 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
     final scheme = Theme.of(context).colorScheme;
     final install = cliInstallCommand();
     const startPair = 'shepaw start && shepaw pair';
-    final invalid =
-        _link.text.trim().isNotEmpty && _parsed == null;
+    final invalid = _link.text.trim().isNotEmpty && _parsed == null;
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n.connect_title),
@@ -667,8 +786,8 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
                     host: _offlineHost ?? '',
                     busy: _busy,
                     onRetry: _retry,
-                    onEnterOffline: () => Navigator.of(context)
-                        .pushReplacementNamed('/unlock'),
+                    onEnterOffline: () =>
+                        Navigator.of(context).pushReplacementNamed('/unlock'),
                   ),
                 ],
                 if (_error.isNotEmpty) ...[
@@ -771,5 +890,4 @@ String installCommandFor({required bool isWindows}) => isWindows
     ? 'irm https://shepaw.com/install.ps1 | iex'
     : 'curl -fsSL https://shepaw.com/install | bash';
 
-String cliInstallCommand() =>
-    installCommandFor(isWindows: Platform.isWindows);
+String cliInstallCommand() => installCommandFor(isWindows: Platform.isWindows);

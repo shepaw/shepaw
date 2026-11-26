@@ -3547,6 +3547,12 @@
       "name": {"type": "String"}
     }
   },
+  "jadeSlip_deleteManyBody": "Delete {count} selected jade slips? You can restore them from the pouch recycle bin.",
+  "@jadeSlip_deleteManyBody": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
   "jadeSlip_saveFailed": "Save failed: {error}",
   "@jadeSlip_saveFailed": {
     "placeholders": {

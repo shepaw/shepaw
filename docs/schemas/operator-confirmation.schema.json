@@ -1,0 +1,182 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://shepaw.dev/schemas/operator-confirmation.schema.json",
+  "title": "Shepaw Operator Confirmation v1",
+  "description": "敏感动作或跨应用交接的平台确认记录。主机持久化、一次性、绑定动作与输入摘要；批准状态只由主机写入（决策 D23、docs/ai_app_operator_protocol_v0.md §9.2）。时间单位统一 epoch ms。",
+  "type": "object",
+  "required": [
+    "confirmation_id",
+    "kind",
+    "status",
+    "operator_session_id",
+    "request_id",
+    "agent_id",
+    "app_id",
+    "version",
+    "package_hash",
+    "page_id",
+    "revision",
+    "action_digest",
+    "input_digest",
+    "nonce",
+    "summary",
+    "expires_at"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "confirmation_id": {
+      "type": "string",
+      "pattern": "^cfm_[A-Za-z0-9_-]{8,64}$"
+    },
+    "kind": {
+      "enum": [
+        "confirm_action",
+        "cross_app_transfer",
+        "sensitive_input",
+        "sensitive_capability"
+      ]
+    },
+    "status": {
+      "enum": ["pending", "approved", "denied", "expired"]
+    },
+    "operator_session_id": {
+      "type": "string",
+      "pattern": "^ops_[A-Za-z0-9_-]{8,64}$"
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{8,128}$"
+    },
+    "agent_id": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "主机从 Principal.id 绑定，不接受客户端自报（§3.1）"
+    },
+    "app_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
+      "maxLength": 128
+    },
+    "version": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "package_hash": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "page_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-zA-Z0-9_]*$",
+      "maxLength": 64
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "action_digest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "description": "对应 crates/bus/src/approval.rs 的 args_digest 语义"
+    },
+    "input_digest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "nonce": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "description": "一次性；已用 / revision 变化 / session 关闭 / 版本变化 / 权限撤销即失效"
+    },
+    "summary": {
+      "$ref": "#/definitions/summary"
+    },
+    "allowable_for_task": {
+      "type": "boolean",
+      "default": false,
+      "description": "D24 第 11 条：仅 high 级别为 true，确认 UI 才显示「本次任务内不再询问」；critical 恒为 false"
+    },
+    "allowed_for_task": {
+      "type": "boolean",
+      "default": false,
+      "description": "用户批准时是否勾选任务内放行；只由主机在用户批准后写入。为 true 时主机写 app_operator_allowances，绑定 operator_session_id"
+    },
+    "expires_at": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "epoch ms"
+    }
+  },
+  "definitions": {
+    "summary": {
+      "type": "object",
+      "required": ["app_id", "action_label", "risk", "fields"],
+      "additionalProperties": false,
+      "properties": {
+        "app_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
+          "maxLength": 128
+        },
+        "action_label": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "content_source = app_content，不可信数据"
+        },
+        "risk": {
+          "enum": ["low", "medium", "high", "critical"],
+          "description": "平台按 §9.1 复算后的值，作者声明只能加严"
+        },
+        "fields": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/definitions/summaryField"
+          }
+        },
+        "source_app_id": {
+          "type": ["string", "null"],
+          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
+          "maxLength": 128
+        }
+      }
+    },
+    "summaryField": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["label", "redacted", "value"],
+          "additionalProperties": false,
+          "properties": {
+            "label": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "redacted": { "const": false },
+            "value": {
+              "oneOf": [
+                { "type": "string" },
+                { "type": "number" },
+                { "type": "boolean" },
+                { "type": "null" }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["label", "redacted"],
+          "additionalProperties": false,
+          "properties": {
+            "label": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "redacted": { "const": true }
+          }
+        }
+      ]
+    }
+  }
+}

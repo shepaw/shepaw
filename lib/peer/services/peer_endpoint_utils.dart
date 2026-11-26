@@ -93,6 +93,108 @@ bool canReachLanPeer({
   return false;
 }
 
+/// `ws://` 地址里的 host。解析不了就返回 null。
+String? endpointHost(String? endpoint) {
+  if (endpoint == null || endpoint.trim().isEmpty) return null;
+  try {
+    final host = Uri.parse(endpoint.trim()).host.trim();
+    return host.isEmpty ? null : host;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 这个 host 只有在同一局域网里才拨得通。
+///
+/// 私网、运营商级 NAT、链路本地和回环都算。公网 IPv4 和普通域名不算：
+/// 云主机的公网地址不在本机网卡上，但外网可以直接连，不需要隧道。
+bool isLanOnlyHost(String host) {
+  final lower = host.trim().toLowerCase();
+  if (lower.isEmpty || lower == 'localhost') return true;
+  final v4 = parseIpv4Octets(lower);
+  if (v4 != null) {
+    final a = v4[0];
+    final b = v4[1];
+    if (a == 0 || a == 10 || a == 127) return true;
+    if (a == 100 && b >= 64 && b <= 127) return true;
+    if (a == 169 && b == 254) return true;
+    if (a == 172 && b >= 16 && b <= 31) return true;
+    if (a == 192 && b == 168) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (lower.contains(':')) {
+    if (lower == '::1') return true;
+    final first = int.tryParse(lower.split(':').first, radix: 16);
+    if (first == null) return false;
+    if (first >= 0xfe80 && first <= 0xfebf) return true;
+    if (first >= 0xfc00 && first <= 0xfdff) return true;
+    return false;
+  }
+  return false;
+}
+
+/// 已保存的直连地址现在该不该拨。
+///
+/// 私网地址只在本机和它同一段时才拨，免得每个 192.168 空等再去试隧道。
+/// 公网地址不看网段：云主机就是这条路，没有隧道也要拨。
+bool shouldDialStoredDirect(String? endpoint, {required bool onPeerLan}) {
+  if (endpoint == null || endpoint.trim().isEmpty) return false;
+  if (onPeerLan) return true;
+  final host = endpointHost(endpoint);
+  if (host == null) return false;
+  if (host == '127.0.0.1' || host == 'localhost' || host == '::1') return true;
+  return !isLanOnlyHost(host);
+}
+
+/// 配对成功后要记住的直连地址。
+///
+/// 刚连上的公网地址、加入链接里的公网地址，优先于 Hub 报回来的网卡内网地址。
+/// 三边都是内网时，仍用 Hub 报的那个（同一局域网里的客户端靠它）。
+String? directEndpointToRemember({
+  String? dialedDirect,
+  String? hubAdvertised,
+  String? linkDirect,
+}) {
+  String? clean(String? value) {
+    final text = value?.trim() ?? '';
+    return text.isEmpty ? null : text;
+  }
+
+  bool routable(String? endpoint) {
+    final host = endpointHost(endpoint);
+    return host != null && !isLanOnlyHost(host);
+  }
+
+  final dialed = clean(dialedDirect);
+  final link = clean(linkDirect);
+  final advertised = clean(hubAdvertised);
+  if (routable(dialed)) return dialed;
+  if (routable(link)) return link;
+  if (routable(advertised)) return advertised;
+  return advertised ?? dialed ?? link;
+}
+
+/// 学到的新地址能不能盖掉已经记下的直连地址。
+///
+/// 公网地址不被 Hub 随后报来的内网地址盖掉，否则云主机下次重连又会走丢。
+bool shouldReplaceLocalEndpoint(String? existing, String? learned) {
+  final next = learned?.trim() ?? '';
+  if (next.isEmpty) return false;
+  final current = existing?.trim() ?? '';
+  if (current.isEmpty) return true;
+  if (current == next) return false;
+  final currentHost = endpointHost(current);
+  final nextHost = endpointHost(next);
+  if (currentHost != null &&
+      nextHost != null &&
+      !isLanOnlyHost(currentHost) &&
+      isLanOnlyHost(nextHost)) {
+    return false;
+  }
+  return true;
+}
+
 /// 判断 [endpoint] 是否指向本机当前 PeerLocalServer 监听地址。
 ///
 /// [ownHost]/[ownPort] 为 `PeerLocalServer.address` / `.port`。
@@ -135,10 +237,9 @@ String? learnLocalEndpointFromRemoteAddress({
 }) {
   if (remoteAddress.isEmpty) return null;
 
-  final host =
-      remoteAddress.contains(':') && !remoteAddress.startsWith('[')
-          ? '[$remoteAddress]'
-          : remoteAddress;
+  final host = remoteAddress.contains(':') && !remoteAddress.startsWith('[')
+      ? '[$remoteAddress]'
+      : remoteAddress;
 
   String candidate;
   final existing = existingLocalEndpoint;

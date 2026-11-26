@@ -1,0 +1,35 @@
+{
+  "protocol": "shepaw.operator/1",
+  "request_id": "req_01J9Z3K6B1C2D3E4",
+  "operator_session_id": "ops_01J9Z3K4M5N6P7Q8",
+  "observation_id": "obs_01J9Z3K5E5F6G7H8",
+  "revision": 8,
+  "status": "confirmation_required",
+  "confirmation": {
+    "confirmation_id": "cfm_01J9Z3K6F5G6H7J8",
+    "kind": "confirm_action",
+    "status": "pending",
+    "operator_session_id": "ops_01J9Z3K4M5N6P7Q8",
+    "request_id": "req_01J9Z3K6B1C2D3E4",
+    "agent_id": "she",
+    "app_id": "com.example.todo",
+    "version": "0.1.0",
+    "package_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "page_id": "home",
+    "revision": 8,
+    "action_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "input_digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "nonce": "n_01J9Z3K6F5G6H7J8",
+    "summary": {
+      "app_id": "com.example.todo",
+      "action_label": "删除待办",
+      "risk": "high",
+      "fields": [
+        { "label": "待办", "redacted": false, "value": "买牛奶" }
+      ]
+    },
+    "expires_at": 1760000120000
+  },
+  "observation": null,
+  "diagnostics": []
+}

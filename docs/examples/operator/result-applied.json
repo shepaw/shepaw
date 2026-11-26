@@ -1,0 +1,94 @@
+{
+  "protocol": "shepaw.operator/1",
+  "request_id": "req_01J9Z3K5A1B2C3D4",
+  "operator_session_id": "ops_01J9Z3K4M5N6P7Q8",
+  "observation_id": "obs_01J9Z3K5E5F6G7H8",
+  "revision": 8,
+  "status": "applied",
+  "action_result": {
+    "addTodo": {
+      "todos": [
+        { "id": "todo:1", "text": "买牛奶", "done": false },
+        { "id": "todo:2", "text": "买面包", "done": false }
+      ]
+    }
+  },
+  "observation": {
+    "protocol": "shepaw.operator/1",
+    "observation_id": "obs_01J9Z3K5E5F6G7H8",
+    "operator_session_id": "ops_01J9Z3K4M5N6P7Q8",
+    "app": {
+      "app_id": "com.example.todo",
+      "version": "0.1.0",
+      "package_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "page": {
+      "id": "home",
+      "title": "AI 待办"
+    },
+    "revision": 8,
+    "root_id": "page:home",
+    "nodes": [
+      {
+        "node_id": "page:home",
+        "template_id": null,
+        "parent_id": null,
+        "role": "page",
+        "component": "page",
+        "label": "AI 待办",
+        "visible": true,
+        "enabled": true,
+        "child_ids": ["addButton"],
+        "action_ids": [],
+        "semantic_source": "derived"
+      },
+      {
+        "node_id": "addButton",
+        "template_id": "addButton",
+        "parent_id": "page:home",
+        "role": "button",
+        "component": "button",
+        "label": "添加待办",
+        "visible": true,
+        "enabled": true,
+        "sensitive": false,
+        "value": null,
+        "value_redacted": false,
+        "action_ids": ["addTodo"],
+        "child_ids": [],
+        "semantic_source": "authored",
+        "in_viewport": true
+      }
+    ],
+    "actions": [
+      {
+        "action_id": "addTodo",
+        "title": "添加待办",
+        "description": "把输入框内容加入待办列表",
+        "kind": "declarative",
+        "node_id": "addButton",
+        "trigger": "tap",
+        "risk": "low",
+        "confirm": false,
+        "reversible": false,
+        "requires": ["storage.write"],
+        "available": true,
+        "offline": "queue",
+        "params_schema": {
+          "type": "object",
+          "required": ["text"],
+          "properties": {
+            "text": { "type": "string" }
+          }
+        }
+      }
+    ],
+    "state_view": {},
+    "notices": [],
+    "truncated": false,
+    "cursor": null,
+    "expires_at": 1760000000000
+  },
+  "confirmation": null,
+  "diagnostics": []
+}

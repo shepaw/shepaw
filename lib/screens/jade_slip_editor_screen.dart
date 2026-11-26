@@ -67,6 +67,9 @@ class JadeSlipEditorScreen extends StatefulWidget {
   final VoidCallback? onChanged;
   final ValueChanged<String>? onOpenSlip;
 
+  /// 这条玉简已经从主机上删掉。列表要用它把那一行立刻拿掉。
+  final ValueChanged<String>? onDeleted;
+
   const JadeSlipEditorScreen({
     super.key,
     required this.slipId,
@@ -76,6 +79,7 @@ class JadeSlipEditorScreen extends StatefulWidget {
     this.focusTitle = false,
     this.onChanged,
     this.onOpenSlip,
+    this.onDeleted,
   });
 
   @override
@@ -109,13 +113,16 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
   /// 主机没自报 `flow_origin`：运行终态不会回写玉简，编辑页给个轻提示。
   bool _flowHostOld = false;
   int _capsGen = 0;
+
   /// 连续点两次复制时，只有最后一次允许写剪贴板（旧的那次还在取地址 /
   /// 运行详情，回来晚了不能把新内容盖掉）。
   static int _copySeq = 0;
+
   /// 剪贴板是全局平台服务：桌面右栏和推出来的整页编辑页可能同时挂着，
   /// 序号和写入链必须是全局的，否则「最后一次点击」会算错。串成一条链
   /// 保证先发起的写入先落地，最后那次点击的内容留在剪贴板上。
   static Future<void> _copyWrite = Future<void>.value();
+
   /// 有没有拿到过一次明确的 `flow_schema_resp`（null / 抛错都不算）。
   /// 没拿到且主机后来连上了，靠玉简变更事件补探一次。
   bool _capsResolved = false;
@@ -140,8 +147,10 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
   /// 玉简页是否正在显示。桌面端切到工作流再回来时页面还在，要重新读定义。
   bool _flowSpecVisible = false;
   String _untitledLabel = '';
+
   /// 一次附件导入里给临时文件编号，避免同名互相覆盖。
   int _tempSeq = 0;
+
   /// 本地编辑版本号，防止旧的 `_load` / `_reloadSilent` 回包覆盖刚勾选或改过的状态。
   int _localEditSeq = 0;
   Timer? _textDebounce;
@@ -734,6 +743,7 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
     }
     if (!mounted || editSeq != _localEditSeq) return;
     if (slip == null) {
+      widget.onDeleted?.call(widget.slipId);
       if (!widget.embedded) Navigator.pop(context);
       return;
     }
@@ -1122,7 +1132,8 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
       // 上永远返回 null（选了文件却什么都没附上）。
       JadeSlip? updated;
       for (final ref in refs) {
-        final dir = tmp ??= await Directory.systemTemp.createTemp('shepaw_slip_att');
+        final dir =
+            tmp ??= await Directory.systemTemp.createTemp('shepaw_slip_att');
         final dest = File(p.join(dir.path, _tempName(ref)));
         await StoreUriReader.instance.copyTo(ref.storeUri, dest);
         updated = await _service.addAttachment(
@@ -1233,8 +1244,8 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
                               backgroundColor: scheme.primary,
                               foregroundColor: Colors.white,
                             ),
-                            icon:
-                                const Icon(Icons.check_circle_outline, size: 20),
+                            icon: const Icon(Icons.check_circle_outline,
+                                size: 20),
                             label: Text(
                                 '${l10n.jadeSlip_acceptItem} ${slip.submittedCount}'),
                           ),
@@ -1418,18 +1429,18 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
                 child: Tooltip(
                   message: l10n.jadeSlip_contractHint,
                   child: TextButton.icon(
-                  onPressed: () =>
-                      setState(() => _contractOpen = !_contractOpen),
-                  icon: Icon(
-                    _contractOpen ? Icons.expand_less : Icons.expand_more,
-                    size: 18,
-                  ),
-                  label: Text(l10n.jadeSlip_contract),
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    foregroundColor: scheme.onSurfaceVariant,
-                    padding: EdgeInsets.zero,
-                  ),
+                    onPressed: () =>
+                        setState(() => _contractOpen = !_contractOpen),
+                    icon: Icon(
+                      _contractOpen ? Icons.expand_less : Icons.expand_more,
+                      size: 18,
+                    ),
+                    label: Text(l10n.jadeSlip_contract),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      foregroundColor: scheme.onSurfaceVariant,
+                      padding: EdgeInsets.zero,
+                    ),
                   ),
                 ),
               ),
@@ -1651,6 +1662,14 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
       canPop: _allowPop,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
+        // 删除已经落盘。这里再 flush 会把刚删的记录写回去。
+        if (_closed) {
+          setState(() => _allowPop = true);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (context.mounted) Navigator.of(context).pop();
+          });
+          return;
+        }
         final slip = _slip;
         if (slip != null && _shouldDiscardBlankDraft(slip)) {
           await _discardBlankDraft(slip);
@@ -1720,6 +1739,7 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
     _closed = true;
     _dirty = false;
     await _service.delete(slip.id);
+    widget.onDeleted?.call(slip.id);
     widget.onChanged?.call();
     if (mounted && !widget.embedded) Navigator.pop(context);
   }
@@ -1755,25 +1775,22 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
     final prev = _slip ?? slip;
     final now = DateTime.now().millisecondsSinceEpoch;
     setState(() {
-      _slip = prev
-          .copyWith(
-            items: [
-              for (final e in prev.items)
-                if (e.id == item.id)
-                  e.copyWith(
-                    state: done
-                        ? JadeSlipItemState.submitted
-                        : JadeSlipItemState.open,
-                    blockedReason: '',
-                    actorId: LocalUserIdentity.id,
-                    actorName: LocalUserIdentity.displayName,
-                    updatedAt: now,
-                  )
-                else
-                  e,
-            ],
-          )
-          .withDerivedStatus();
+      _slip = prev.copyWith(
+        items: [
+          for (final e in prev.items)
+            if (e.id == item.id)
+              e.copyWith(
+                state:
+                    done ? JadeSlipItemState.submitted : JadeSlipItemState.open,
+                blockedReason: '',
+                actorId: LocalUserIdentity.id,
+                actorName: LocalUserIdentity.displayName,
+                updatedAt: now,
+              )
+            else
+              e,
+        ],
+      ).withDerivedStatus();
     });
     final updated = await _guardValue(
       () => _service.setItemDone(
@@ -1799,23 +1816,21 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
     final prev = _slip ?? slip;
     final now = DateTime.now().millisecondsSinceEpoch;
     setState(() {
-      _slip = prev
-          .copyWith(
-            items: [
-              for (final e in prev.items)
-                if (e.id == item.id)
-                  e.copyWith(
-                    state: JadeSlipItemState.accepted,
-                    actorId: LocalUserIdentity.id,
-                    actorName: LocalUserIdentity.displayName,
-                    blockedReason: '',
-                    updatedAt: now,
-                  )
-                else
-                  e,
-            ],
-          )
-          .withDerivedStatus();
+      _slip = prev.copyWith(
+        items: [
+          for (final e in prev.items)
+            if (e.id == item.id)
+              e.copyWith(
+                state: JadeSlipItemState.accepted,
+                actorId: LocalUserIdentity.id,
+                actorName: LocalUserIdentity.displayName,
+                blockedReason: '',
+                updatedAt: now,
+              )
+            else
+              e,
+        ],
+      ).withDerivedStatus();
     });
     final updated = await _guardValue(
       () => _service.acceptItem(
@@ -1910,8 +1925,7 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
     for (final e in updated.items) {
       if (e.id == item.id) assigned = e;
     }
-    await JadeSlipWake.notify(updated, '已把一项交给 ${picked.name}',
-        item: assigned);
+    await JadeSlipWake.notify(updated, '已把一项交给 ${picked.name}', item: assigned);
   }
 
   Future<void> _returnItem(JadeSlipItem item) async {
@@ -2184,7 +2198,6 @@ class _ContractField extends StatelessWidget {
     );
   }
 }
-
 
 /// 覆盖式「当前结论」卡片。
 class _ConclusionCard extends StatelessWidget {
@@ -2781,8 +2794,8 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                               ),
                             if (item.sessionId.isNotEmpty)
                               GestureDetector(
-                                onTap: () => ChatNavigationService.instance
-                                    .openChannel(
+                                onTap: () =>
+                                    ChatNavigationService.instance.openChannel(
                                   channelId: item.sessionId,
                                   agentId: item.actorId.isNotEmpty
                                       ? item.actorId
