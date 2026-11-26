@@ -1042,7 +1042,7 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
 
    | 会话 | 令牌 | 签发时机 | 可用能力 | 引入阶段 |
    |---|---|---|---|---|
-   | 草稿预览 | `preview_session_token`，绑定 `app_id + draft_id + draft_revision + device_id` | 打开预览 | `storage.*`（隔离到 `drafts/<draft_id>/data/`）、`ui.*`、`clipboard.*`、`events.emit` | Phase 0 |
+   | 草稿预览 | `preview_session_token`，绑定 `app_id + draft_id + draft_revision + device_id` | 打开预览 | `storage.*`（重映射到 `drafts/preview/<session_id>/`，见 Spec §7.5）、`ui.*`、`clipboard.*`、`events.emit` | Phase 0 |
    | 本机自装 | `install_session_token`，`source = self` | 自装完成、打开应用 | manifest 声明且用户已授予的全部能力 | Phase 1 |
    | 正式安装 | `install_session_token`，`source = link / group / channel` | 安装完成、打开应用 | 同上 | Phase 2 |
    | Agent 操作 | `operator_session_id`（不是 capability token，见协议 §3.2） | 首次 observe | 继承对应安装的授权 | Phase 2 |
