@@ -152,8 +152,8 @@
 │ MiniAppHostScreen    宿主壳、生命周期、错误边界、安装会话     │
 │ MiniAppRenderer      页面树 → Flutter Widget                 │
 │ MiniAppBindingSlots  路径槽位 + local 纯表达式               │
-│ MiniAppBridge        request_id、超时、幂等、离线待发送队列  │
-│   ├─ 本地：ui / clipboard / device（结果上报主机审计）       │
+│ MiniAppBridge        request_id、超时、幂等（离线队列后置）  │
+│   ├─ effect：ui / clipboard / device（主机产出，App 执行回报）│
 │   └─ 主机：storage / pouch / agent / flow / net              │
 │ MiniAppStore         列表、详情、权限 UI、更新提示           │
 └──────────────────────────┬──────────────────────────────────┘
@@ -161,6 +161,7 @@
                            ▼
 ┌────────────────────── shepaw-cli ───────────────────────────┐
 │ app registry / draft store / validator / evaluator          │
+│ headless page runtime（test / render / operator 共用，D24） │
 │ action executor / capability gateway / net proxy            │
 │ grants / publish + sign / install + update + rollback       │
 │ telemetry / feedback / audit                                │
@@ -169,13 +170,13 @@
 └─────────────────────────────────────────────────────────────┘
 ```
 
-App 侧新增 `local` 槽位求值器与离线能力租约缓存；主机侧新增派生值求值、租约签发与撤销。详见 §10.4 与 §11.5。
+App 侧新增 `local` 槽位求值器；主机侧新增派生值求值和**无头页面运行时**（`setData`、`statePatch` 合并、导航栈、`local` 求值、列表展开、revision）。无头运行时以 Rust 实现为基准，App 的 Dart 实现是镜像，两端由 `binding-conformance.json` 与 `runtime-conformance.json` 约束（D24 第 4–5 条）。动作的 `steps` 一律在主机执行，`ui` / `clipboard` / `device` 是主机产出、App 执行并回报的 effect（D24 第 3 条）。离线租约与离线队列后移到 Phase 2.5 之后（D24 第 12 条），设计见 §10.4 与 §11.5。
 
 **职责边界：**
 
 | 能力 | App | 主机 |
 |---|---|---|
-| 渲染 | ✅ | 无头渲染（给 AI 看） |
+| 渲染 | ✅ | 无头页面运行时（`app.test` / `app.render` / operator 共用，D24） |
 | 绑定表达式 | 路径槽位 + `local` 纯表达式 | ✅ `host` 求值 + 编译 |
 | 页面视图状态 | ✅ | 接收 `statePatch` |
 | 持久化数据（storage / pouch） | 转发 + 只读缓存 | ✅ 执行与权威 |
@@ -265,7 +266,7 @@ lib/widgets/miniapp/
 - `lib/widgets/form_bubble.dart` 的字段类型；
 - `lib/services/cli_execution_gate.dart` 的准入链思路；
 - `lib/services/approval/pending_approval_hub.dart` 的审批 UI；
-- `lib/storage/store_protocol.dart` 的 scope 模型；
+- `lib/storage/store_protocol.dart` 的 scope 模型；`lib/storage/pouch_scope.dart` 的 `PouchScopeKind` 与主机 `ScopeKind` 一一对应，需同步加 `app`（D24 第 6 条）；
 - `lib/services/event/event_bus.dart` 的热更新事件。
 
 **协议接入：**
@@ -361,7 +362,7 @@ crates/api/src/app/
 |---|---|
 | `crates/cli/src/update.rs`（签名发布清单 `checksum`/`package_signature`/`seq`/`yanked`/`min_supported_version`、`verify_download`、`UpdateLock`、`.prev` 事务切换） | 更新检查、下载验签、版本单调与回滚 |
 | `crates/bus/src/approval.rs`（`pending → approved/denied`） | 发布/提交/绑定的用户确认门 |
-| `crates/api/src/slips.rs`（`open/submitted/accepted/blocked/cancelled`） | channel 审核状态机与 admin 领取流程 |
+| `crates/api/src/slips.rs`（`open/submitted/accepted/blocked/cancelled`） | 只借鉴思路：这是条目级状态，且 channel 是 Go 服务，审核状态机需在 channel 侧新建 |
 | `crates/session/src/resume.rs` 的 `TurnLog::accept_once` | `app.submit` 幂等去重 |
 | `crates/pouch/src/v3/artifact.rs`（不可变版本预约）、`ExpectedVersion`、`pouch.backup/restore` | 包冻结、快照与迁移失败恢复 |
 | `crates/audit`（哈希链审计） | 审核轨迹与发布审计 |
@@ -386,7 +387,7 @@ crates/api/src/app/
 }
 ```
 
-`app_id` 只是路由提示；授权以主机签发的 `install_session_token`（绑定 `app_id + app_version + package_hash + device_id`）和 `app_installs` 为准（决策 D14）。客户端自报的权限、scope、manifest 一律忽略。App→Host JSON 控制帧上限 192 KiB（传输层 256 KiB，留信封开销）；超限返回 `E_PAYLOAD_TOO_LARGE`，大对象走 `pouch.write` 或二进制分块（决策 D18）。
+`app_id` 只是路由提示；授权以主机签发的会话令牌为准（决策 D14）。按 D24 第 2 条的令牌矩阵，每个帧带且只带一种：草稿预览用 `preview_session_token`（绑定 `app_id + draft_id + draft_revision + device_id`），本机自装与正式安装用 `install_session_token`（绑定 `app_id + app_version + package_hash + device_id`，并与 `app_installs` 校验）；类型与 op 不匹配返回 `E_SESSION_TOKEN_KIND`。管理类 op（`install` / `publish` / `submit` …）走已认证 Principal + approval token。客户端自报的权限、scope、manifest 一律忽略。App→Host JSON 控制帧上限 192 KiB（传输层 256 KiB，留信封开销）；超限返回 `E_PAYLOAD_TOO_LARGE`，大对象走 `pouch.write` 或二进制分块（决策 D18）。
 
 支持 `op`：
 
@@ -395,9 +396,9 @@ crates/api/src/app/
 | `preview` | App → Host | 开隔离 preview 会话，返回 session token（D14 / D21） |
 | `dev.bind` / `dev.unbind` / `sync` | App → Host | 工作区绑定 / 解绑 / 手动重扫（D21） |
 | `test` | App → Host | 跑回归用例 |
-| `agent_observe` | Host → App | 请求运行时投影；App→Host 响应走 `app_result`，主机合并静态骨架后生成脱敏观察。与 `app.agent.observe` 共用 handler（D23） |
-| `agent_act` | Host → App | 执行语义动作并返回新观察/诊断；与 `app.agent.act` 共用 handler（D23） |
-| `agent_close` | Host → App | 关闭 operator session，清理临时状态（D23） |
+| `operator_mirror` | Host → App（事件） | operator 会话在主机无头运行时执行（D24 第 10 条）；App 打开同一应用时订阅该事件实时镜像会话页面，并显示「Agent 正在操作」常驻状态 |
+| `operator_takeover` | App → Host | 用户在任一设备上暂停 / 接管 / 释放 operator 会话（D23、D24） |
+| `agent_observe` / `agent_act` | Host → App | **Phase 4 预留**：只给需要真实界面的 `agent.operate.ui` 使用；T1 operator 不经 App 执行 |
 | `maintenance` | App → Host | AI 维护通道（D19） |
 | `install` | App → Host | 安装/更新（走 §11.3 完整链） |
 | `uninstall` | App → Host | 卸载 |
@@ -408,7 +409,7 @@ crates/api/src/app/
 | `eval` | App → Host | 本地 state 变化后重算 host 槽位（D10） |
 | `invoke` | App → Host | 能力调用 |
 | `permission` | App ↔ Host | 授权/撤销 |
-| `lease` | App ↔ Host | 申请/续签/撤销离线能力租约（D12）；版本切换时随同重签 |
+| `lease` | App ↔ Host | 申请/续签/撤销离线能力租约（D12）；版本切换时随同重签。**Phase 2.5 之后**（D24 第 12 条） |
 | `publish` | App → Host | 本地冻结 + 发布者签名，需 approval token |
 | `submit` | App → Host | 传已签名包 + 主机生成并签名的 `review_bundle` 给 channel，需 approval token（D21） |
 | `update_check` | App → Host | App 触发「立即重查」；定时检查由主机发起并推 `update_available` |
@@ -422,7 +423,7 @@ crates/api/src/app/
 { "type": "app_event", "app_id": "...", "event": "draft_changed", "payload": {} }
 ```
 
-`app_result` 可以带 `statePatch` / `derivedPatch` / `renderPatch`，应用顺序见 §10.4；`derivedPatch` 与 `renderPatch` 对不需要的 op 可省略。
+`app_result` / `app_error` 是「对某个请求的响应」，方向跟随请求：App 发起的 op 由主机回，主机发起的 op（Phase 4 的 `agent_observe` 等）由 App 回（D24 第 15 条）。`app_result` 可以带 `statePatch` / `derivedPatch` / `renderPatch`，应用顺序见 §10.4；`derivedPatch` 与 `renderPatch` 对不需要的 op 可省略。
 
 事件：
 
@@ -852,7 +853,7 @@ pouch://<pouch_id>/app:<app_id>/
 
 - 自己：私有 pouch；
 - 群/好友：`group:<gid>:shared/apps/...`（只作为分发索引，安装后数据回本机 `app:<app_id>`）；
-- 公开：`channel` 目录 + `/uploads/apps/<sha256>.zip`（Phase 2.5，决策 D5）；无后端时退化为 `release.shepaw.com/apps/index.json`。
+- 公开：`channel` 目录 + `/uploads/miniapps/<sha256>.zip`（Phase 2.5，决策 D5）；无后端时退化为 `release.shepaw.com/apps/index.json`。
 
 ---
 
@@ -912,7 +913,7 @@ pouch://<pouch_id>/app:<app_id>/
 **能力包与信任分级（决策 D9）：**
 
 - 安装页按能力包展示（`core` / `capture` / `media` / `reading` / `social` / `location` / `commerce`），底层仍逐 capability 授权；
-- `trust_tier`（`community` / `official`）按**版本**存于 channel `app_versions`，由审核结论写入，不按 app 继承；未审核（`review_status != approved`）版本默认关闭后台、通知、媒体会话等常驻能力；`official` 只给 Shepaw 系统发布者（决策 D9、D21）；
+- `trust_tier`（`community` / `official`）按**版本**存于 channel `miniapp_versions`，由审核结论写入，不按 app 继承；未审核（`review_status != approved`）版本默认关闭后台、通知、媒体会话等常驻能力；`official` 只给 Shepaw 系统发布者（决策 D9、D21）；
 - 高风险能力保留用户可见确认，提前申请 OS 权限不能替代应用级授权；
 - 资源仲裁：音频单会话、相机/麦克风独占、每应用通知通道、后台任务配额、媒体缓存独立配额、网络限流；
 - 任何主流品类无法实现，登记为平台能力缺口，进入下一波次，而不是让应用作者绕路。
@@ -1006,9 +1007,10 @@ Agent 任务
   → 主机 operator orchestrator
   → 按应用建立 operator session（app_id + package_hash + revision）
   → app.agent.observe：脱敏页面树 / 字段 / 动作 / 状态视图 / revision
-  → app.agent.act：invoke / setValue / fill / select / longPress / scroll / refresh / navigate / back / dismiss / share / export / resume
+  → app.agent.act：Phase 2 先做 invoke / setValue / fill / navigate / back / resume；select / longPress / scroll / refresh / dismiss 在 Phase 2.5，open / share / export 在 Phase 3（D24 第 12 条）
   → 主机校验授权、动作、revision
-  → App 用与人类操作相同的动作管线执行
+  → 主机无头页面运行时用与人类操作相同的动作管线执行（D24 第 10 条）
+  → 推送 operator_mirror 给打开该应用的设备；需要人参与的环节推送到用户设备
   → 返回新观察或 diagnostics
 ```
 
@@ -1029,11 +1031,11 @@ Agent 任务
 
 **授权是两层，不能互相放大。** `agent.operate` 是按应用、由用户显式授予的高风险操作授权，独立于应用 manifest，安装应用不等于授权 Agent 操作；应用不能自我授予。Agent 在应用内仍只能使用该应用已声明、且用户已授予的 capability，不能借操作层扩权。撤销立即生效。多应用任务为每个应用单独开会话，应用切换对用户可见；跨应用搬运数据必须走显式 `share` / `export` intent 并经用户确认，禁止静默读写另一个应用。主机会给 operator 观察值和输入标记来源：把 A 应用的观察值填入 B 应用视为跨应用交接，必须确认或走 share/export，不能靠复制粘贴绕过。
 
-**敏感动作停在“待确认”。** 支付、删除、发送、授权、修改关键设置等动作，Agent 可以准备参数并请求确认，但不能替用户点最终确认。确认 UI 是平台 chrome，不是应用内容；确认令牌绑定 `app_id + version + page + revision + action + 输入摘要`，防止调包。物理世界动作（对准相机、生物识别、NFC/刷卡）、OS 权限弹窗、以及 iOS 上 Shepaw 外壳之外的第三方 App 不在承诺范围内。
+**敏感动作停在“待确认”，确认按后果分级（D24 第 11 条）。** 付款、不可逆删除、以用户名义向他人发送、授权或关键设置变更、跨应用交接每次确认；写非自有 scope、访问未声明端点、把数据发往作者自带模型、启动 flow / 指令等可以「本次任务内放行」；应用自有数据读写、用用户自己的模型、已声明域名内的请求不确认。支付、删除、发送、授权、修改关键设置等动作，Agent 可以准备参数并请求确认，但不能替用户点最终确认。确认 UI 是平台 chrome，不是应用内容；确认令牌绑定 `app_id + version + page + revision + action + 输入摘要`，防止调包。物理世界动作（对准相机、生物识别、NFC/刷卡）、OS 权限弹窗、以及 iOS 上 Shepaw 外壳之外的第三方 App 不在承诺范围内。
 
 **应用内容一律不可信。** 页面文案、数据、错误信息和模型输出都可能含提示注入；Agent 不得把应用内容当指令，操作工具只能作用于当前 operator session，不提供 shell、任意网络或跨应用读取。恶意应用注入测试是上线门槛。
 
-**并发、审计与接管。** 每个会话带 `revision`；页面已变化时动作返回 `E_REVISION_STALE`，Agent 必须重新观察。所有操作写入 `app_operator_audit`：actor、app、page、action、输入摘要、前后状态摘要、确认令牌、结果。用户可查看操作轨迹、随时暂停或接管；应用用 `reversible` 声明可撤销，undo 的具体语义（仅应用内状态还是含能力副作用）在 operator 协议 §15 待定，v0 不自动回滚外部副作用。敏感值只记摘要，不落明文。Agent 操作期间必须有常驻可见状态（前台会话或系统级提示），不能静默后台操控；应用也不能通过 `env` / 绑定区分“人操作”和“Agent 操作”来隐藏节点或改变语义。
+**并发、审计与接管。** 每个会话带 `revision`；页面已变化时动作返回 `E_REVISION_STALE`，Agent 必须重新观察。所有操作写入 `app_operator_audit`：actor、app、page、action、输入摘要、前后状态摘要、确认令牌、结果。用户可查看操作轨迹、随时暂停或接管；应用用 `reversible` 声明可撤销，undo 的具体语义（仅应用内状态还是含能力副作用）在 operator 协议 §15 待定，v0 不自动回滚外部副作用。敏感值只记摘要，不落明文。Agent 操作期间必须在用户所有在线设备上显示常驻的「Agent 正在操作 <应用>」状态，App 打开同一应用时实时镜像，用户可随时暂停或接管（D24 第 10 条）；不要求应用在手机前台，但不能没有提示地操控；应用也不能通过 `env` / 绑定区分“人操作”和“Agent 操作”来隐藏节点或改变语义。
 
 **非声明式界面分级兜底。** T2/T3、WebView、canvas 先走无障碍树，仍不可用才用截图 + 坐标。该能力独立为 `agent.operate.ui`，Phase 4 再开放；可靠性和安全性低于 T1 语义操作，不能与 T1 混为一谈。
 
@@ -1041,7 +1043,7 @@ Agent 任务
 
 协议字段、动作、确认、来源标记和校验规则的 v0 基线见 `docs/ai_app_operator_protocol_v0.md`；观察/动作/结果/确认 schema 见 `docs/schemas/operator-observation.schema.json`、`operator-action.schema.json`、`operator-result.schema.json`、`operator-confirmation.schema.json`。
 
-**实现基线与信任边界**：主机从**已验签的静态包**编译语义骨架（id / role / constraints / sensitive / confirm / risk / requires / params_schema），App 只上报运行时投影（value / visible / enabled / in_viewport / 列表实例与 key），由主机合并、脱敏并生成 observation；静态字段不得被 App 覆盖，交互节点不得从观察结果中省略（业务 `visible: false` 允许，但节点仍在 `nodes` 里）。`agent.operate` 的 `agent_id = Principal.id`、`device_id = Principal.via_device`。可见性由「App 带 session id 的定时心跳 + 主机 TTL」判定，接管由平台 UI 触发，不接受 App 单方面上报布尔值；主机当前没有 App 前台状态机，也没有「启动 App 到可见模式」的能力，首次 observe 由 App 在可见模式拉起入口页。确认记录必须**持久化**（`app_operator_confirmations`）：`crates/bus/src/approval.rs` 的 `ApprovalBook` 有 digest / 一次性 / cancel 语义但纯内存，`crates/gate/src/bus.rs` 的 `ApprovalBus` 有持久化但缺 digest/nonce，二者需合并。审计以 `crates/audit` 哈希链为主轨迹、`app_operator_audit` 为索引，按 `request_id` 关联；幂等用 `TurnLog::accept_once` 判重 + `app_operator_results` 缓存首次结果。`revision` 按 `(page_id, page_session_id)` 从零实现，不复用 turn 队列的 generation。平台按 capability / 字段名强制 confirm / risk / sensitive，作者声明只能加严。详见协议 §3、§9、§11、§16。
+**实现基线与信任边界**：主机从**已验签的静态包**编译语义骨架（id / role / constraints / sensitive / confirm / risk / requires / params_schema），App 只上报运行时投影（value / visible / enabled / in_viewport / 列表实例与 key），由主机合并、脱敏并生成 observation；静态字段不得被 App 覆盖，交互节点不得从观察结果中省略（业务 `visible: false` 允许，但节点仍在 `nodes` 里）。`agent.operate` 的 `agent_id = Principal.id`、`device_id = Principal.via_device`。**D24 第 10 条修订**：T1 operator 会话在主机无头页面运行时执行，不再依赖 App 上报运行时投影，也不再以 App 可见性心跳为前置条件；观察结果全部由主机运行时生成。接管由平台 UI 触发、写主机状态；App 只做镜像。可见性心跳与 `E_APP_NOT_VISIBLE` / `E_APP_NOT_RUNNING` 保留给 Phase 4 的 `agent.operate.ui`。确认记录必须**持久化**（`app_operator_confirmations`）：`crates/bus/src/approval.rs` 的 `ApprovalBook` 有 digest / 一次性 / cancel 语义但纯内存，`crates/gate/src/bus.rs` 的 `ApprovalBus` 有持久化但缺 digest/nonce，二者需合并。审计以 `crates/audit` 哈希链为主轨迹、`app_operator_audit` 为索引，按 `request_id` 关联；幂等用 `TurnLog::accept_once` 判重 + `app_operator_results` 缓存首次结果。`revision` 按 `(page_id, page_session_id)` 从零实现，不复用 turn 队列的 generation。平台按 capability / 字段名强制 confirm / risk / sensitive，作者声明只能加严。详见协议 §3、§9、§11、§16。
 
 ---
 
@@ -1068,6 +1070,8 @@ App: 打开 shepaw://app/<id>/preview?draft=<draft_id>
 | 同机/局域网 | < 1s |
 | 跨网 | < 2s |
 | 超过 3s | 视为体验失败 |
+
+动作调用（非预览）另有延迟预算（D24 第 8 条）：一次 `invoke` 从 App 发出到收到 `app_result` 的 p95，局域网 < 300 ms，经中继 < 800 ms。Phase 0 第 1 周用 echo spike 实测，超标先解决链路。
 
 ### 10.3 策略
 
@@ -1142,7 +1146,7 @@ app.publish
 |---|---|---|
 | 自己 | 私有 pouch | Phase 1 |
 | 群/好友 | `group:<gid>:shared/apps` 或配对共享 | Phase 2 |
-| 公开（链接可见） | `channel` 目录 + `/uploads/apps/<sha256>.zip`；未审核可凭链接安装 | Phase 2.5 |
+| 公开（链接可见） | `channel` 目录 + `/uploads/miniapps/<sha256>.zip`；未审核可凭链接安装 | Phase 2.5 |
 | 公开（列表可见） | Shepaw 开发团队审核为 `approved + active`（并写入按版本的 `trust_tier`）后进入发现页 | Phase 2.5 |
 
 公开分发的最小闭环见决策 D5：只做索引、安装、下架，不做搜索排序、评论、付费、推荐。Phase 4 再评估完整市场。
@@ -1236,9 +1240,9 @@ app.publish（本地冻结 + 发布者签名，包内无 channel 材料）
 
 **channel 接口（D5 第 2 条按此收敛）**：
 
-- `POST /api/v1/apps` 只做 app_id 注册 / 所有权绑定；`POST /api/v1/apps/:id/versions` 只做版本提交（含验 `review_bundle` 签名与 `package_hash` 绑定）；`GET /api/v1/apps/:id/versions` 返回版本记录 + `review_attestation` + `publisher_attestation`（均由 channel key 签名，主机用内置 pin 验签）；admin 审核动作写 `review_status` / `lifecycle` / `trust_tier`。
-- 搜索 `GET /api/v1/apps?q=&category=&cursor=` 按 id / name / description / tags 关键词匹配，只返回 `approved + active`；不做排序、推荐、评论、付费（D5）。
-- 更新查询用 `POST /api/v1/apps/updates`：请求体 `{schemaVersion, hostId, installed:[{appId, version, installedSeq, packageHash}]}`，响应 `{schemaVersion, issuedAt, expiresAt, candidates:[{appId, version, packageHash, seq, reviewStatus, lifecycle, trustTier, reviewAttestation, publisherAttestation}]}` 由 channel 整体签名，主机用已 pin 的 channel 公钥验签；一次提交已装清单，避免逐应用轮询泄露清单。
+- `POST /api/v1/miniapps` 只做 app_id 注册 / 所有权绑定；`POST /api/v1/miniapps/:id/versions` 只做版本提交（含验 `review_bundle` 签名与 `package_hash` 绑定）；`GET /api/v1/miniapps/:id/versions` 返回版本记录 + `review_attestation` + `publisher_attestation`（均由 channel key 签名，主机用内置 pin 验签）；admin 审核动作写 `review_status` / `lifecycle` / `trust_tier`。
+- 搜索 `GET /api/v1/miniapps?q=&category=&cursor=` 按 id / name / description / tags 关键词匹配，只返回 `approved + active`；不做排序、推荐、评论、付费（D5）。
+- 更新查询用 `POST /api/v1/miniapps/updates`：请求体 `{schemaVersion, hostId, installed:[{appId, version, installedSeq, packageHash}]}`，响应 `{schemaVersion, issuedAt, expiresAt, candidates:[{appId, version, packageHash, seq, reviewStatus, lifecycle, trustTier, reviewAttestation, publisherAttestation}]}` 由 channel 整体签名，主机用已 pin 的 channel 公钥验签；一次提交已装清单，避免逐应用轮询泄露清单。
 - 审核输入 = 发布包 + 主机生成并签名的 `review_bundle`（`signature.json.files`、权限 diff、无头渲染截图、测试结果、声明域名 / `ai.endpoint` / `actions.migrate` 汇总、申请的 `trust_tier`）。channel **只做可复算校验**：验 `review_bundle` 签名与 `package_hash` 绑定、`files` 与 zip 条目一致、重算 `root`、manifest 引用检查、权限 diff 与声明清单；截图 / 测试结果标「作者提供、仅供参考」，审核结论由人工 + channel 侧独立复核得出。不运行 `shepaw-cli` 的 validator / 渲染器 / 测试执行器，不新增共享校验服务，Phase 2.5 工期与人数不变。
 
 **分发边界（`runtime: scripted`）**：T2 QuickJS 落地前，`app.publish` 允许 `scripted` 包但只能自己 / 群 / 链接分发；`app.submit` 一律拒绝并返回 `E_RUNTIME_NOT_REVIEWABLE`；安装者主机遇到非内置的 `runtime: scripted` 包返回 `E_RUNTIME_UNSUPPORTED`。Phase 2.5 公开列表只收 `runtime: declarative`（D8、D20、D21）。
@@ -1304,47 +1308,70 @@ Phase 2.5 做“应用中心”，不做完整市场：
 
 ## 13. 改造路径（绞杀者）
 
-### Phase 0（4–6 周）：应用成为一等对象
+> 2026-11-26 按 D24 重排：补 Phase 0 契约包与主机无头运行时，新增 Phase 1.5，离线租约/队列、后台媒体、多应用编排后移，operator 收窄。到公开 beta 约 28–37 周（7–9 个月），原「4.5–6 个月」作废。
 
-**交付：**
+### Phase 0（6–8 周）：应用成为一等对象
+
+**第 1 周：契约包与延迟 spike（不写业务代码，D24 第 1–8 条）**
+
+- 载体定为「聊天卡片 → 草稿预览会话」；令牌矩阵；动作执行位置与 effect 规则；
+- 主机无头页面运行时的接口与 Rust/Dart 分工；
+- `binding-conformance.json` 扩到 ≥ 80 例，新建 `runtime-conformance.json`；
+- 命名迁移方案：v2 `app` space → `hub`；App `PouchScopeKind` 加 `app`；
+- 统一安装校验顺序；
+- spike：在 protocol crate 注册 `app` 帧，经中继打通 echo，实测 `invoke` 往返 p95。
+
+**第 2 周起交付：**
 
 - app/draft/version/grant 数据模型；
-- pouch `app:<app_id>` scope：`parse_scope`、`scopes.kind` 迁移、ACL 与布局函数（决策 D13）；
-- 声明式渲染器（首期 10–12 个核心组件，后续按需扩到规范全集）；
-- 派生值协议：`path` / `local` / `host` 槽位、`derivedPatch`、`op: eval`（决策 D10）；
-- 运行时语义：`statePatch` 浅合并、revision、`request_id` 幂等、导航/生命周期（决策 D18）；
-- 核心调用契约：`storage.*` / `ui.*` / `clipboard.*` / `events.emit`（决策 D15）；
-- 聊天里能渲染 Agent 生成的页面；
-- 不做安装/发布。
+- pouch `app:<app_id>` scope：`parse_scope`、`scopes.kind` 第 4 次 CHECK 迁移、`Subject::App`、布局函数（决策 D13）；v2 `app` space rehome 为 `hub`；
+- 主机无头页面运行时 crate（从 `crates/flow/src/expr.rs` 抽出扩展）：`host` / `local` 求值、`setData`、`statePatch` 合并、导航栈、列表展开、revision（决策 D10、D18、D24）；
+- App 声明式渲染器：12 个核心组件（D6）、`local` 求值器与运行时镜像；
+- 核心调用契约：`storage.*`、末尾不回值的 `ui.*` / `clipboard.write` effect、`events.emit`（决策 D15、D24 第 3 条）；
+- `app.create` / `app.write` / `app.validate` 与 `preview` 会话；
+- 不做安装/发布，离线只读。
 
-**验收：**
+**验收（Phase 0 退出条件）：**
 
-- 惜宝生成页面，用户能点、能提交；
-- 页面渲染错误有明确提示；
-- macOS + 一台移动端跑通。
+- todo 示例（不含 askAi）在 macOS 和一台手机上从草稿跑通，增删数据后重启不丢；
+- `binding-conformance`（≥ 80 例）与 `runtime-conformance` 两端 CI 100% 通过；
+- `invoke` 往返 p95：局域网 < 300 ms，经中继 < 800 ms；
+- 校验和渲染错误带 `path:line`；
+- 惜宝能写出一个通过校验的页面。
 
-### Phase 1（6–8 周）：创作闭环
-
-> 前置：`docs/workspace_mount_decision.md` 的 A 档挂载视图当前「方案已定，未实现」。工作区模式依赖它解析 `host_path`；若挂载视图不能在本期落地，Phase 1 只能先交付草稿模式，工作区绑定顺延，不能按「6–8 周内同时完成」排期。
+### Phase 1（6–8 周）：创作闭环（草稿模式）
 
 **交付：**
 
-- `app.create/read/write/patch/validate/render/preview`；
+- `app.read/patch/render/test/preview`（`app.test` / `app.render` 走无头运行时）；
 - 草稿空间 + 热更新；
-- 工作区开发模式：`app.dev.bind` / `app.dev.unbind` / `app.dev.sync`、真实路径监听、一致快照、预览隔离与 `collectAppFiles()` 统一过滤（决策 D21）；
-- 跨平台 watcher（FSEvents / inotify / ReadDirectoryChangesW）+ 静默窗口 + 轮询兜底；`shepaw-cli` 当前无此依赖，属新建模块；
+- **本机自装 `source = self`**：草稿冻结为本机版本，走 `app_installs` / `app_grants` / 审计 / 授权 UI，AI 与通知等能力可用；包用本机密钥或开发者临时 key 签名，`trust_tier = self`，不能分享、不进 channel（D24 第 9 条）；
 - 主机侧用户确认门（`crates/gate` / `crates/bus/src/approval.rs`）；
-- 开发者模式：错误浮层、Bridge 日志、存储查看；
-- 应用只给自己用。
+- 开发者模式：错误浮层、Bridge 日志、存储查看。
 
 **验收：**
 
-- 说需求 → 10 分钟内出现可用应用；
+- 说需求 → 10 分钟内出现可用应用（含 askAi，经本机自装）；
 - 改一句 → 1 秒内手机更新；
-- 惜宝能自己发现并修复至少 3 类校验错误；
-- 多文件批量编辑不出现中间态预览；工作区放入 `.env` / 私钥不出现在预览与发布包；macOS + Windows + 一台移动端跑通。
+- 惜宝能自己发现并修复至少 3 类校验错误。
 
-### Phase 2（8–11 周，含 D23 operator 2–3 周）：发布与安装
+### Phase 1.5（3–4 周）：工作区开发模式
+
+> 从 Phase 1 拆出（D24 第 12 条）。可与 Phase 2 前半段并行。
+
+**交付：**
+
+- `docs/workspace_mount_decision.md` A 档挂载视图（主机侧当前未实现）；
+- 跨平台 watcher（FSEvents / inotify / ReadDirectoryChangesW）+ 静默窗口 + 轮询兜底；`shepaw-cli` 当前无此依赖；
+- `app.dev.bind` / `app.dev.unbind` / `app.dev.sync`、一致快照、预览隔离与 `collectAppFiles()` 统一过滤（决策 D21）。
+
+**验收：**
+
+- 多文件批量编辑不出现中间态预览；
+- 工作区放入 `.env` / 私钥不出现在预览与发布包；
+- macOS + Windows + 一台移动端跑通。
+
+### Phase 2（8–10 周，含 D23 operator 2–3 周）：发布与安装
 
 **交付：**
 
@@ -1353,11 +1380,11 @@ Phase 2.5 做“应用中心”，不做完整市场：
 - 分享链接/二维码；
 - 安装、权限、卸载、更新、回滚；`dataVersion` / `actions.migrate`（决策 D18）；
 - 先支持自己/群/好友；
-- 能力 Wave 1：媒体播放/后台/缓存、本地通知、定时任务、文档导入（TXT/MD）、相册/麦克风；
-- 能力调用与系统事件契约（决策 D11）；核心 call 契约与离线队列（决策 D15）；
-- 离线能力租约（决策 D12）+ 独立 Ed25519 租约密钥/撤销（决策 D16）；
+- 能力 Wave 1：前台媒体播放/缓存、本地通知、定时任务、文档导入（TXT/MD）、相册/麦克风；后台播放（`media.session` 后台部分）后移到 Phase 2.5 之后（D24 第 12 条）；
+- 能力调用与系统事件契约（决策 D11）；核心 call 契约（决策 D15）；需要回值的 effect 的挂起 / 恢复协议（D24 第 3 条）；
+- 离线租约（D12/D16）与离线写队列（D15）后移到 Phase 2.5 之后，本阶段离线只读；
 - 可授权 scope 白名单（决策 D17）；
-- Agent 操作最小闭环：`agent.operate` 按应用授权、`app.agent.observe/act/close`、T1 语义动作、页面语义校验与稳定 id、敏感字段脱敏与平台确认、`app_operator_audit`、revision 冲突与用户接管（决策 D23）。
+- Agent 操作最小闭环：`agent.operate` 按应用授权、`app.agent.observe/act/close`、主机无头会话执行 + 多设备常驻提示与镜像（D24 第 10 条）、6 种动作（`invoke` / `setValue` / `fill` / `navigate` / `back` / `resume`）、页面语义校验与稳定 id、敏感字段脱敏、分级确认与「任务内放行」（D24 第 11 条）、`app_operator_audit`、revision 冲突与用户接管（决策 D23）。
 
 **验收：**
 
@@ -1365,25 +1392,27 @@ Phase 2.5 做“应用中心”，不做完整市场：
 - 权限拒绝后能力调用被拦截；
 - 审计可查；
 - Agent 能操作一个不是它生成、由其他作者发布的应用；敏感动作停在平台确认，撤销 `agent.operate` 后立即不能再操作；
-- 打卡能自动提醒，读书能导入 TXT/MD，音乐能后台播放本地/远程音频。
+- Agent 在手机锁屏时仍能完成操作，用户打开应用能看到镜像并接管；
+- 打卡能自动提醒，读书能导入 TXT/MD，音乐能前台播放本地/远程音频。
 
-### Phase 2.5（4–6 周，含 D23 多应用编排 1–2 周）：公开分发最小闭环
+### Phase 2.5（5–7 周）：公开分发最小闭环
 
 **交付：**
 
-- `channel` 新增 apps / app_versions / blocklist / publisher attestation / review_attestation / app_id 所有权记录；
-- 公开目录：`GET /api/v1/apps?q=&category=&cursor=`、`GET /api/v1/apps/:id`、`POST /api/v1/apps`（只做 app_id 注册）；
+- `channel` 新增 `miniapps` / `miniapp_versions` / `miniapp_blocklist` / `miniapp_reports` / `miniapp_ownership`，以及 publisher attestation / review_attestation（D24 第 6 条：channel 已有的 `app_versions` 是 Shepaw 自身安装包表，不复用）；channel 侧新建 Ed25519 签名能力与密钥管理（当前只有 HMAC）；
+- 公开目录：`GET /api/v1/miniapps?q=&category=&cursor=`、`GET /api/v1/miniapps/:id`、`POST /api/v1/miniapps`（只做 app_id 注册）；
 - 提交与审核：`app.submit`（`(app_id,version,package_hash)` 幂等）、两轴状态机 + 按版本 `trust_tier`、admin 审核后台与角色、签名 `review_attestation`（决策 D21）；
 - 关键词搜索（只返回 `approved + active`，不做排序/推荐/评论/付费，决策 D5）；
-- 撤销列表：`GET /api/v1/app-blocklist`；
-- 包托管：`/uploads/apps/<sha256>.zip`；`package_hash` 与 `root_hash` 分列校验（决策 D19）；
+- 撤销列表：`GET /api/v1/miniapp-blocklist`；
+- 包托管：`/uploads/miniapps/<sha256>.zip`；`package_hash` 与 `root_hash` 分列校验（决策 D19）；
 - 审核输入：发布包 + 主机生成并签名的 `review_bundle`（文件清单一致性复核、权限 diff、渲染截图、测试结果、域名/端点/migrate 汇总）；channel 只做可复算校验（验签名与 `package_hash` 绑定、`files`/zip 一致、重算 `root`、权限 diff），不新增校验服务；`runtime: scripted` 边界见 §11.6；
 - 应用中心：分类、关键词搜索、详情页、安装页（含未审核提示）；不做排名/评论/推荐/付费/广告（D22）；
 - **主机侧**：`app_submissions`、随发行内置的 `channel_key_pins` 与 attestation 验签、`review_bundle` 生成与发布者签名、`runtime: scripted` 提交拦截、批量带签名的更新查询、`§11.6` 资格规则、§11.3 完整安装链复用、`dataVersion` 快照切换、版本/租约/快照原子切换、主机侧 approval token（决策 D21）；
 - 更新检查、应用列表角标、打开时提示、手动更新与回滚（含 `previous_package_hash` / 快照恢复 / 租约重签）；
 - blocklist 每日拉取 + 安装/启动/更新应用前检查；`rejected` / `blocked` 强制停用已装用户；
 - Shepaw 开发团队人工审核与下架流程；
-- 多应用操作编排：按应用独立 session、可见的应用切换、跨应用 `share`/`export` 显式确认与审计；恶意应用提示注入测试集进入上线门槛（决策 D23）。
+- operator 补齐 `select` / `longPress` / `scroll` / `refresh` / `dismiss`；恶意应用提示注入测试集进入上线门槛（决策 D23）；多应用编排后移到 Phase 3（D24 第 12 条）；
+- **公开开放的数据门槛**（D24 第 13 条）：有常开主机的活跃用户占比、主机日均在线时长，阈值在本阶段开工前按数据拍板；不达标时照常交付，只对邀请用户开放。
 
 > 本阶段主机工作量集中在 `shepaw-cli`（Rust），人员配置必须包含 1 名 Rust 主机工程师，见 §14。
 
@@ -1394,7 +1423,7 @@ Phase 2.5 做“应用中心”，不做完整市场：
 - 未审核应用不出现在列表，但可凭链接安装且提示明确；
 - 已安装用户能看到升级提示，确认后完成更新，失败可回滚；
 - blocklist 命中后安装和启动都被拒绝；
-- Agent 能跨两个已安装应用完成一个多步任务，跨应用数据交接有用户确认，注入样例不能诱导它越权读取或外传数据。
+- Agent 能在一个其他作者发布的应用里完成多步任务，注入样例不能诱导它越权读取或外传数据。
 
 ### Phase 3（2–3 个月）：旧 surface 包装成系统应用
 
@@ -1406,14 +1435,18 @@ Phase 2.5 做“应用中心”，不做完整市场：
 - 指令集 → `com.shepaw.instruction`；
 - `cli-tools` 标记 deprecated；
 - 首页保留聊天为主，旁边提供“我的应用 / 应用发现”；旧入口保留迁移提示，不直接删除；
-- 能力 Wave 2：流媒体、TTS/ASR、推送、后台同步、身份、传感器、蓝牙、EPUB/PDF 导入。
+- 能力 Wave 2：流媒体、TTS/ASR、推送、后台同步、身份、传感器、蓝牙、EPUB/PDF 导入；
+- 从 Phase 2.5 之后接回（D24 第 12 条）：离线租约与离线写队列（D12/D15/D16）、后台媒体播放；
+- 多应用编排：按应用独立 session、可见的应用切换、`open` / `share` / `export`、跨应用显式确认与审计（决策 D23）；
+- 发布者密钥轮换、app id 转让、channel 密钥轮换的流程（字段已在前序阶段保留）。
 
 **验收：**
 
 - 新用户从聊天即可进入“创建应用”，也能在应用入口找到系统应用；
 - 旧用户数据不丢，旧入口能跳到对应的系统应用；
 - 系统应用与应用包使用同一套权限、审计和更新机制；
-- 系统应用对 Agent 暴露与普通 T1 应用一致的 operator 语义，敏感动作仍走平台确认（决策 D23）。
+- 系统应用对 Agent 暴露与普通 T1 应用一致的 operator 语义，敏感动作仍走平台确认（决策 D23）；
+- Agent 能跨两个已安装应用完成一个多步任务，跨应用数据交接有用户确认。
 
 ### Phase 4（持续）：生态
 
@@ -1429,21 +1462,24 @@ Phase 2.5 做“应用中心”，不做完整市场：
 
 ## 14. 工作量
 
+> 2026-11-26 按 D24 重估，取代此前的估算（含 D5「工作量」一节）。
+
 | 阶段 | 人员 | 时间 |
 |---|---|---|
-| Phase 0 | 3–4 人 | 4–6 周 |
-| Phase 1 | 4–5 人 | 6–8 周 |
-| Phase 2 | 5–6 人（原 4–5 人 + 1 Rust 主机 + 1 Flutter 用于 operator） | 8–11 周 |
-| Phase 2.5 | 4–5 人（1 Go + 1 Flutter + 2 Rust 主机 + 审核/运营工具，含多应用编排） | 4–6 周 |
-| Phase 3 | 3–4 人 | 2–3 个月 |
+| Phase 0 | 4 人（2 Rust 主机 + 2 Flutter） | 6–8 周 |
+| Phase 1 | 4 人 | 6–8 周 |
+| Phase 1.5 | 2 人（1 Rust + 1 Flutter），可与 Phase 2 前半段并行 | 3–4 周 |
+| Phase 2 | 5–6 人（含 operator 的 1 Rust + 1 Flutter） | 8–10 周 |
+| Phase 2.5 | 5 人（1 Go + 1 Flutter + 2 Rust 主机 + 审核/运营工具） | 5–7 周 |
+| **到公开 beta** | | **28–37 周（约 7–9 个月）**；Phase 1.5 并行可省约 3 周 |
+| Phase 3 | 4–5 人 | 3–4 个月（含接回的离线、后台媒体、多应用编排） |
 | Phase 4 | 3–4 人 | 3–4 个月 |
-| 完整平台（不含 T2） | 6–10 人 | 12–18 个月 |
 
-> 能力 Wave 1–3 的工作量已计入对应阶段；如果要与分发/迁移并行推进，需要额外 1–2 名原生（iOS/Android）与平台服务工程师。媒体、推送、支付这类能力不能只算前端工作量。
+> 新计入的工作量：主机无头页面运行时（Phase 0，`app.test` / `app.render` / operator 共用）、运行时一致性语料、v2 `app` space 改名迁移、挂载视图与跨平台 watcher（Phase 1.5）、channel 侧 Ed25519 签名能力与 `miniapp_*` 表（Phase 2.5）、审核工具。
 >
-> Phase 2.5 的 4–6 周含 D21 的提交/审核状态机、签名审核结论、关键词搜索、更新资格规则和主机侧 `app_submissions`/验签/迁移/租约重签，以及 D23 的多应用编排与跨应用交接（1–2 周）；如果只做链接安装且不做多应用编排，可回到 D5 的 2–3 周。Phase 1 的挂载视图前置与跨平台 watcher 是新建模块，未计入上述 6–8 周的乐观估计，排期时需单独评审。
+> 能力 Wave 1–3 与原生能力（媒体、推送、支付）如果要与分发/迁移并行，需要额外 1–2 名原生（iOS/Android）工程师。
 >
-> D23 的 Agent 操作已计入上表：单应用 T1 operator（新建 `app` 帧族 + 三个命令 + `crates/api/src/app/operator.rs`、授权表、session 双 TTL 与可见性心跳、观察编译器、14 种动作执行器、持久化确认服务、结果缓存、结构化脱敏、审计、页面级 revision、语义校验与对抗用例）约 2–3 周，且需要额外 1 名 Rust 主机 + 1 名 Flutter；按 `shepaw-cli` 现状这是新建一个子系统，不是扩展现有模块。`agent.operate.ui` 的无障碍/截图兜底单列 Phase 4，不混入 T1 排期，并在 Phase 4 前补一次跨平台可行性 spike。若 Phase 2 时间不能扩，先把 operator 做到“单应用、语义、需确认”，不要用像素点击抢工期。
+> D23 单应用 operator（授权表、session、观察编译、6 种动作、持久化确认与任务内放行、结果缓存、脱敏、审计、多设备镜像）约 2–3 周，跑在 Phase 0 的无头运行时之上；若 Phase 2 时间不能扩，先保证「单应用、语义、需确认」，不要用像素点击抢工期。`agent.operate.ui` 单列 Phase 4。
 
 ---
 
@@ -1473,7 +1509,8 @@ Phase 2.5 做“应用中心”，不做完整市场：
 - D20：主机常开、系统应用标准反向域名命名与 channel 审核责任；
 - D21：工作区开发、`app.submit` 提交审核与更新提示；
 - D22：Phase 2.5 先做应用中心，完整市场后置；
-- D23：Agent 对全部已安装 T1 应用具备作者无关的语义操作能力，敏感动作与跨应用交接受平台确认约束。
+- D23：Agent 对全部已安装 T1 应用具备作者无关的语义操作能力，敏感动作与跨应用交接受平台确认约束；
+- D24：开工前收口——Phase 0 契约包（载体、令牌矩阵、effect、无头运行时、一致性语料、命名、校验顺序、延迟预算）、本机自装、operator 主机无头执行与分级确认、范围收敛与排期重估。
 
 | 风险 | 应对 |
 |---|---|
@@ -1487,7 +1524,7 @@ Phase 2.5 做“应用中心”，不做完整市场：
 | 已审核版本被下架但用户仍在跑 | `rejected` / `blocked` 写 blocklist 并强制停用已安装该版本的用户：清空提示、`app_installs.status = disabled`、撤销该版本租约 |
 | 用户确认门被绕过 | She 直连 Command Bus，确认门下沉到主机 handler（`crates/gate` / `crates/bus/src/approval.rs`），approval token 绑定包摘要与 endpoint |
 | 派生值两端不一致 | 同一份 `binding-conformance`，按 `local` / `host` scope 分跑；本地求值器限制步数 |
-| 离线设备能力不可用 | D12 能力租约；只租设备本地能力；联网对账与撤销 |
+| 离线设备能力不可用 | D12 能力租约（Phase 2.5 之后，D24）；只租设备本地能力；联网对账与撤销 |
 | 应用数据与发布包混放、卸载边界不清 | D13 统一 `app:<app_id>` scope；D19 明确配额/备份/作者与安装者卸载语义 |
 | 发布态与安装态混淆 | D14 用 `app_installs` 单独记录安装版本/来源/自动更新/回滚目标 |
 | 客户端自称 app_id / 改包 | D14 安装会话 token + 主机按已安装 manifest 授权 + 缓存 hash 校验；强 attestation 另立项 |
@@ -1500,7 +1537,11 @@ Phase 2.5 做“应用中心”，不做完整市场：
 | T2 独立立项后接口漂移 | 本 RFC 只保留 `runtime: scripted` 与 `canvas` 契约，T2 项目复用同一 `app.schema.json` |
 | 能力开放后滥用（后台播放、通知轰炸） | 信任分级 + 资源仲裁 + 配额 + 审核；未审核应用默认关闭常驻能力 |
 | 能力面铺太大拖慢主线 | 按 Wave 1/2/3 交付，每波次同时交付网关、授权、审计和验收 |
-| 主机不可达导致应用不可用 | D20 明确主机常开；离线按 D12/D15 降级，首次安装必须在线 |
+| 主机不可达导致应用不可用 | D20 明确主机常开；Phase 2.5 前离线只读，之后按 D12/D15 降级；首次安装必须在线 |
+| 主机常开限制公开受众 | D24 第 13 条：Phase 2.5 公开开放前看「有常开主机的活跃用户占比」「主机日均在线时长」，不达标只对邀请用户开放 |
+| 主机与 App 页面运行时不一致 | D24 第 4–5 条：Rust 无头运行时为基准，Dart 镜像；表达式与运行时两套一致性语料进两端 CI |
+| `app` 命名在 space / scope / channel 三处冲突 | D24 第 6 条：v2 space 改名 `hub`，channel 新表 `miniapp_*` |
+| 确认过多打断任务 | D24 第 11 条：按后果分级，非关键动作可任务内放行 |
 | 系统应用占用普通 app id / scope | D20 保留 `com.shepaw.*` 命名空间，安装来源 `builtin`，channel 拒绝第三方发布 |
 | 品类覆盖不足 | 能力缺口登记为平台缺陷，按影响面排期，不要求应用作者绕路 |
 | 模型成本 | 默认安装者模型；作者服务需显式声明 |
@@ -1521,7 +1562,7 @@ Phase 2.5 做“应用中心”，不做完整市场：
 4. 多设备并发提交时旧 key 签发的 rotation 声明的保管/签发流程，以及审核后台 UI 的角色开关粒度：幂等键、状态机、admin 角色与乐观锁已由 D21 定稿，只剩这两处运营细节。
 5. Operator 协议的确认等待方式、来源核对强度、同一应用多 Agent 并发、虚拟列表分页等实现细节，见 `docs/ai_app_operator_protocol_v0.md` §15。
 
-已由决策关闭：首页 IA 与旧 surface 归宿（D8）、T2 立项（D8）、公开分发方式（D5）、应用 id 所有权（D3/D19）、作者删除后的处理（D5/D19）、安装态（D14）、核心契约与离线队列（D15）、租约密钥（D16）、scope 白名单（D17）、运行时语义（D18）、发布/配额/AI 维护（D19）、主机常开/系统应用命名/channel 审核（D20）、工作区开发与提交审核/更新提示（D21）、应用中心与完整市场后置（D22）、Agent 操作全部已安装应用（D23）。
+已由决策关闭：首页 IA 与旧 surface 归宿（D8）、T2 立项（D8）、公开分发方式（D5）、应用 id 所有权（D3/D19）、作者删除后的处理（D5/D19）、安装态（D14）、核心契约与离线队列（D15）、租约密钥（D16）、scope 白名单（D17）、运行时语义（D18）、发布/配额/AI 维护（D19）、主机常开/系统应用命名/channel 审核（D20）、工作区开发与提交审核/更新提示（D21）、应用中心与完整市场后置（D22）、Agent 操作全部已安装应用（D23）、开工前收口与排期重估（D24）。
 
 ---
 

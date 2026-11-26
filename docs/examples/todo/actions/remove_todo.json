@@ -7,7 +7,6 @@
     "confirm": true,
     "reversible": false
   },
-  "offline": "queue",
   "input": {
     "id": {
       "type": "string"

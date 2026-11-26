@@ -92,6 +92,16 @@
     "summary": {
       "$ref": "#/definitions/summary"
     },
+    "allowable_for_task": {
+      "type": "boolean",
+      "default": false,
+      "description": "D24 第 11 条：仅 high 级别为 true，确认 UI 才显示「本次任务内不再询问」；critical 恒为 false"
+    },
+    "allowed_for_task": {
+      "type": "boolean",
+      "default": false,
+      "description": "用户批准时是否勾选任务内放行；只由主机在用户批准后写入。为 true 时主机写 app_operator_allowances，绑定 operator_session_id"
+    },
     "expires_at": {
       "type": "integer",
       "minimum": 0,

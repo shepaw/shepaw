@@ -30,9 +30,9 @@
 
 | capability | 风险 | 授权粒度 | 阶段 | 说明 |
 |---|---|---|---|---|
-| `device.camera` | high | 每次会话 | 已有 | 拍照/录像；释放后不可继续采集 |
-| `device.location` | high | 每次会话 | 已有 | 前台定位；后台定位暂不开放 |
-| `device.file` | high | 每次选择 | 已有 | 系统文件选择器；只返回用户选中的文件 |
+| `device.camera` | high | 每次会话 | 底层已有、缺调用契约（D24） | 拍照/录像；释放后不可继续采集 |
+| `device.location` | high | 每次会话 | 底层已有、缺调用契约（D24） | 前台定位；后台定位暂不开放 |
+| `device.file` | high | 每次选择 | 底层已有、缺调用契约（D24） | 系统文件选择器；只返回用户选中的文件 |
 | `device.gallery` | medium | 每应用 | Wave 1 | 相册选择器；不做全库扫描 |
 | `device.microphone` | high | 每次会话 | Wave 1 | 录音；与 `media.record` 共用 |
 | `device.sensors` | medium | 每应用 | Wave 2 | 加速度/陀螺仪；前台使用 |
@@ -45,7 +45,7 @@
 | capability | 风险 | 授权粒度 | 阶段 | 说明 |
 |---|---|---|---|---|
 | `media.play` | high | 每应用 | Wave 1 | 播放本地/远程音频，返回 `session_id` |
-| `media.session` | high | 每应用 + 审核 | Wave 1 | 后台播放、锁屏控制、音频焦点 |
+| `media.session` | high | 每应用 + 审核 | Phase 2.5 之后（D24） | 后台播放、锁屏控制、音频焦点；Wave 1 只做前台播放 |
 | `media.stream` | high | 每应用 | Wave 2 | HLS/分段流；域名白名单 + 带宽配额 |
 | `media.cache` | medium | 每应用 | Wave 1 | 媒体离线缓存；独立配额，默认 500MB |
 | `speech.tts` | medium | 每应用 | Wave 2 | 文本转语音；有声书、朗读 |
@@ -149,12 +149,13 @@
 | `community` | 自动 | 安装时确认 | 首次使用确认 | 审核后开放 |
 | 未审核（`review_status != approved`） | 自动 | 首次使用确认 | 每次使用确认 | 默认关闭（后台、通知、媒体会话） |
 
-> D21 修订：`official` / `community` 是 channel `app_versions` 上**按版本**的 `trust_tier`，由审核结论写入，不按 app 继承；`official` 只给 Shepaw 系统发布者。租约签发与预授权读该版本的 `trust_tier`，不是读 app 级状态。版本切换（含回滚）按 D16 撤销旧租约并重签。
+> D21 修订：`official` / `community` 是 channel `miniapp_versions` 上**按版本**的 `trust_tier`，由审核结论写入，不按 app 继承；`official` 只给 Shepaw 系统发布者。租约签发与预授权读该版本的 `trust_tier`，不是读 app 级状态。版本切换（含回滚）按 D16 撤销旧租约并重签。
 
 规则：
 
 - 高风险能力永远保留用户可见的确认，不因“提前申请”而消失。
-- 常驻能力（`media.session`、`notification.push`、`background.sync`）必须经过审核，避免未审核应用长期占用系统资源。
+- 常驻能力（`media.session`、`notification.push`、`background.sync`）必须经过审核，避免未审核应用长期占用系统资源。例外：`source = self` 的本机自装（作者就是用户本人）不需要审核，由用户在授权 UI 显式开启（D24 第 9 条）。
+- 标为「底层已有、缺调用契约」的能力，在 Spec §6.5 补齐 call / 参数 / 返回 / 事件契约（D11）之前不可调用（D24 第 19 条）。
 - 用户撤销后立即生效；正在执行的会话允许自然结束。
 - 官方模板和系统应用可以走更宽的预授权，但仍受资源仲裁和审计约束。
 
@@ -179,7 +180,7 @@
 
 | 波次 | 阶段 | 能力 | 退出标准 |
 |---|---|---|---|
-| Wave 1 | 随 Phase 2 | media.play/session/cache、notification.local、schedule.local、document.import（TXT/MD）、device.gallery、device.microphone、analytics.app | 打卡能自动提醒；读书能导入 TXT/MD；音乐能后台播放本地/远程音频 |
+| Wave 1 | 随 Phase 2 | media.play/cache（前台；`media.session` 后台播放后移到 Phase 2.5 之后，D24）、notification.local、schedule.local、document.import（TXT/MD）、device.gallery、device.microphone、analytics.app | 打卡能自动提醒；读书能导入 TXT/MD；音乐能前台播放本地/远程音频 |
 | Wave 2 | 随 Phase 3 | media.stream、speech.tts/asr、notification.push、background.sync、identity.current、device.sensors、device.bluetooth、document.import（EPUB/PDF） | 有声书、社交动态、消息推送、可穿戴外设可用 |
 | Wave 3 | 随 Phase 4 | payment、map、search.platform、device.nfc、device.health、App Service | 电商、出行、票务、健康类应用可用 |
 

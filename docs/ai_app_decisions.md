@@ -1,7 +1,7 @@
 # AI 应用平台决策记录
 
-> 日期：2026-11-22（D1–D9）；2026-11-23（D10–D20）；2026-11-24（D21 v2、D22）；2026-11-25（D23）
-> 状态：D1–D23 已接受（Accepted）
+> 日期：2026-11-22（D1–D9）；2026-11-23（D10–D20）；2026-11-24（D21 v2、D22）；2026-11-25（D23）；2026-11-26（D24）
+> 状态：D1–D24 已接受（Accepted）
 > 关联：`docs/ai_app_platform_rfc.md`、`docs/ai_app_spec_v0.md`
 > 说明：本文件记录已经拍板、会约束代码与 schema 的决策；未决项仍留在 RFC §15。
 
@@ -49,13 +49,15 @@
 **状态：Accepted**
 **影响：Spec §1、§6；主机 evaluator；App renderer；conformance CI**
 
+> 修订（D24 第 3 条）：`steps` 一律在主机执行；`ui.*` / `clipboard.*` / `device.*` 是主机产出、App 执行并回报的 effect。Phase 0–1 只允许不回值的 effect 出现在动作末尾，需要回值的挂起/恢复协议在 Phase 2 前定。
+
 > 修订（D10）：App 不再“只做路径替换”，而是额外执行协议定义的 `local` 纯表达式；主机仍然独占 `host` 数据与动作执行。本节其余内容继续有效。
 
 ### 决策
 
 1. `host` 绑定表达式（`${...}`）由**主机**解析和求值；App 只解析 `path` / `local` 槽位。
 2. App 处理本地路径槽位（`state.*`、`item.*`、`event.*`、`input.*`）和 D10 定义的 `local` 纯表达式；不执行任意代码、不访问主机数据。
-3. 所有动作在主机执行；主机返回 `statePatch` 和 `effects`，App 只应用结果。
+3. 所有动作的 `steps` 在主机执行；主机返回 `statePatch` 和 `effects`，App 应用结果并执行 `ui.*` / `clipboard.*` / `device.*` effect，执行结果回报主机审计（D24 第 3 条）。
 4. 表达式语言保持纯函数；`now()` / `uuid()` 从函数白名单移除，改为 `env.now` / `env.uuid`，由主机注入，并在一次动作调用内冻结。
 5. 主机与 App 的求值一致性由 `docs/schemas/binding-conformance.json` 约束，两端 CI 都必须跑通。
 
@@ -101,6 +103,8 @@ D10 已经把受限本地求值器纳入协议（`local` 槽位，路径 + 有�
 **状态：Accepted**
 **影响：Spec §3.3、§10.2；主机 publish / install；channel 目录**
 
+> 修订（D24 第 7、12 条）：第 8 条的安装校验顺序改为先校验 `package_hash` 再解压，完整顺序见 D24 第 7 条；第 5 条密钥轮换与第 9 条 id 转让只保留字段，流程后移到 Phase 3。
+
 ### 决策
 
 1. 发布者身份是 `publisher.id` + `publisher.keyId`；`keyId` 是 Ed25519 公钥指纹（`sha256` 前 8 字节的 hex，16 个字符）。
@@ -113,7 +117,7 @@ D10 已经把受限本地求值器纳入协议（`local` 槽位，路径 + 有�
 5. 密钥轮换：新公钥 + 由旧私钥签名的 rotation 声明；主机在旧 key 已钉住 / 已背书时接受。旧私钥丢失则只能以新身份重新发布，TOFU 安装会提示重新确认。
 6. 撤销：blocklist 可按 `publisherId` / `keyId` 撤销；命中后拒绝安装、拒绝启动。
 7. 私钥只存在作者主机的系统钥匙串；不进 pouch、不发给 App、不进日志。
-8. 安装校验顺序：逐文件 hash → 重算 `root` → 验签 → **按分发来源分支**：公开分发必须校验 `publisher_attestation` + `review_attestation`（缺 / 过期 / 验签失败返回 `E_REVIEW_ATTESTATION_INVALID`），链接 / 群分发走 TOFU pin；不许从公开分发回退 TOFU → 撤销 / blocklist 检查 → `minHostVersion` / `minClientVersion` → `package_hash` / 解压边界 → 权限。
+8. 安装校验顺序（D24 第 7 条）：`package_hash` → 解压边界 → 逐文件 hash → 重算 `root` → 验签 → **按分发来源分支**：公开分发必须校验 `publisher_attestation` + `review_attestation`（缺 / 过期 / 验签失败返回 `E_REVIEW_ATTESTATION_INVALID`），链接 / 群分发走 TOFU pin；不许从公开分发回退 TOFU → 撤销 / blocklist 检查 → `minHostVersion` / `minClientVersion` → 权限。
 9. `app.id` 所有权：公开分发下由 channel 账号首次发布时绑定；id 不可转让，除非旧所有者用已绑定密钥签署转让声明。
 
 ### 后果
@@ -160,13 +164,15 @@ D10 已经把受限本地求值器纳入协议（`local` 槽位，路径 + 有�
 **状态：Accepted**
 **影响：RFC §11、§13、§14；channel 服务；App 发现页**
 
+> 修订（D24 第 6、12 条与排期重估）：channel 侧表名统一用 `miniapp_` 前缀、HTTP 路径用 `/api/v1/miniapps*`；Phase 2.5 工作量以 D24 排期表（5–7 周）为准，本节「工作量」作废。
+
 ### 决策
 
 1. Phase 2.5 新增“公开可见”，不等同于完整商店：只做**索引、安装、下架**，不做搜索排序、评论、付费、推荐。
 2. 复用 `channel` 服务（已有 Gin + DB + admin + `/uploads` + 公开目录模式），新增：
    - 表：`apps`、`app_versions`（字段见 D21 第 5 条）、`app_blocklist`、`publisher_keys`、`publisher_attestations`、`review_attestations`；
-   - 路由：`GET /api/v1/apps?q=&category=&cursor=`（只返回 `approved + active`）、`GET /api/v1/apps/:id`、`POST /api/v1/apps`（只做 app_id 注册 / 所有权绑定）、`POST` / `GET /api/v1/apps/:id/versions`（提交 / 版本列表 + 签名结论）、`POST /api/v1/apps/updates`（批量更新查询）、`GET /api/v1/app-blocklist`（避免与 `:id` 路由冲突）；
-   - 包：`GET /uploads/apps/<sha256>.zip`（`sha256` = `package_hash`）。
+   - 路由：`GET /api/v1/miniapps?q=&category=&cursor=`（只返回 `approved + active`）、`GET /api/v1/miniapps/:id`、`POST /api/v1/miniapps`（只做 app_id 注册 / 所有权绑定）、`POST` / `GET /api/v1/miniapps/:id/versions`（提交 / 版本列表 + 签名结论）、`POST /api/v1/miniapps/updates`（批量更新查询）、`GET /api/v1/miniapp-blocklist`（避免与 `:id` 路由冲突）；
+   - 包：`GET /uploads/miniapps/<sha256>.zip`（`sha256` = `package_hash`）。
 3. 无后端时的退路：`release.shepaw.com/apps/index.json` + `packages/<sha256>.zip`；索引只是推荐清单，不构成信任。
 4. **审核状态以 D21 第 5 条为准**：`review_status`（`unreviewed` / `in_review` / `approved` / `rejected`）× `lifecycle`（`active` / `deprecated` / `blocked`）× 按版本的 `trust_tier`（`community` / `official`）。本节原先的 `unreviewed` / `community` / `official` / `blocked` 是「可见性 / 信任」混合写法，已废弃：
    - 公开列表只展示 `approved + active`；
@@ -174,7 +180,7 @@ D10 已经把受限本地求值器纳入协议（`local` 槽位，路径 + 有�
    - `rejected` / `blocked` 拒绝安装和启动，并强制停用已安装该版本的用户；
    - `trust_tier` 只由审核结论按版本写入，不按 app 继承；`official` 只给 Shepaw 系统发布者。
 5. `blocklist` 条目：`appId`、`version?`、`publisherId?`、`keyId?`、`severity`（`warn` / `disable`）、`reason`、`updatedAt`。App 每天和每次安装时拉取。
-6. 举报入口最小实现：`POST /api/v1/apps/:id/reports`，进入 admin 队列；Phase 2.5 允许纯人工处理。
+6. 举报入口最小实现：`POST /api/v1/miniapps/:id/reports`，进入 admin 队列；Phase 2.5 允许纯人工处理。
 7. 内容责任：公开列表即平台责任；发布到 `channel` 的版本由 Shepaw 开发团队审核，下架流程、举报队列和值守人由该团队承担（D20）。
 8. 作者删除 / 下架：`deprecated` 从公开列表移除但已安装用户可继续用；`blocked` 强制停用；不回收已安装包，数据保留。
 
@@ -268,7 +274,7 @@ D10 已经把受限本地求值器纳入协议（`local` 槽位，路径 + 有�
 1. 能力分三层：设备能力（App 原生提供）、主机能力（storage / pouch / Agent / Flow / 网络）、平台服务（身份、推送、支付、地图、搜索、CDN、定时任务）。
 2. 每个能力必须声明：provider、风险等级、授权粒度、可撤销性、审计事件、配额、生命周期。
 3. 能力包只用于安装页聚合展示和预授权；底层仍按 capability 逐项授权。
-4. 信任分级：`official` / `community` / `unreviewed`。未审核应用默认关闭后台、通知、媒体会话等常驻能力，审核后开放。**D21 修订**：`official` / `community` 是 channel `app_versions` 上**按版本**的 `trust_tier`，由审核结论写入，不按 app 继承；`unreviewed` 对应 `review_status != approved`，是审核态而非独立 trust_tier。`official` 只给 Shepaw 系统发布者。租约签发（D12 / D16）与安装页预授权（能力矩阵 §4）都读该版本的 `trust_tier`。
+4. 信任分级：`official` / `community` / `unreviewed`。未审核应用默认关闭后台、通知、媒体会话等常驻能力，审核后开放。**D21 修订**：`official` / `community` 是 channel `miniapp_versions` 上**按版本**的 `trust_tier`，由审核结论写入，不按 app 继承；`unreviewed` 对应 `review_status != approved`，是审核态而非独立 trust_tier。`official` 只给 Shepaw 系统发布者。租约签发（D12 / D16）与安装页预授权（能力矩阵 §4）都读该版本的 `trust_tier`。
 5. 高风险能力保留用户可见确认；中风险可记住选择；低风险默认允许。提前申请 OS 权限不能替代应用级授权。
 6. 资源仲裁：音频单会话、相机/麦克风独占、每应用通知通道、后台任务配额、媒体缓存独立配额、网络限流。
 7. 平台服务优先于每应用自建后端；Phase 4 的 App Service 只作为例外。
@@ -377,6 +383,8 @@ D2 要求主机求值、App 只替换路径，但有三类场景没有闭合：
 **状态：Accepted**
 **影响：D1、D9；能力网关；App 本地能力；安装/授权链路；RFC §7.1、§8.2、§11**
 
+> 修订（D24 第 12 条）：离线租约整体后移到 Phase 2.5 之后，之前离线只读。本节设计保留，作为后续实现基线。
+
 > 修订（D16）：租约签名密钥改为独立的 Ed25519 租约密钥，由 Noise 已认证的配对/连接通道下发并 pin；Noise 的 X25519 身份密钥不直接签名。本节其余内容继续有效。
 
 ### 问题
@@ -431,6 +439,8 @@ D1 规定主机离线时应用只读；D9 规定设备能力由主机判定、Ap
 
 **状态：Accepted**
 **影响：D1、D4；RFC §7.1、§7.3；Spec §7.2、§7.3、§7.5；主机 pouch scope / ACL / DB 迁移**
+
+> 修订（D24 第 6 条）：v2 主机专用的 `app` space 改名为 `hub` 并随本节迁移 rehome；App 侧 `PouchScopeKind` 同步加 `app`。
 
 ### 问题
 
@@ -493,6 +503,8 @@ RFC 早先的 pouch 布局把草稿、已发布包和应用私有数据都放在
 
 **状态：Accepted**
 **影响：D1、D3、D13；RFC §6.3、§7.1、§7.2、§8.3；Spec §6.1、§7.3、§7.5；主机 `app_installs`；App 包缓存**
+
+> 修订（D24 第 2、9 条）：会话令牌按 D24 令牌矩阵区分 `preview_session_token` 与 `install_session_token`；第 3 条「所有 app 帧必须带 `install_session_token`」改为「带且只带矩阵中对应的一种令牌」。Phase 1 新增 `source = self` 本机自装。
 
 ### 问题
 
@@ -559,6 +571,8 @@ RFC 早先的 pouch 布局把草稿、已发布包和应用私有数据都放在
 **状态：Accepted**
 **影响：D1、D2、D10、D11；Spec §6.1、§6.4、§6.5、§7.3、§11.2；`action.schema.json`；App `app_pending_ops`**
 
+> 修订（D24 第 12、17 条）：`offline: queue` 离线写队列后移到 Phase 2.5 之后；`confirm: true` 的动作不能声明 `offline: queue`。
+
 ### 问题
 
 D11 只给了设备能力契约，核心调用（`storage.*`、`pouch.*`、`net.request`、`ui.*`、`clipboard.*`、`events.emit`）没有参数、返回、错误码和缺省行为。实现时会出现：
@@ -617,6 +631,8 @@ D11 只给了设备能力契约，核心调用（`storage.*`、`pouch.*`、`net.
 
 **状态：Accepted**
 **影响：D3、D12；RFC §7.1、§8.2；Spec §7.3；主机 `app_lease_keys`；App 租约缓存**
+
+> 修订（D24 第 12 条）：随 D12 后移到 Phase 2.5 之后。
 
 ### 问题
 
@@ -834,7 +850,9 @@ D4 只说“grant 以 `(app_id, capability, scope)` 为主键”，没有说每�
 ## D21：工作区开发、channel 提交审核与更新提示
 
 **状态：Accepted（v2，2026-11-24 修订）**
-**影响：D3、D4、D5、D12、D13、D14、D16、D18、D19、D20；RFC §6.2、§6.3、§7.1、§7.3、§9.4、§10、§11、§13、§15；Spec §3.3、§6.5、§7.3、§9、§10；主机 `app_dev_bindings` / `app_submissions` / `app_installs`；channel `app_versions`**
+**影响：D3、D4、D5、D12、D13、D14、D16、D18、D19、D20；RFC §6.2、§6.3、§7.1、§7.3、§9.4、§10、§11、§13、§15；Spec §3.3、§6.5、§7.3、§9、§10；主机 `app_dev_bindings` / `app_submissions` / `app_installs`；channel `miniapp_versions`**
+
+> 修订（D24 第 12 条）：工作区开发模式（第 1–3 条）移到新增的 Phase 1.5，与挂载视图、跨平台 watcher 一起交付；Phase 1 只做草稿模式。channel 侧表名与路径按 D24 第 6 条改用 `miniapp_` 前缀。
 
 > 修订说明：v1 把 `pouch://workspaces/<dev_dir>/` 当成可解析存储路径、把 channel attestation 当成随提交上传的材料、并与 D5 并存两套状态词汇，三处都无法落地。v2 收敛为：真实路径绑定 + 包内只有发布者签名 + 两轴状态机 + 签名审核结论 + 可判定更新资格。以 `shepaw-cli` 为准：v3 URI 是 `pouch://<pouch_id>/<scope>/<path>`，`crates/pouch/src/v3/scope.rs` 的 scope 枚举没有 `workspaces`，`pouch://workspaces/<rel>/` 只是 `crates/hub/src/instances.rs` 对 agent 实例 cwd 的展示编码。
 
@@ -872,7 +890,7 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
    - 分离的理由：`app.publish` 是本地不可变冻结（跑测试、`root_hash` / `package_hash`、发布者 Ed25519 签名、写 `app:<app_id>/package/<version>/`），不改变公开可见性，也可直接用于自己 / 群 / 链接分发；`app.submit` 才是对外动作。审核阶段不得重签或改包，否则 `package_hash` 与「版本不可变」同时失效。
    - **包内只有发布者签名**。删去 `signature.json.attestation?`；Spec §10.2 的「发布时获得 channel attestation」检查移到 `app.submit` / 安装时的「取得并校验 review_attestation」。
    - `app.submit` 提交**已签名包 + 随包生成的签名 `review_bundle`**（可附 manifest 比对，必须与包内 `app.json` 逐字节一致，否则拒收）；不得提交任何声称由 channel 签名的材料。主机拒绝提交本机 `app_versions` 中不存在的 `package_hash`。channel 验 `review_bundle` 的发布者签名与 `package_hash` 绑定后才建立 `unreviewed` 版本记录。
-   - channel 在**审核通过时**签发独立 `review_attestation`（channel 账号签名）：`{schemaVersion, appId, version, packageHash, rootHash, reviewStatus, trustTier, seq, reviewerId, issuedAt, expiresAt, signature}`，随 `GET /api/v1/apps/:id/versions` 与索引返回；公开分发缺 / 过期 / 验签失败拒绝安装（`E_REVIEW_ATTESTATION_INVALID`），升级检查则「视为无结论，不提示升级」。公开分发仍按 D3 / D19 用 `publisher_attestation`（`{schemaVersion,appId,publisherId,keyId,publicKey,issuedAt,expiresAt,signature}`）绑定 `publisher.id ↔ keyId`，两者不互相替代。
+   - channel 在**审核通过时**签发独立 `review_attestation`（channel 账号签名）：`{schemaVersion, appId, version, packageHash, rootHash, reviewStatus, trustTier, seq, reviewerId, issuedAt, expiresAt, signature}`，随 `GET /api/v1/miniapps/:id/versions` 与索引返回；公开分发缺 / 过期 / 验签失败拒绝安装（`E_REVIEW_ATTESTATION_INVALID`），升级检查则「视为无结论，不提示升级」。公开分发仍按 D3 / D19 用 `publisher_attestation`（`{schemaVersion,appId,publisherId,keyId,publicKey,issuedAt,expiresAt,signature}`）绑定 `publisher.id ↔ keyId`，两者不互相替代。
    - 提交按 `(app_id, version, package_hash)` 幂等 + `(app_id, version)` 唯一（first-wins，重复返回同一记录；不同 hash 撞同一版本号返回 409）。`rejected` 不能改已提交包，必须递增版本号重提。
    - 主机新增 `app_submissions(submission_id, app_id, version, package_hash, channel_version_id, review_status, submitted_at, last_sync_at, last_error)` 持久化提交与审核态，供 `submitted` / `review_status` 事件与断网重试用；去重复用 `crates/session/src/resume.rs` 的 `TurnLog::accept_once`。`app.submit` / `app.dev.bind` 加入 D15 超时表（300s / 15s）。
    - 一个 `app_id` 只有一个指定签发 key；多设备要么由同一作者主机代签，要么用旧 key 签名的 rotation 声明（D3 第 5 条）衔接，否则安装者 TOFU pin 会失配。
@@ -890,12 +908,12 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
    - `review_status`：`unreviewed | in_review | approved | rejected`；`lifecycle`：`active | deprecated | blocked`；`trust_tier`：`community | official`（**按版本存**）。D5 的 `unreviewed / community / official / blocked` 是「可见性 / 信任」混合写法，以本条为准；RFC §7.1 主机 `app_versions.status` 改用 `lifecycle`；D9 / D12 / 能力矩阵的信任分级映射到 `trust_tier`。
    - 合法转移及 actor：`submit` → `unreviewed`（作者）；admin 领取 → `in_review`；`in_review` → `approved` 或 `rejected`（admin，带 `reviewed_at` / `review_notes` / 乐观锁）；`in_review` 超时（默认 7 天）告警并退回 `unreviewed`；任意状态可被 admin 下架为 `blocked`（同时写 blocklist）；`approved` 可由作者 `deprecated`（从列表移除，已装用户可继续用，不再作为升级目标）。`approved` 不能直接改成 `rejected`，必须走 `blocked` + blocklist。
    - 可见性：`approved + active` 才进列表 / 关键词搜索；`unreviewed` 仅可凭链接安装且安装页显著提示，`in_review` 暂停链接安装（`E_REVIEW_IN_PROGRESS`）；`rejected` / `blocked` 拒绝安装和启动，并**同时强制停用已安装该版本的用户**（清空 `update_available_version`、置 `app_installs.status = disabled`、撤销该版本租约）；blocklist 解除后不自动恢复，需用户确认 + 完整安装链重验 + 重签租约才置回 `active`。
-   - channel `app_versions` 字段：`review_status`、`lifecycle`、`trust_tier`、`package_hash`、`root_hash`、`seq`（单调）、`review_version`（审核乐观锁）、`reviewed_at`、`review_notes`、`reviewer_id`、`blocked_at`。`GET /api/v1/apps?q=&category=&cursor=` 只返回 `approved + active`；`POST /api/v1/apps` 只做 app_id 注册 / 所有权绑定，`POST /api/v1/apps/:id/versions` 只做版本提交（D5 第 2 条按此收敛）。
+   - channel `miniapp_versions` 字段：`review_status`、`lifecycle`、`trust_tier`、`package_hash`、`root_hash`、`seq`（单调）、`review_version`（审核乐观锁）、`reviewed_at`、`review_notes`、`reviewer_id`、`blocked_at`。`GET /api/v1/miniapps?q=&category=&cursor=` 只返回 `approved + active`；`POST /api/v1/miniapps` 只做 app_id 注册 / 所有权绑定，`POST /api/v1/miniapps/:id/versions` 只做版本提交（D5 第 2 条按此收敛）。
    - 审核输入（channel 收到的材料）：发布包 + 主机生成并签名的 `review_bundle`（`signature.json.files`、文件清单一致性复核结果、相对上一版本的权限 diff、无头渲染截图、`app.test` 结果、声明域名 / `ai.endpoint` / `actions.migrate` 汇总、申请 `trust_tier`）。channel **只做可复算校验**：验 `review_bundle` 签名与 `package_hash` 绑定、`files` 与 zip 条目一致、重算 `root`、manifest 引用检查、权限 diff 与声明清单；截图 / 测试结果标「作者提供、仅供参考」。不运行主机 validator / 渲染器 / 测试执行器，不新增共享校验服务。D20 第 4 条的审核清单补上 `prompts/system.md`（注入安装者模型）、`ai.endpoint`（`author` 模型数据去向）、`network.allow`（外传域名）、`actions.migrate`（更新时执行）。
    - **`runtime: scripted` 分发边界**：T2 QuickJS 落地前，`app.publish` 允许 `scripted` 包但**只能自己 / 群 / 链接分发**；`app.submit` 一律拒绝并返回 `E_RUNTIME_NOT_REVIEWABLE`；安装者主机遇到非内置的 `runtime: scripted` 包返回 `E_RUNTIME_UNSUPPORTED`。Phase 2.5 公开列表只收 `runtime: declarative`（D8、D20、D21）。
 
 6. **更新资格是一条可判定规则，不是 `review_status = approved` 一个条件。**
-   - 主机在应用打开、应用列表刷新和每 6 小时调用 `POST /api/v1/apps/updates`（批量、带签名的更新查询端点，格式见 RFC §11.6，避免逐应用泄露已装清单）；候选版本必须**同时**满足：
+   - 主机在应用打开、应用列表刷新和每 6 小时调用 `POST /api/v1/miniapps/updates`（批量、带签名的更新查询端点，格式见 RFC §11.6，避免逐应用泄露已装清单）；候选版本必须**同时**满足：
      1. `review_status = approved` 且 `lifecycle = active`，并有未过期、用内置 `channel_key_pins` 公钥可验签的 `review_attestation`（绑定 `packageHash` / `seq` / `trustTier`）；
      2. `seq` 大于 `app_installs.installed_seq`、`version` 严格大于 `installed_version`（SemVer；禁止把低版本当升级，回滚只能走显式 `app.rollback`）；
      3. `minHostVersion` / `minClientVersion` / `runtime` / `schemaVersion` / `dataVersion` 兼容；
@@ -920,7 +938,7 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
    - `app_dev_bindings(app_id, instance_id, host_path, workspace_display_uri, app_root, ignore_json, snapshot_id, workspace_revision, last_good_tree_ref, bound_at, updated_at)`；绑定是作者本机态，不进包、不同步给安装者。
    - `app_installs` 增 `installed_seq`、`update_available_version`、`update_package_hash`、`update_seq`、`update_attestation`、`checked_at`、`previous_package_hash`、`previous_data_version`、`active_snapshot_id`、`previous_snapshot_id`。`installed_seq` 是更新资格规则里 `seq` 单调的比较基准。
    - **审核态唯一权威**：`app_submissions` 记录提交 / 断网重试状态，`app_versions` 的 `review_status` / `lifecycle` / `trust_tier` / `seq` 只是 channel 的只读缓存（带 `last_synced_at`，超过 TTL 重新拉取）；仅本地发布、从未提交的版本取 `lifecycle = 'local'`、`review_status = NULL`。不得在两处各自写入互相冲突的审核结论。
-   - 主机新增 `app_submissions`；channel `app_versions` 增第 5 条所列字段。
+   - 主机新增 `app_submissions`；channel `miniapp_versions` 增第 5 条所列字段。
 
 ### 后果
 
@@ -944,7 +962,7 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
 ### 决策
 
 1. **Phase 2.5 只做“Shepaw 应用中心”，不做完整市场。** 范围锁定为：分类、关键词搜索、应用详情、安装/更新、举报/下架。不做排名、评论、推荐、付费、广告。
-2. **供给先收紧。** 首批采用邀请制/白名单发布者；发布者必须完成身份验证和 app_id 所有权绑定：身份验证指 channel 在 `POST /api/v1/apps` 注册时核验发布者账号，并把结果写入 `publisher_attestation`（`publisher.id ↔ keyId`）；未通过则不签发 attestation、不建立 `app_owner_pins` 所有权记录，公开安装按 D21 缺 attestation 直接拒绝（`E_REVIEW_ATTESTATION_INVALID`），不回退 TOFU。**只有 `unreviewed + active` 版本**不进入中心、可凭链接安装；`in_review` 按 D21 暂停链接安装（`E_REVIEW_IN_PROGRESS`），不算「可凭链接安装的未审核版本」。
+2. **供给先收紧。** 首批采用邀请制/白名单发布者；发布者必须完成身份验证和 app_id 所有权绑定：身份验证指 channel 在 `POST /api/v1/miniapps` 注册时核验发布者账号，并把结果写入 `publisher_attestation`（`publisher.id ↔ keyId`）；未通过则不签发 attestation、不建立 `app_owner_pins` 所有权记录，公开安装按 D21 缺 attestation 直接拒绝（`E_REVIEW_ATTESTATION_INVALID`），不回退 TOFU。**只有 `unreviewed + active` 版本**不进入中心、可凭链接安装；`in_review` 按 D21 暂停链接安装（`E_REVIEW_IN_PROGRESS`），不算「可凭链接安装的未审核版本」。
 3. **中心内分两个分区：**
    - **官方精选**：`trust_tier = official`，只给 Shepaw 系统发布者；
    - **社区应用**：`approved` 的 `community` 版本，过安全审核，但不代表官方质量背书。
@@ -964,6 +982,8 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
 
 **状态：Accepted**
 **影响：D1、D2、D4、D9、D10、D14、D17、D19、D21、D22；RFC §6.3、§8.2、§9.5、§10、§13、§14、§15；App operator；host operator service；page/action schema**
+
+> 修订（D24 第 10–12 条）：operator 默认跑在主机无头会话，不依赖手机前台；确认按后果分级；多应用编排（第 3 条）移到 Phase 3，Phase 2 先做 6 种动作。
 **协议基线：`docs/ai_app_operator_protocol_v0.md`；观察/动作/结果/确认 schema 在 `docs/schemas/operator-*.schema.json`**
 
 ### 问题
@@ -1001,3 +1021,97 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
 - 需要新增页面语义校验、operator 协议、授权模型、审计存储和跨作者验收套件。
 - **实现基线（以 `shepaw-cli` 为准）**：主机当前没有 `app.*` 命令（`crates/command/catalog.json`）、没有 `app` 帧族（`crates/protocol/src/frames.rs` 的 `InboundFrame` 无 `App` 变体）、没有 `crates/api/src/app/` 模块、没有页面级 `revision`（`crates/api/src/session_runtime.rs` 的 `revision` 是 turn 队列代际，不可复用）、没有可复用的运行时脱敏服务（`crates/cli/src/diag.rs` 的 `redact_value` 是 `pub(crate)` 的诊断导出工具）。这些与确认持久化（`ApprovalBook` 纯内存 / `ApprovalBus` 缺 digest）、结果缓存（`TurnLog::accept_once` 只判重不缓存结果）、可见性证据（主机无 App 前台状态机）共同构成 D23 的新建工作量，见 `docs/ai_app_operator_protocol_v0.md` §16.1 与 RFC §14。
 - 观察结果由主机从已验签静态包编译语义骨架、合并 App 上报的运行时投影后生成；静态字段不得被 App 覆盖。确认状态只由主机写入；`agent_id = Principal.id`、`device_id = Principal.via_device`；平台按 capability / 字段名强制 confirm / risk / sensitive，作者声明只能加严。
+
+---
+
+## D24：开工前收口——Phase 0 契约包、范围收敛与排期重估
+
+**状态：Accepted（2026-11-26）**
+**影响：D2、D3、D5、D12、D13、D14、D15、D16、D21、D23；RFC §4、§6.3、§9.5、§13、§14、§15；Spec §1、§3、§6、§9；operator 协议 §1、§3、§4、§9、§13；能力矩阵；`app.schema.json`；示例**
+
+### 背景
+
+2026-11-26 的开工评审（文档一致性 + 代码现状核对）结论是：Phase 0 可以按限定切片开工，但 Phase 0–2.5 不能按原排期整体承诺。主要问题有三类：Phase 0 的载体、令牌和动作执行位置没闭合；主机实际需要一套无头页面运行时却没计入；范围和排期偏乐观。本决策一次性收口，后文与其他文档冲突时以本条为准。
+
+### 决策
+
+#### A. Phase 0 契约包（开工第 1 周补齐，阻塞编码）
+
+1. **Phase 0 的载体是草稿预览会话，不是「聊天内嵌页面」。** 惜宝在聊天里给出应用卡片，用户点开后进入 `preview` 会话（D14 第 6 条）全屏渲染草稿。聊天消息里不内嵌可交互页面树。
+2. **令牌矩阵。** 每个 `app` 帧带且只带一种会话令牌，主机按下表授权：
+
+   | 会话 | 令牌 | 签发时机 | 可用能力 | 引入阶段 |
+   |---|---|---|---|---|
+   | 草稿预览 | `preview_session_token`，绑定 `app_id + draft_id + draft_revision + device_id` | 打开预览 | `storage.*`（隔离到 `drafts/<draft_id>/data/`）、`ui.*`、`clipboard.*`、`events.emit` | Phase 0 |
+   | 本机自装 | `install_session_token`，`source = self` | 自装完成、打开应用 | manifest 声明且用户已授予的全部能力 | Phase 1 |
+   | 正式安装 | `install_session_token`，`source = link / group / channel` | 安装完成、打开应用 | 同上 | Phase 2 |
+   | Agent 操作 | `operator_session_id`（不是 capability token，见协议 §3.2） | 首次 observe | 继承对应安装的授权 | Phase 2 |
+
+   `install`、`publish`、`submit` 等管理 op 走 App 与主机已认证连接的 Principal + approval token，不使用应用会话令牌。
+
+3. **动作执行位置。** D2 第 3 条修订为：动作的 `steps` 一律在主机执行；`ui.*` / `clipboard.*` / `device.*` 由主机产出为 `effects`，App 执行后把结果回报主机审计。Phase 0–1 中 `ui.*` 只能出现在动作末尾，作为不返回值的 effect（`toast`、`navigate`、`back`、`copy`）。需要回值的 effect（`ui.modal` 的 `{confirmed}`、`clipboard.read`、设备能力）要求主机挂起动作、等 App 回结果再继续，这套挂起/恢复协议（`request_id`、超时、断线恢复、幂等）在 Phase 2 开工前定；在此之前，校验器拒绝把它们写在 `steps` 中间。
+4. **主机无头页面运行时是核心，App 是镜像。** `app.test`、`app.render`、operator 都需要主机自己跑页面：`setData`、`statePatch` 合并、导航栈、`local` 求值、列表展开、revision。这套运行时以 Rust 实现为准（从 `crates/flow/src/expr.rs` 抽出独立 crate 扩展），App 侧 Dart 实现是镜像。一致性测试从「表达式」扩展到「运行时语义」：同一组输入事件序列在两端产生相同的 state、渲染树和 revision。
+5. **一致性语料是 Phase 0 退出条件。** `binding-conformance.json` 在 Phase 0 结束前至少 80 例，覆盖全部白名单函数、空值与类型边界、字符串插值里数字/布尔/null 转字符串的规则；另起 `runtime-conformance.json` 覆盖第 4 条的事件序列。两端 CI 必须 100% 通过。Spec §1「Phase 1 前补齐」改为 Phase 0。
+6. **命名冲突。**
+   - 主机 v2 `crates/pouch/src/space.rs` 里主机专用的 `app` space 改名为 `hub`，随 D13 的 scope 迁移一起 rehome（旧路径只读兼容一个版本）；`app:<app_id>` scope 保持不变。
+   - App 侧 `lib/storage/pouch_scope.dart` 的 `PouchScopeKind` 同步加 `app`。
+   - channel 已有的 `app_versions` 表存的是 Shepaw 自身安装包，不动；mini app 相关新表统一用 `miniapp_` 前缀：`miniapps`、`miniapp_versions`、`miniapp_blocklist`、`miniapp_reports`、`miniapp_ownership`。HTTP 路径同样改为 `/api/v1/miniapps*`，避免与 `/admin/api/app-versions` 混淆。主机侧表名（`apps`、`app_versions`、`app_installs` …）在主机库内不冲突，保持不变。
+7. **安装校验顺序统一。** 先校验整包再解压：`package_hash` → 解压边界（路径穿越、条目数、总大小）→ 逐文件 hash → 重算 `root` → 验签 → 按来源校验 attestation / TOFU → 撤销 / blocklist → `minHostVersion` / `minClientVersion` → 权限。D3 第 8 条、Spec §3 与 §9 按此改写。
+8. **调用延迟预算。** 一次 `invoke` 往返（App 发出到收到 `app_result`）的 p95：局域网 < 300 ms，经中继 < 800 ms。Phase 0 第 1 周用 echo spike 实测，超标则先解决链路再写业务。
+
+#### B. 进入后续阶段前已拍板的事项
+
+9. **Phase 1 增加本机自装（`source = self`）。** 作者可以把当前草稿冻结成一个本机版本并安装到自己的主机：走正常的 `app_installs`、`app_grants`、审计和授权 UI，因此 AI、通知等能力都能用。约束：
+   - 只能装在作者自己的主机，不能分享、不进 channel；包用作者本机密钥签名，未配置密钥时用开发者临时 key，`trust_tier = self`；
+   - 常驻能力（`media.session`、`notification.push`、`background.sync`）对 `self` 来源不需要审核（作者就是用户本人），由用户在授权 UI 里显式开启；
+   - 草稿继续编辑不影响已装版本；再次自装即升级，走同一套 `dataVersion` 迁移。
+   D14 第 6 条的「预览只放行 storage / ui」继续有效，预览和自装是两条路径。
+10. **Agent 操作默认跑在主机无头会话，不依赖手机前台。** operator session 在主机的无头页面运行时里执行（第 4 条），手机锁屏、用户不在、App 没打开时都能操作。「静默操控」的防线从「App 必须在前台可见」改为：
+    - 会话期间在用户所有在线设备上显示常驻的「Agent 正在操作 <应用>」状态，App 打开同一应用时实时镜像该会话，用户可随时暂停或接管；
+    - 全程审计不变；
+    - 需要人参与的环节（平台确认、敏感输入、OS/设备能力）推送到用户设备，动作返回 `pending` / `confirmation_required`，没有可达设备就一直等待到过期，不降级执行。
+    协议里的可见性心跳和 `E_APP_NOT_VISIBLE` / `E_APP_NOT_RUNNING` 不再作为 T1 act 的前置条件，保留给 Phase 4 需要真实界面的 `agent.operate.ui`。
+11. **确认按实际后果分级，不按调用名一刀切。**
+    - **每次确认（critical）**：付款、不可逆删除、以用户名义向他人发送内容（消息、邮件、发帖）、授权或关键设置变更、跨应用数据交接。
+    - **任务内可放行（high）**：写非自有 pouch scope、`net.request` 访问 manifest 声明之外首次出现的端点、`agent.chat` / `ai` 调用把应用数据发往作者自带模型（`ai.model: author`）、`flow.start` / `instructions.run`。用户可在一次任务里选择「本次任务内不再询问」，放行记录绑定 operator session，会话结束即失效。
+    - **不确认（low / medium）**：应用自有数据的读写、使用用户自己的模型的 `agent.chat`、manifest 已声明域名内的 `net.request`、导航和填值。
+    - 字段名启发式（`password|code|phone|email` …）只用于**敏感输入脱敏**，不再触发动作确认。
+    作者仍只能加严、不能放宽。
+12. **范围收敛。**
+    - 离线租约（D12、D16）和离线写队列（D15 的 `offline: queue`）后移到 Phase 2.5 之后；之前离线只读：已缓存页面可看，写操作直接返回 `E_OFFLINE`。schema 保留字段。
+    - 工作区开发模式（D21 第 1–3 条）从 Phase 1 移到新增的 **Phase 1.5**，与挂载视图、跨平台 watcher 一起交付；Phase 1 只做草稿模式。
+    - 多应用编排（D23 第 3 条、协议 §8.1、`open`、跨应用 `share`/`export`）从 Phase 2.5 移到 Phase 3；Phase 2.5 只保证单应用 Agent 操作。
+    - 后台媒体播放（`media.session` 后台部分）从 Wave 1 移到 Phase 2.5 之后；Phase 2 只做前台播放。
+    - operator 在 Phase 2 先做 6 种动作：`observe`（命令）、`invoke`、`setValue`/`fill`、`navigate`、`back`、`resume`（确认后恢复）；其余（`select`、`longPress`、`scroll`、`refresh`、`dismiss`、`open`、`share`、`export`）在 Phase 2.5 / Phase 3 补齐。观察结果的结构一次定全，不随动作分批变化。
+    - 发布者密钥轮换（D3 第 5 条）、app id 转让（D3 第 9 条）、channel 密钥轮换：数据字段和表结构保留，流程后移到 Phase 3；首批是白名单发布者，人工处理。
+13. **Phase 2.5 公开开放的数据门槛。** 开放陌生用户凭链接安装和应用中心公开列表之前，必须先看两项数据：有常开主机的活跃用户占比、主机日均在线时长。阈值在 Phase 2.5 开工前按实际数据拍板；不达标时 Phase 2.5 照常交付，但只对邀请用户开放。
+
+#### C. 文档一致性修正（随本决策一并改）
+
+14. 更新只做手动：Spec §9 里「低风险可自动更新」删除，与 D19、D21 一致。
+15. `app_result` 只是「对某个请求的响应」，方向跟随请求：App 发起的 op（`invoke`、`render` …）由主机回 `app_result`；主机发起的 op（Phase 4 的 `agent_observe` 等）由 App 回 `app_result`。
+16. `call` 与权限：`steps[].call` 只有映射到 capability 的才必须在 `permissions` 中声明；`ui.*`、`events.emit`、`state.*` 不需要声明。
+17. `confirm: true` 的动作不能声明 `offline: queue`（离线队列后移后此字段暂不生效，校验器仍拒绝这种组合）。
+18. `app.json` 新增可选 `assets: string[]`（包内 glob），工作区发布只收 `app.json` 引用到的文件和 `assets` 命中的文件。
+19. 能力矩阵中标为「已有」的 camera / location / file 改为「底层已有、缺调用契约」，在补齐 D11 契约前不可调用；`device.health` 统一为 `critical`。
+
+### 排期重估
+
+| 阶段 | 内容变化 | 时间 |
+|---|---|---|
+| Phase 0 | +主机无头运行时核心、运行时一致性语料、命名迁移、延迟 spike | 6–8 周 |
+| Phase 1 | −工作区模式，+本机自装 | 6–8 周 |
+| Phase 1.5 | 工作区模式 + 挂载视图 + 跨平台 watcher | 3–4 周 |
+| Phase 2 | −离线租约/队列、−后台媒体，operator 收窄到 6 种动作 | 8–10 周 |
+| Phase 2.5 | −多应用编排，+channel Ed25519 签名能力、`miniapp_*` 表与审核工具 | 5–7 周 |
+| **到公开 beta** | | **28–37 周（约 7–9 个月）** |
+
+Phase 1.5 可与 Phase 2 前半段并行，乐观情况下能省 3 周。原先「4.5–6 个月到公开 beta」作废。
+
+### 后果
+
+- Phase 0 第 1 周不写业务代码，先交付契约包（第 1–8 条）和延迟 spike。
+- 主机多出一个独立的页面运行时 crate，成为 `app.test` / `app.render` / operator 的共同底座，也是两端一致性的基准实现。
+- Agent 操作不再要求用户把手机拿在手上，更接近「人能做的 Agent 都能做」；代价是必须做好多设备的常驻状态提示、镜像和接管。
+- 确认次数明显减少，但「任务内放行」引入了新的状态（绑定 session 的放行记录），需要审计。
+- 公开 beta 时间从约 5 个月推迟到约 7–9 个月；被后移的离线、工作区、多应用编排、后台媒体都保留了数据结构，不需要返工。

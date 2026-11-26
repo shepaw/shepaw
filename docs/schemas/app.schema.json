@@ -217,6 +217,18 @@
       "type": "string",
       "maxLength": 64
     },
+    "assets": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "description": "包内 glob（相对包根，不得以 / 开头或含 ..），命中的文件进入安装包；未被 manifest 引用又未命中的文件不进包（D24 第 18 条）",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$))[A-Za-z0-9_\\-./*{},]+$"
+      }
+    },
     "metadata": {
       "type": "object",
       "additionalProperties": false,

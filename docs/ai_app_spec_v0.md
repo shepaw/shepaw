@@ -108,7 +108,7 @@
 
 ### 1.5 一致性契约
 
-主机与 App 的求值一致性由 `docs/schemas/binding-conformance.json` 约束：每条用例包含表达式、上下文、期望值和 `scope`（`local` / `host`）。App CI 跑 `local`，主机 CI 跑全部；Phase 1 前扩展到覆盖全部白名单函数。
+主机与 App 的求值一致性由 `docs/schemas/binding-conformance.json` 约束：每条用例包含表达式、上下文、期望值和 `scope`（`local` / `host`）。App CI 跑 `local`，主机 CI 跑全部。**Phase 0 退出条件**（D24 第 5 条）：至少 80 例，覆盖全部白名单函数、空值与类型边界、字符串插值里数字 / 布尔 / `null` 转字符串的规则。另有 `docs/schemas/runtime-conformance.json` 约束页面运行时语义（同一事件序列在两端产生相同的 state、渲染树和 revision），以主机 Rust 运行时为基准实现（D24 第 4 条）。
 
 组件语义校验由 `docs/schemas/component-cases.json` 约束：主机 `componentRegistry` 与 App renderer 对同一节点必须给出相同的接受/拒绝结果。
 
@@ -262,6 +262,7 @@ my-app/
 | `minHostVersion` | | SemVer 下限 |
 | `minClientVersion` | | App 客户端 SemVer 下限（决策 D18） |
 | `homepage` / `license` | | 展示信息 |
+| `assets` | | 包内 glob 数组（如 `assets/**/*.png`），命中的文件进入安装包；未被引用又未命中的文件不进包（D24 第 18 条） |
 | `metadata` | | 标签、语言等 |
 
 ### 3.2 `ai`
@@ -303,7 +304,7 @@ my-app/
 - 签名载荷是规范化 JSON（RFC 8785 / JCS）：
   `{ schemaVersion, id, version, publisher: { id, keyId, publicKey }, permissions, root }`。
 - `keyId` 是公钥指纹（`sha256` 前 8 字节 hex，16 个字符）。两份 channel 签名材料都在包外（§3.3）：`publisher_attestation` 绑定发布者身份，`review_attestation` 绑定审核结论与 `packageHash`。
-- 安装校验顺序：逐文件 hash → 重算 `root` → 验签 → **按分发来源分支**：公开分发必须校验 `publisher_attestation` + `review_attestation`（用内置 channel pin 验签；缺 / 过期 / 验签失败 / `packageHash` 不匹配返回 `E_REVIEW_ATTESTATION_INVALID` 并拒绝安装，不回退 TOFU），链接 / 群分发走 TOFU pin → `app_owner_pins` 所有权 → blocklist（命中 `in_review` / `rejected` / `blocked` 拒绝安装）→ `minHostVersion` / `minClientVersion` → `package_hash` / 解压边界 → 权限（决策 D3、D19、D21）。
+- 安装校验顺序（D24 第 7 条）：`package_hash` → 解压边界 → 逐文件 hash → 重算 `root` → 验签 → **按分发来源分支**：公开分发必须校验 `publisher_attestation` + `review_attestation`（用内置 channel pin 验签；缺 / 过期 / 验签失败 / `packageHash` 不匹配返回 `E_REVIEW_ATTESTATION_INVALID` 并拒绝安装，不回退 TOFU），链接 / 群分发走 TOFU pin → `app_owner_pins` 所有权 → blocklist（命中 `in_review` / `rejected` / `blocked` 拒绝安装）→ `minHostVersion` / `minClientVersion` → 权限（决策 D3、D19、D21、D24）。
 - 密钥轮换用旧私钥签署 rotation 声明；撤销按 `publisherId` / `keyId` 生效。
 - `signature.json` 的 `keyId` / `publicKey` 由主机在 `app.publish` 时从作者 OS keychain 读取并写入，manifest 不需要预置；校验时用 `publisher_attestation`（公开分发）或 TOFU pin（链接 / 群分发）把 `publisher.id` 与 `keyId` 绑定。
 - 工作区开发模式下，发布包只含 `collectAppFiles()` 的结果（见 §3.4）；`signature.json` 本身不进入 `files`（决策 D21）。
@@ -313,7 +314,7 @@ my-app/
 工作区可能含密钥、依赖目录和构建产物，发布包过滤是「工作区唯一源」模式下唯一的内容边界，因此必须是 **allowlist 优先、可复现、安装包与审核包分离**，而不是模糊黑名单。
 
 - **作者态唯一入口** `collectAppFiles(app_root, ignore)`：输入 `app_root`（真实绝对路径下的子目录）与版本化忽略配置，输出「路径 → 内容 hash」清单。监听（RFC §9.4）、校验、预览、发布都消费同一份输出；channel 侧**没有工作区**，只能按 `signature.json.files` 校验 zip 条目逐项一致、manifest 引用全部在 `files` 内并重算 `root`，不一致即拒收。
-- **安装包文件集** `collectAppFiles()`：`app.json` + `pages` / `actions` / `ai.systemPrompt` / `icon` 引用的路径 + 显式 `assets` glob；黑名单只作二次保险。
+- **安装包文件集** `collectAppFiles()`：`app.json` + `pages` / `actions` / `ai.systemPrompt` / `icon` 引用的路径 + `app.json.assets` 命中的文件；黑名单只作二次保险。
 - **审核包文件集** `collectReviewFiles()` = 安装包 + `tests/` + 生成物（权限 diff、渲染截图、测试结果）。发布前规范化 `app.json`，在签名前移除 `tests` 字段；`app.test` 在作者态执行，结果随 `review_bundle` 提交——`review_bundle` 由主机在 `app.publish` 时生成、用发布者 Ed25519 key 签名并绑定 `package_hash`，`app.submit` 随包上传，channel 验签与绑定（错误返回 `E_REVIEW_BUNDLE_INVALID`）；其中截图 / 测试结果只作参考，channel 只做可复算校验、不运行主机 validator。安装包内不存在指向包外文件的引用。
 - **黑名单（二次保险，具体模式与 fixtures 落在版本化配置并进 CI）**：`.git/`、`node_modules/` 等依赖目录、构建产物、隐藏文件、`.env*`、`*.pem` / `*.key` / `*.p12` / `*.jks` / `*.keystore` / `key.properties` / `credentials*` / `secrets*` / `*.npmrc` / `.netrc` / `.git-credentials` / 服务账号 JSON、`.shepawignore` 自身及其列出的路径。
 - **路径与大小校验**：逐文件 realpath 前缀必须落在 `app_root` 内；拒绝符号链接、硬链接、`..`、绝对路径、Windows 盘符 / 反斜杠路径、设备文件；哈希前按 §2 校验文件数、单文件（2 MB）与单包（5 MB）上限。`packagePath`（`app.schema.json`）也要拦 Windows 绝对路径。
@@ -616,7 +617,7 @@ my-app/
 { "type": "flow", "flow": "flow_id_or_name", "input": {...} }
 ```
 
-> 动作文件按 `action.schema.json#/definitions/action` 校验；页面事件按同文件的 `#/definitions/handler` 校验。declarative 动作可声明 `offline: "queue"`：仅当步骤只含 `storage.*` 且不含 `net` / `agent` / `flow` / `pouch` 时，主机离线可整动作入队，联网后按 `request_id` 幂等重放（决策 D15）。尾部 `ui.toast` / `ui.modal` 是可选通知，不是入队必要条件。
+> 动作文件按 `action.schema.json#/definitions/action` 校验；页面事件按同文件的 `#/definitions/handler` 校验。**离线写队列后移到 Phase 2.5 之后（D24 第 12 条）**，在此之前离线写一律返回 `E_OFFLINE`，`offline` 字段保留但不生效；`confirm: true` 的动作不能声明 `offline: "queue"`（D24 第 17 条）。落地后的语义：declarative 动作可声明 `offline: "queue"`：仅当步骤只含 `storage.*` 且不含 `net` / `agent` / `flow` / `pouch` 时，主机离线可整动作入队，联网后按 `request_id` 幂等重放（决策 D15）。尾部 `ui.toast` / `ui.modal` 是可选通知，不是入队必要条件。
 
 ### 6.1 declarative
 
@@ -657,9 +658,11 @@ my-app/
 
 | 字段 | 说明 |
 |---|---|
-| `call` | 能力名，必须在 `permissions` 中声明 |
+| `call` | 调用名，必须命中 §6.5 契约表；表中「所需 capability」不为「无」的调用，其 capability 必须在 `permissions` 中声明。`ui.navigate` / `ui.back` / `ui.toast` / `ui.modal` / `events.emit` 不需要声明（D24 第 16 条） |
 | `args` | 参数，支持绑定 |
 | `as` | 结果绑定到上下文变量；结果为 `null` 时忽略，不覆盖已有值 |
+
+**effect 的位置（D24 第 3 条）：** `steps` 在主机执行；`ui.*` / `clipboard.*` / 设备调用由主机产出为 effect，App 执行后回报主机审计。Phase 0–1 只允许不回值的 effect（`ui.navigate` / `ui.back` / `ui.toast` / `clipboard.write`）出现在动作**末尾**；需要回值的调用（`ui.modal`、`ui.share`、`clipboard.read`、设备调用）要求主机挂起动作等待 App 回结果，挂起 / 恢复协议在 Phase 2 前定，在此之前校验器拒绝把它们写在 `steps` 中，返回 `E_EFFECT_NOT_TERMINAL`。
 | `when` | 条件，false 跳过 |
 | `onError` | `fail`（默认）/ `continue` / `{ "message": "..." }`（失败时提示） |
 
@@ -806,7 +809,7 @@ manifest 中的 capability 只表示授权；declarative 步骤里的 `call` 必
 
 **迁移动作 `actions.migrate`（D18、D21）：**
 
-- `dataVersion` 增大时 `app.json.actions.migrate` 必须指向一个 declarative 动作；动作签名固定：无 `input`，只允许 `storage.*` 步骤，禁止 `net.*` / `agent` / `flow` / `pouch.*` / 设备与 `ui.*` 之外的任何其他 call。
+- `dataVersion` 增大时 `app.json.actions.migrate` 必须指向一个 declarative 动作；动作签名固定：无 `input`，只允许 `storage.*` 步骤，外加末尾可选的 `ui.toast`（进度提示，无界面时丢弃）；其他任何 call（`net.*` / `agent` / `flow` / `pouch.*` / 设备 / 其余 `ui.*`）一律拒绝。
 - 必须是幂等的（可重跑），有超时（60s）与重试上限；输出不回写页面 `state`，只作用于目标快照的 `data/`。
 - 执行时机在**版本切换前**：主机先做 `data/` 快照（落 `snapshots/<snapshot_id>/`），在新快照上执行 migrate，成功才原子切换 `active_snapshot_id` + `data_version`；失败丢弃新快照、保留旧版本启动。pouch 是 CAS 对象库，这里的「事务」= 快照 + 指针原子切换，不是 SQLite 事务。
 - 缺 `migrate` 却增大 `dataVersion` 返回 `E_DATA_MIGRATION_MISSING`；回滚按目标版本 `dataVersion` 选匹配快照，无快照返回 `E_DATA_SNAPSHOT_MISSING` 并拒绝回滚；`dataVersion` 下降只能由回滚触发。
@@ -842,7 +845,7 @@ manifest 中的 capability 只表示授权；declarative 步骤里的 `call` 必
 | `device.sensors` | medium | 加速度/陀螺仪等，按频率与时长限额 |
 | `device.bluetooth` | high | 蓝牙扫描/连接，按设备白名单 |
 | `device.nfc` | high | NFC 读写，前台限定 |
-| `device.health` | high | 健康数据，逐项授权 |
+| `device.health` | critical | 健康数据，逐项授权 + 审核（与能力矩阵一致，D24 第 19 条） |
 | `media.play` | high | 播放本地/远程音频，返回 `session_id` |
 | `media.session` | high | 后台播放、锁屏控制、音频焦点 |
 | `media.stream` | high | HLS/分段流；域名白名单 + 带宽配额 |
@@ -902,7 +905,7 @@ manifest 中的 capability 只表示授权；declarative 步骤里的 `call` 必
 **能力包与信任分级（决策 D9）：**
 
 - 安装页按 `core` / `capture` / `media` / `reading` / `social` / `location` / `commerce` 聚合展示，底层仍逐 capability 授权；
-- `trust_tier`（`community` / `official`）按**版本**存于 channel `app_versions`，由审核结论写入、不按 app 继承；`official` 只给 Shepaw 系统发布者；`review_status != approved` 的版本默认关闭 `media.session`、`notification.push`、`background.sync` 等常驻能力（决策 D9、D21）；
+- `trust_tier`（`community` / `official`）按**版本**存于 channel `miniapp_versions`，由审核结论写入、不按 app 继承；`official` 只给 Shepaw 系统发布者；`review_status != approved` 的版本默认关闭 `media.session`、`notification.push`、`background.sync` 等常驻能力（决策 D9、D21）；
 - 高风险能力保留用户可见确认；提前申请 OS 权限不替代应用级授权。
 
 ### 7.3 默认拒绝与离线租约
@@ -915,6 +918,8 @@ manifest 中的 capability 只表示授权；declarative 步骤里的 `call` 必
 - 安装时展示权限，用户可逐项拒绝；拒绝后应用仍可打开，但相关功能报错。
 
 **离线与能力租约（决策 D12）：**
+
+> D24 第 12 条：离线租约与离线写队列后移到 Phase 2.5 之后。在此之前离线只读：已缓存页面可看，主机能力与写操作返回 `E_OFFLINE`，设备能力离线不可用。下面是落地后的语义。
 
 - 主机能力（`storage` / `pouch` / `agent` / `flow` / `net`）离线不可用，调用返回 `E_OFFLINE`；只有声明 `offline: "queue"` 且只含 `storage.*` + 尾部 `ui.toast` / `ui.modal` 的动作进入待发送队列，联网后由主机重放（决策 D15）。
 - 队列单元是整个动作调用；保存 `request_id`、`input`、`base_state`、`base_versions`，重放按 `request_id` 幂等。`storage.get(withVersion:true)` + `storage.set(expectedVersion)` 可检测冲突，冲突返回 `E_CONFLICT`，不静默覆盖。
@@ -1072,11 +1077,11 @@ pouch://<pouch_id>/app:<app_id>/   # 协议 scope URI；文档展示为 app/<app
 ### 10.3 更新
 
 - 安装者按 RFC §11.6 的资格规则收到新版本提示；`unreviewed` / `in_review` 版本本身不提示，链接安装的 `unreviewed` 应用仍接受满足全部条件的 `approved` 升级；
-- 低风险且无新增权限时可自动更新（用户设置）；
+- 只做手动更新：主机可以后台预下载并校验，但切换版本必须由用户确认（D19、D21、D24 第 14 条）；
 - 新增权限不自动授予，首次使用时询问（决策 D4）；
-- 更新执行 = §10.2 之外的**完整安装链**（逐文件 hash → `root` → 验签 → `publisher_attestation` / `review_attestation` → `app_owner_pins` 或 TOFU pin 一致性 → blocklist → `minHostVersion` / `minClientVersion` → `package_hash` / 解压边界 → 权限差异 → 用户确认），再加 `dataVersion` 迁移与版本/租约/快照原子切换；
+- 更新执行 = §10.2 之外的**完整安装链**（`package_hash` → 解压边界 → 逐文件 hash → `root` → 验签 → `publisher_attestation` / `review_attestation` → `app_owner_pins` 或 TOFU pin 一致性 → blocklist → `minHostVersion` / `minClientVersion` → 权限差异 → 用户确认），再加 `dataVersion` 迁移与版本/租约/快照原子切换；
 - 旧版本保留，支持回滚；回滚后的有效授权 = grant ∩ 目标版本 permissions；按目标版本 `dataVersion` 选匹配数据快照，无快照拒绝回滚；回滚前重验目标包 hash / 签名 / blocklist；
-- 主机可标记版本 `deprecated` / `blocked`；`rejected` / `blocked` 同时强制停用已安装该版本的用户并撤销其租约；自动更新只在无新增权限且 `dataVersion` 兼容时启用。
+- 主机可标记版本 `deprecated` / `blocked`；`rejected` / `blocked` 同时强制停用已安装该版本的用户并撤销其租约。
 
 ---
 
@@ -1136,8 +1141,9 @@ pouch://<pouch_id>/app:<app_id>/   # 协议 scope URI；文档展示为 app/<app
 | `E_CONFIRMATION_EXPIRED` | 确认记录过期/已用/绑定失效（D23） |
 | `E_CONFIRMATION_DENIED` | 用户拒绝确认（D23） |
 | `E_MULTI_APP_UNSUPPORTED` | Phase 2 单应用闭环不支持 `open` 跨应用（D23） |
-| `E_APP_NOT_RUNNING` | 应用未运行且无法在 operator 可见模式启动（D23） |
-| `E_APP_NOT_VISIBLE` | App 带 session id 的可见性心跳超过主机 TTL（默认 15s），不能继续静默操作；不接受 App 单方面上报布尔值（D23） |
+| `E_APP_NOT_RUNNING` | （Phase 4 `agent.operate.ui`）应用未运行且无法在可见模式启动；T1 会话在主机无头运行时执行，不返回此错误（D23、D24） |
+| `E_APP_NOT_VISIBLE` | （Phase 4 `agent.operate.ui`）App 带 session id 的可见性心跳超过主机 TTL（默认 15s）；T1 会话不使用（D23、D24） |
+| `E_ACTION_UNSUPPORTED` | operator 动作在当前阶段尚未实现（D24 第 12 条） |
 | `E_PAGE_ROOT` | 已在根页面，无法继续 `back`；按平台约定等价于退出应用（D23） |
 | `E_CONFLICT` | `expectedVersion` 不匹配或离线重放冲突（D15） |
 | `E_PAYLOAD_TOO_LARGE` | App→Host 控制帧超过 192 KiB（D18） |
@@ -1168,6 +1174,8 @@ pouch://<pouch_id>/app:<app_id>/   # 协议 scope URI；文档展示为 app/<app
 | `E_SIGNATURE_INVALID` | 签名/校验失败 |
 | `E_RUNTIME_UNSUPPORTED` | 主机不支持该 runtime；非内置的 `runtime: scripted` 包在安装者主机一律拒绝（D21） |
 | `E_RUNTIME_NOT_REVIEWABLE` | `runtime: scripted` 包在 T2 落地前不能提交 channel（`app.submit` 拒绝）；只能自己 / 群 / 链接分发（D8、D21） |
+| `E_EFFECT_NOT_TERMINAL` | 需要回值的 effect（`ui.modal` / `ui.share` / `clipboard.read` / 设备调用）写在 `steps` 中；挂起 / 恢复协议落地前只允许不回值的 effect 出现在动作末尾（D24 第 3 条） |
+| `E_SESSION_TOKEN_KIND` | 帧携带的会话令牌类型与 op 不匹配（例如用 `preview_session_token` 调用已安装应用的能力，D24 第 2 条） |
 | `E_INPUT_INVALID` | 动作入参不符合 schema |
 | `E_AGENT_OUTPUT_INVALID` | Agent 输出不符合 schema |
 | `E_TIMEOUT` | 超时 |

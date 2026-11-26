@@ -249,7 +249,14 @@
         "offline": {
           "enum": ["reject", "queue"],
           "default": "reject",
-          "description": "queue 要求步骤仅含 storage.* 且不含 net/agent/flow/pouch；尾部 ui.toast/ui.modal 可选。主机离线时按整个动作幂等重放（决策 D15、D21）"
+          "description": "queue 要求步骤仅含 storage.* 且不含 net/agent/flow/pouch；尾部 ui.toast/ui.modal 可选。主机离线时按整个动作幂等重放（决策 D15、D21）。D24：离线写队列后移到 Phase 2.5 之后，在此之前字段保留但不生效；agent.confirm = true 的动作不能声明 queue"
+        }
+      },
+      "not": {
+        "required": ["agent", "offline"],
+        "properties": {
+          "agent": { "required": ["confirm"], "properties": { "confirm": { "const": true } } },
+          "offline": { "const": "queue" }
         }
       }
     },

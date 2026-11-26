@@ -63,30 +63,6 @@
           }
         }
       ]
-    },
-    {
-      "name": "离线入队 → 联网重放（removeTodo，request_id 幂等）",
-      "page": "home",
-      "offline": true,
-      "state": {
-        "todos": [{ "id": "t1", "text": "买牛奶", "done": false }]
-      },
-      "steps": [
-        {
-          "action": "removeTodo",
-          "input": {
-            "id": "t1"
-          },
-          "requestId": "req-fixed-remove-1",
-          "replayTwice": true,
-          "expect": {
-            "ok": true,
-            "state": {
-              "todos": []
-            }
-          }
-        }
-      ]
     }
   ]
 }
