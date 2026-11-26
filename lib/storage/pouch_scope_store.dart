@@ -215,32 +215,48 @@ class HubPouchScopeTransport implements PouchScopeTransport {
     if (uploadId.isEmpty) {
       throw StoreException(StoreError.internal, 'write.begin 没有 upload_id');
     }
-    var offset = 0;
-    do {
-      final end = (offset + chunkSize) > bytes.length
-          ? bytes.length
-          : offset + chunkSize;
+    try {
+      var offset = 0;
+      do {
+        final end = (offset + chunkSize) > bytes.length
+            ? bytes.length
+            : offset + chunkSize;
+        await _call(
+          op: StoreOp.writeChunk,
+          pouchId: pouchId,
+          scope: scope,
+          fields: <String, dynamic>{
+            'upload_id': uploadId,
+            'offset': offset,
+            'data': base64Encode(bytes.sublist(offset, end)),
+          },
+        );
+        offset = end;
+      } while (offset < bytes.length);
       await _call(
-        op: StoreOp.writeChunk,
+        op: StoreOp.commit,
         pouchId: pouchId,
         scope: scope,
         fields: <String, dynamic>{
-          'upload_id': uploadId,
-          'offset': offset,
-          'data': base64Encode(bytes.sublist(offset, end)),
+          'upload_ids': [uploadId],
+          if (expectedVersion != null) 'expected_version': expectedVersion,
         },
       );
-      offset = end;
-    } while (offset < bytes.length);
-    await _call(
-      op: StoreOp.commit,
-      pouchId: pouchId,
-      scope: scope,
-      fields: <String, dynamic>{
-        'upload_ids': [uploadId],
-        if (expectedVersion != null) 'expected_version': expectedVersion,
-      },
-    );
+    } catch (_) {
+      await abortInFlightUpload(
+        (op, fields) async {
+          await _call(
+            op: op,
+            pouchId: pouchId,
+            scope: scope,
+            fields: fields,
+            timeout: const Duration(seconds: 2),
+          );
+        },
+        uploadId,
+      );
+      rethrow;
+    }
   }
 
   @override
@@ -290,23 +306,28 @@ class HubPouchScopeTransport implements PouchScopeTransport {
     }
   }
 
-  /// [scope] 为 null 时不带 scope 字段（只有 scopes 这种按前缀列用的到）。
+  /// [timeout] 只给「尽力而为」的帧用（撤上传）：普通读写仍用 [_timeout]。
+  /// 超时必须由这次 _call 自己收尾，外层再套一层 Future.timeout 会留下一个
+  /// 没人等、还占着控制流订阅的 20 秒 future。
   Future<Map<String, dynamic>> _call({
     required String op,
     required String pouchId,
     PouchScope? scope,
     Map<String, dynamic> fields = const {},
+    Duration? timeout,
   }) async {
     final reqId = 'p-${_uuid.v4()}';
+    final effectiveTimeout = timeout ?? _timeout;
     final done = Completer<Map<String, dynamic>>();
     final sub = _events.listen((event) {
       if (done.isCompleted) return;
       if (event.peerId != peerId) return;
       final type = event.type;
       if (type == 'peer_busy') {
-        // 主机队列满，这一帧没被收下。store 帧用的是 req_id，主机回执里没有
-        // 请求 id 可对，只能按「同一条连接上被拒」处理：立刻失败，别让调用方
-        // 白等一次超时，也别把「主机忙」报成「连不上」。
+        // 主机队列满 / 限流：这一帧没被收下。pouchRequestFrame 现在带
+        // request_id，拒收回执能精确对上被拒的那一帧，不该打断别的同时在途
+        // 的 pouch 调用。老主机回执里没有 request_id（空串）时才按「同一条
+        // 连接上被拒」兜底立刻失败，别让调用方白等一次超时。
         final busyId = event.data['request_id'];
         if (busyId is String && busyId.isNotEmpty && busyId != reqId) return;
         final message = (event.data['message'] as String?)?.trim();
@@ -344,12 +365,12 @@ class HubPouchScopeTransport implements PouchScopeTransport {
           scope: scope,
           fields: fields,
         ),
-      );
+      ).timeout(effectiveTimeout, onTimeout: () => false);
       if (!sent) {
         throw StoreException(StoreError.masterOffline, '连不上这台主机');
       }
       return await done.future.timeout(
-        _timeout,
+        effectiveTimeout,
         onTimeout: () => throw StoreException(
           StoreError.masterOffline,
           '$op 超时',
@@ -364,6 +385,10 @@ class HubPouchScopeTransport implements PouchScopeTransport {
 /// 一条 pouch v2 帧（配对通道和本机 socket 共用同一份字段）。
 ///
 /// [scope] 为 null 时不带 scope 字段：只有 scopes（按前缀列）用得到。
+/// 同时带 `req_id` 与 `request_id`：帧层用前者回包，peer 服务的拒收回执
+/// （`peer_busy` / rate_limited）只认后者。缺了它，主机忙时所有在途 pouch
+/// 调用都会收到一条 request_id 为空的广播并一起失败；补上之后拒收只对
+/// 被拒的那一帧生效。
 Map<String, dynamic> pouchRequestFrame({
   required String op,
   required String reqId,
@@ -377,10 +402,31 @@ Map<String, dynamic> pouchRequestFrame({
       'op': op,
       'v': 2,
       'req_id': reqId,
+      'request_id': reqId,
       'pouch_id': pouchId,
       if (scope != null) 'scope': scope.id,
       ...fields,
     };
+
+/// begin 之后任一步失败，都要主动把这次在途写入撤掉。
+///
+/// 主机把每次 `write.begin` 记成一条 upload，按设备只给 8 个槽位；断连、
+/// 超时、commit 回错都会让半截上传占着槽位不放，攒满之后这台设备就再也
+/// 写不进任何东西（连玉简正文也算一次「上传」，界面却报「上传文件太多」）。
+/// 撤不掉也不能盖掉原始异常：新主机对闲置上传有 10 分钟 TTL 兜底，老主机
+/// 不认这个 op 会回 bad_op。短超时由调用方传给自己的 _call（见 write），
+/// 发送、连接、回包都在 _call 内部封顶并由它自己收尾订阅 / socket，
+/// 既不留没人等的 future，也不会把 write() 卡死在半开连接上。
+Future<void> abortInFlightUpload(
+  Future<void> Function(String op, Map<String, dynamic> fields) send,
+  String uploadId,
+) async {
+  try {
+    await send(StoreOp.writeAbort, <String, dynamic>{'upload_id': uploadId});
+  } catch (_) {
+    // 回执丢了 / 上传其实已经 commit 成功 / 主机还没有这个 op。
+  }
+}
 
 /// `scopes` 的 "data" → scope id 列表。
 List<String> _scopesOf(Map<String, dynamic> data) {
@@ -497,30 +543,45 @@ class LocalPouchSocketTransport implements PouchScopeTransport {
     if (uploadId.isEmpty) {
       throw StoreException(StoreError.internal, 'write.begin 没有 upload_id');
     }
-    var offset = 0;
-    do {
-      final end = (offset + chunkSize) > bytes.length
-          ? bytes.length
-          : offset + chunkSize;
+    try {
+      var offset = 0;
+      do {
+        final end = (offset + chunkSize) > bytes.length
+            ? bytes.length
+            : offset + chunkSize;
+        await _call(
+          StoreOp.writeChunk,
+          scope,
+          fields: <String, dynamic>{
+            'upload_id': uploadId,
+            'offset': offset,
+            'data': base64Encode(bytes.sublist(offset, end)),
+          },
+        );
+        offset = end;
+      } while (offset < bytes.length);
       await _call(
-        StoreOp.writeChunk,
+        StoreOp.commit,
         scope,
         fields: <String, dynamic>{
-          'upload_id': uploadId,
-          'offset': offset,
-          'data': base64Encode(bytes.sublist(offset, end)),
+          'upload_ids': [uploadId],
+          if (expectedVersion != null) 'expected_version': expectedVersion,
         },
       );
-      offset = end;
-    } while (offset < bytes.length);
-    await _call(
-      StoreOp.commit,
-      scope,
-      fields: <String, dynamic>{
-        'upload_ids': [uploadId],
-        if (expectedVersion != null) 'expected_version': expectedVersion,
-      },
-    );
+    } catch (_) {
+      await abortInFlightUpload(
+        (op, fields) async {
+          await _call(
+            op,
+            scope,
+            fields: fields,
+            timeoutOverride: const Duration(seconds: 2),
+          );
+        },
+        uploadId,
+      );
+      rethrow;
+    }
   }
 
   @override
@@ -569,18 +630,21 @@ class LocalPouchSocketTransport implements PouchScopeTransport {
   }
 
   /// [scope] 为 null 时不带 scope 字段（scopes 按前缀列，没有单个 scope）。
+  /// [timeout] 只给撤上传这类尽力而为的帧缩短等待，普通读写仍用 [timeout]。
   Future<Map<String, dynamic>> _call(
     String op,
     PouchScope? scope, {
     Map<String, dynamic> fields = const <String, dynamic>{},
+    Duration? timeoutOverride,
   }) async {
+    final effectiveTimeout = timeoutOverride ?? timeout;
     final reqId = 'l-${_uuid.v4()}';
     final Socket socket;
     try {
       socket = await Socket.connect(
         InternetAddress(socketPath, type: InternetAddressType.unix),
         0,
-        timeout: timeout,
+        timeout: effectiveTimeout,
       );
     } catch (e) {
       throw StoreException(StoreError.masterOffline, '连不上本机 hub：$e');
@@ -647,9 +711,18 @@ class LocalPouchSocketTransport implements PouchScopeTransport {
         scope: scope,
         fields: fields,
       ))}\n'));
-      await socket.flush();
+      // 发送也要有上限：半开连接上 flush 可能永远不返回，撤上传这种尽力而为
+      // 的帧不能把整个 write() 卡住。超时由这次 _call 自己抛，finally 会销毁
+      // socket，不留悬挂连接。
+      await socket.flush().timeout(
+        effectiveTimeout,
+        onTimeout: () => throw StoreException(
+          StoreError.masterOffline,
+          '$op 发送超时',
+        ),
+      );
       return await done.future.timeout(
-        timeout,
+        effectiveTimeout,
         onTimeout: () => throw StoreException(
           StoreError.masterOffline,
           '$op 超时',

@@ -58,6 +58,10 @@ class StoreOp {
   static const scopes = 'scopes';
   static const writeBegin = 'write.begin';
   static const writeChunk = 'write.chunk';
+
+  /// 撤掉一次中途失败的在途上传，立刻归还主机的写入槽位（v3 帧层）。
+  /// 老主机不认这个 op 会回 bad_op，调用方按尽力而为处理。
+  static const writeAbort = 'write.abort';
   static const commit = 'commit';
   static const delete = 'delete';
   static const recycleList = 'recycle.list';

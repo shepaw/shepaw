@@ -18,6 +18,9 @@ class _StubHub {
 
   final ServerSocket server;
   final List<Map<String, dynamic>> frames = <Map<String, dynamic>>[];
+  /// 这些 op 故意不回包、也不关连接，用来走客户端的超时路径。
+  final Set<String> silentOps = <String>{};
+  final List<Socket> sockets = <Socket>[];
   Map<String, dynamic> Function(Map<String, dynamic> frame) reply =
       (Map<String, dynamic> frame) => <String, dynamic>{
             'type': 'pouch',
@@ -35,6 +38,7 @@ class _StubHub {
     );
     final hub = _StubHub._(server);
     hub._sub = server.listen((socket) async {
+      hub.sockets.add(socket);
       final line = await socket
           .cast<List<int>>()
           .transform(utf8.decoder)
@@ -42,6 +46,7 @@ class _StubHub {
           .first;
       final frame = Map<String, dynamic>.from(jsonDecode(line) as Map);
       hub.frames.add(frame);
+      if (hub.silentOps.contains(frame['op'])) return;
       socket.write('${jsonEncode(hub.reply(frame))}\n');
       await socket.flush();
       await socket.close();
@@ -52,6 +57,9 @@ class _StubHub {
   Future<void> stop() async {
     await _sub?.cancel();
     await server.close();
+    for (final socket in sockets) {
+      socket.destroy();
+    }
   }
 }
 
@@ -179,6 +187,109 @@ void main() {
     expect(hub.frames[1]['upload_id'], 'u1');
     expect(hub.frames[1]['data'], base64Encode(utf8.encode('hello')));
     expect(hub.frames[2]['upload_ids'], ['u1']);
+    await hub.stop();
+  });
+
+  test('本机通道：写入中途失败会补发 write.abort 归还槽位', () async {
+    for (final failingOp in ['write.chunk', 'commit']) {
+      final socketPath =
+          '${root.path}/pouch-${failingOp.replaceAll('.', '-')}.sock';
+      final hub = await _StubHub.start(socketPath);
+      final transport = LocalPouchSocketTransport(
+        socketPath: socketPath,
+        pouchId: 'p1',
+      );
+      hub.reply = (frame) {
+        if (frame['op'] == failingOp) {
+          return <String, dynamic>{
+            'type': 'pouch',
+            'op': 'error',
+            'v': 2,
+            'req_id': frame['req_id'],
+            'code': 'internal',
+            'message': 'boom',
+          };
+        }
+        return <String, dynamic>{
+          'type': 'pouch',
+          'op': 'result',
+          'v': 2,
+          'req_id': frame['req_id'],
+          'data': frame['op'] == 'write.begin'
+              ? <String, dynamic>{'upload_id': 'u1'}
+              : <String, dynamic>{'ok': true},
+        };
+      };
+      await expectLater(
+        transport.write(
+          pouchId: 'p1',
+          scope: PouchScope.files,
+          path: 'note.md',
+          bytes: Uint8List.fromList(utf8.encode('hello')),
+        ),
+        throwsA(isA<StoreException>()
+            .having((e) => e.code, 'code', 'internal')),
+      );
+      expect(
+        hub.frames.map((frame) => frame['op']).toList(),
+        [
+          'write.begin',
+          'write.chunk',
+          if (failingOp == 'commit') 'commit',
+          'write.abort',
+        ],
+        reason: '$failingOp 失败也必须把 upload_id 撤掉',
+      );
+      expect(hub.frames.last['upload_id'], 'u1');
+      await hub.stop();
+    }
+  });
+
+  test('本机通道：撤帧没有回包也有超时上限，原始错误照常抛出', () async {
+    final socketPath = '${root.path}/pouch-silent-abort.sock';
+    final hub = await _StubHub.start(socketPath);
+    hub.silentOps.add(StoreOp.writeAbort);
+    hub.reply = (frame) {
+      if (frame['op'] == StoreOp.commit) {
+        return <String, dynamic>{
+          'type': 'pouch',
+          'op': 'error',
+          'v': 2,
+          'req_id': frame['req_id'],
+          'code': 'internal',
+          'message': 'boom',
+        };
+      }
+      return <String, dynamic>{
+        'type': 'pouch',
+        'op': 'result',
+        'v': 2,
+        'req_id': frame['req_id'],
+        'data': frame['op'] == StoreOp.writeBegin
+            ? <String, dynamic>{'upload_id': 'u1'}
+            : <String, dynamic>{'ok': true},
+      };
+    };
+    final transport = LocalPouchSocketTransport(
+      socketPath: socketPath,
+      pouchId: 'p1',
+    );
+    final sw = Stopwatch()..start();
+    await expectLater(
+      transport.write(
+        pouchId: 'p1',
+        scope: PouchScope.files,
+        path: 'note.md',
+        bytes: Uint8List.fromList(utf8.encode('hello')),
+      ),
+      throwsA(isA<StoreException>()
+          .having((e) => e.code, 'code', 'internal')),
+    );
+    sw.stop();
+    // 撤帧的连接 + 回包各有 2 秒上限，不能无限等，也不能盖掉原始错误。
+    expect(sw.elapsed.inMilliseconds, lessThan(8000));
+    expect(hub.frames.map((frame) => frame['op']).toList(),
+        [StoreOp.writeBegin, StoreOp.writeChunk, StoreOp.commit, StoreOp.writeAbort]);
     await hub.stop();
   });
 
