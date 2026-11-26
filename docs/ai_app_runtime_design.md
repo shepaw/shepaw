@@ -1,10 +1,14 @@
-# AI 应用页面运行时设计（P0-2 提案）
+# AI 应用页面运行时设计（P0-2 · 已确认）
 
-> **状态：提案，待用户 / 评审确认。确认前 P0-6（Rust 基准）与 P0-8（Dart 镜像）不得开工**（玉简 `8e5fa846-1c79-42ce-91bc-c27030a9ed84` 第 3 项）。
+> **状态：已确认（2026-11-26，用户问题卡 `53abecdf-a93b-4ee0-a3ca-bed153e9bdde` 四问全部答复）。P0-6（Rust 基准）与 P0-8（Dart 镜像）可开工，按本文与 v2 语料实现**（玉简 `8e5fa846-1c79-42ce-91bc-c27030a9ed84` 第 3 项）。
 >
-> **依据**：`ai_app_decisions.md` D24 第 3–5 条、D18、D10、D2 / D15 / D6 / D23；`ai_app_spec_v0.md` §1.4–1.6 / §4 / §5.1 / §6 / §9 / §11.2；`ai_app_platform_rfc.md` §4 / §6.1–6.3 / §10.4 / §13 Phase 0。文档互相冲突时以 **D24 为准**，其次本设计。
+> **裁决**：Q5「以种子语料为准（每事件一次提交）」、Q1「正式加入 `onHide`，只在 push 触发」、Q3「effects 统一 `{call,args}`」三项均按本文 v0 约定 A 定稿，见 §12.0。其余 §12 条目沿用本文 v0 约定作为实现基线（未逐条裁决；若后续改判须先同步改语料），上游方案文档的矛盾按 §12.2 报告，**本文不改方案文档**。
 >
-> **范围**：只定接口、语义与一致性语料，**不写运行时实现代码**。本文不修改 `worktree-ai-app-platform-rfc` 分支上的任何方案文档；发现的文档空白 / 冲突全部列在 §12，交用户拍板，不自行改方案。
+> ⚠️ **并发冲突**：2026-11-26 20:28 有并行提交把 Q5 的**被否决选项 D** 写进了 `main` 的方案文档与 v1 种子，与上述 Q5 裁决直接冲突。P0-6 / P0-8 一律以本裁决为准；冲突详情与需维护者处理的事项见 **§12.3**。
+>
+> **依据**：`ai_app_decisions.md` D24 第 3–5 条、D18、D10、D2 / D15 / D6 / D23；`ai_app_spec_v0.md` §1.4–1.6 / §4 / §5.1 / §6 / §9 / §11.2；`ai_app_platform_rfc.md` §4 / §6.1–6.3 / §10.4 / §13 Phase 0。**优先级**：用户 2026-11-26 对 Q1 / Q3 / Q5 的裁决 > 本设计 > 方案文档；方案文档之间互相冲突时以 D24 **第 3–5 条**为准。**D24 第 20 条**（并行提交新增，见 §12.3）采用的是被用户否决的 Q5 选项 D，**不适用于本设计与 P0-6 / P0-8**。
+>
+> **范围**：只定接口、语义与一致性语料，**不写运行时实现代码**。本文不修改 `worktree-ai-app-platform-rfc` 分支上的任何方案文档；发现的文档空白 / 冲突全部列在 §12，2026-11-26 已由用户确认本设计并裁决 Q1 / Q3 / Q5，其余仍按 §12.2 报告给方案文档维护者，不自行改方案。
 >
 > **基准与镜像**：主机 Rust 运行时是**唯一基准实现**；App 的 Dart 运行时是**镜像**，语义逐条对齐，不得自行扩展。两者对同一 `initial + events + mockResults` 必须给出逐字段相同的输出。
 >
@@ -252,7 +256,7 @@ pub struct ConformanceResult {
    - `derived`、`tree` 就位；`revision = 0`；`staleSlots = []`。
 3. 发出 `home.onLoad`、`home.onShow` 两条生命周期事件（**无论页面是否声明了处理器，运行时都发出事件**；是否执行 handler 由 executor / 适配层决定）。
 4. 列表按 §7 展开，得到 `keys` / `nodeIds`。
-5. 初始化（data + params + onLoad 结果 + 首帧渲染）**整体不算 commit**，revision 保持 0（Q5）。
+5. 初始化（data + params + onLoad 结果 + 首帧渲染）**整体不算 commit**，revision 保持 0（Q5 已裁决「以种子语料为准，每事件一次提交」，见 §12.0）。
 
 > 语料允许 `initial.revision` 显式设定根页面初始 revision（默认 0），只用于 stale 场景，不代表真实运行时的初始化会产生非零 revision。
 
@@ -320,7 +324,7 @@ effects        → 按数组顺序交给 App（§9）
 - **过期**：事件自带 `revision` 且与当前栈顶实例 revision 不符 → `E_REVISION_STALE`，不调用 executor、不改变状态；App 重新 `render` 后再试。
 - **语料断言**：`expect.revision` = 栈顶实例的 revision；`expect.revisions` / `expect.states` 是**当前栈内实例**（pop 后不再包含被卸载的实例）按 `page_id` 索引的映射，只在栈内页面名唯一时使用。
 
-> D18 只写了「单调递增」与「主机每次下发都带 revision」，没有定义「什么算一次递增」。上面是让语料可执行的 v0 约定，见 Q5。
+> D18 只写了「单调递增」与「主机每次下发都带 revision」，没有定义「什么算一次递增」。**用户 2026-11-26 裁决 Q5 = A「以种子语料为准（每事件一次提交）」**：上面的 v0 约定即为定稿语义；operator 协议 §6.2「主机只在下发 `derivedPatch` / `renderPatch` 时推进 revision」与本裁决相反，须由该文档维护者修订（§12.2 / §12.3 已报告），本文不改。§12.3 登记的并发提交把该相反口径写进了 `main`，**不改变本裁决**。
 
 ---
 
@@ -344,12 +348,12 @@ effects        → 按数组顺序交给 App（§9）
 | pop（栈深 > 1） | `popped.onUnload` → `newTop.onShow` |
 | 根页 back / 关闭 | `root.onUnload`（`closed = true`） |
 
-- **`onHide` 只在「页面仍在栈中但失去栈顶」时发出**（push）；pop / 关闭时 `onUnload` 已表达卸载，不再发 `onHide`。这正是种子用例 `navigate-and-back` 的 `home.onHide` 与 `detail.onUnload` 的含义。
+- **`onHide` 只在「页面仍在栈中但失去栈顶」时发出**（push）；pop / 关闭时 `onUnload` 已表达卸载，不再发 `onHide`。这正是种子用例 `navigate-and-back` 的 `home.onHide` 与 `detail.onUnload` 的含义。**Q1 已裁决 = A「正式加入 `onHide`，只在 push 触发」，本表即定稿语义。**
 - `onLoad` 每次挂载执行一次；`onShow` 在页面成为栈顶时执行；`onUnload` 在弹栈 / 关闭时执行（D18 第 5 条）。
 - 运行时**无条件发出**生命周期事件；页面是否声明处理器、处理器执行什么，由 executor / 适配层决定。语料里 `initial.pages.<name>.onLoad.resultRequestId` 用 `mockResults` 注入其 `statePatch`。
 - 生命周期字符串格式：`<page>.<hook>`；同名页面多次入栈时可带 `#<instanceId>` 后缀（语料 v0 不在这些用例里断言 lifecycle）。
 
-> **文档冲突**：`page.schema.json` 的顶层字段只有 `onLoad` / `onShow` / `onUnload`，Spec §4.2 与 D18 第 5 条同样没有 `onHide`，但 `runtime-conformance.json` 种子用例要求 `home.onHide`。本文按任务要求覆盖 `onHide`，并把冲突列为 **Q1**，不改动那三处方案文档。
+> **上游待同步（Q1 已裁决）**：`page.schema.json` 的顶层字段只有 `onLoad` / `onShow` / `onUnload`，Spec §4.2 与 D18 第 5 条同样没有 `onHide`，但种子用例要求 `home.onHide`。用户裁决「正式加入 `onHide`，只在 push 触发」，因此 **P0-6 / P0-8 按本文 §6.2 实现**；`page.schema.json` / Spec §4.2 / D18 §5 需由方案文档维护者补 `onHide` 字段（§12.2 已报告），本文不改动那三处文档。
 
 ### 6.3 `ui.navigate` / `ui.back` effect 与栈
 
@@ -420,7 +424,7 @@ invoke(action_id) 时：
 - 一条动作以多个连续的不回值 effect 结尾（如 `toast` + `navigate`）v0 允许，按数组顺序执行；Spec 只写「末尾」，是否只允许一个见 Q2 / Q18。
 - `HostOutcome.effects` 是本事件**新发出**的 effect，按数组顺序追加到 `StepOutput.effects`；effect 本身不构成 commit。
 - **错误码名与语义**：Spec §11.2 把「需要回值的 effect 写在 steps 中」也归到 `E_EFFECT_NOT_TERMINAL`，但字面上只说「非末尾」。语料按 Spec 的定义用这一个码，是否拆成两个码见 Q2。
-- **effect 形状**：语料 / 运行时内部统一 `{"call":"ui.toast","args":{...}}`（与 steps 的 `call`/`args` 一致），而 Spec §6.4 的示例写的是 `{"type":"toast","text":"..."}`。见 Q3。
+- **effect 形状（Q3 已裁决 = A）**：语料 / 运行时内部 / 线协议统一 `{"call":"ui.toast","args":{...}}`（与 steps 的 `call`/`args`、4 条种子一致）。Spec §6.4 的 `{"type":"toast","text":"..."}` 示例须由方案文档维护者修订（§12.2 已报告），本文不改。
 
 ---
 
@@ -511,21 +515,36 @@ python3 -c 'import json,jsonschema; s=json.load(open("docs/schemas/runtime-confo
 | effect 只能在末尾 / `E_EFFECT_NOT_TERMINAL` | §9 | `effect-terminality`：`effect-not-terminal-rejected`、`effect-value-returning-at-tail-still-rejected`、`effect-terminal-toast-allowed` |
 | 未知事件诊断 | §10 | `diagnostics`：`unknown-event-type-diagnostic`、`diagnostics-accumulate-in-event-order` |
 
-> 4 条种子用例保留原名与原内容，语义不变；新增用例全部带 `tags` 与（涉及未定语义时的）`openQuestions`。
+> 4 条种子以参考提交 `305b415a` 为准保留原名与原内容，语义不变（含 `setData-shallow-merge` 的 `revision: 2`；`main` 上后来的 v1 种子已被并行提交改成 0，见 §12.3）。新增用例全部带 `tags`，涉及**尚未裁决**语义的带 `openQuestions`，期望值依赖**已裁决**语义（Q1 / Q3 / Q5）的带 `decisionRefs`。裁决记录见语料顶层 `decisions` 与本文 §12.0。
 
 ---
 
-## 12. 未定 / 矛盾语义清单 —— **待用户 / 评审拍板**
+## 12. 语义裁决与未定 / 矛盾清单（设计已于 2026-11-26 确认）
 
-> 下列条目**不自行拍板**。语料为了可执行，对影响用例期望值的条目采用了「v0 约定」并在相关用例上标了 `openQuestions`（Q16–Q21 是跨文档 / 跨切面的矛盾，与用例的对应见每行末的「影响的用例标签」列）；用户改判时，需要同步改本文 §4–§10 与对应用例，然后 P0-6 / P0-8 才能开工。
+### 12.0 用户裁决记录（2026-11-26）
+
+问题卡 `53abecdf-a93b-4ee0-a3ca-bed153e9bdde` 的四问答复逐字记录如下；本设计与 v2 语料据此定稿：
+
+| 问题 | 用户答复 | 对应 Q | 落定语义 |
+|---|---|---|---|
+| 是否确认设计并放行 P0-6 / P0-8 | 「确认，P0-6 / P0-8 可开工」 | — | 本文与 v2 语料是 P0-6（Rust 基准）/ P0-8（Dart 镜像）的实现基线；玉简第 3 项前置满足 |
+| revision 口径 | 「以种子语料为准（每事件一次提交）」 | **Q5 = A** | 每事件一次 commit、无变化 / 重放 / 错误不 +1、per page instance、初始化不算 commit；本地 `setData` 照常推进 revision（§3 / §5） |
+| `onHide` | 「正式加入 onHide（只在 push 触发）」 | **Q1 = A** | `onHide` 正式成为第四个生命周期钩子，仅 push 时发；pop / 关闭只发 `onUnload`（§6.2） |
+| `effects` 形状 | 「{call,args}（与 steps、种子一致）」 | **Q3 = A** | `RuntimeEffect` 统一 `{call,args}`，与 `steps`、4 条种子一致（§0 / §2.1 / §9.2 / schema `effect`） |
+
+三项裁决均采纳本文原有的 v0 约定 A，**没有任何用例期望值需要改动**；语料仅把 Q1 / Q3 / Q5 从 `openQuestions` 移入 `decisionRefs`，并在顶层 `decisions` / `status` 记录裁决与确认。裁决同时要求上游方案文档同步（Q5 → operator 协议 §6.2；Q1 → `page.schema.json` / Spec §4.2 / D18 §5；Q3 → Spec §6.4 示例），**由方案文档维护者处理，本文不改**，已在玉简 report 中登记。**注意**：Q5 的同步尚未完成，且 `main` 上出现了方向相反的并发变更，见 §12.3。
+
+### 12.1 语义表（Q1 / Q3 / Q5 已裁决，其余为实现基线）
+
+> 下列条目**不自行拍板**。用户 2026-11-26 已确认本设计整体并放行 P0-6 / P0-8，因此各行的「v0 语料约定」即为实现基线；语料为可执行，在相关用例上标了 `openQuestions`（Q16–Q21 是跨文档 / 跨切面的矛盾，与用例的对应见每行末的「影响的用例标签」列）。后续若某条被改判，必须先同步改本文 §4–§10 与对应用例、重新通过 schema 校验，再调整实现。
 
 | # | 依据 | 空白 / 冲突 | 选项 | v0 语料约定 | 影响的用例标签 |
 |---|---|---|---|---|---|
-| **Q1** | `page.schema.json:22-30`、Spec §4.2、D18 §5 只有 `onLoad/onShow/onUnload`；`runtime-conformance.json` 种子要 `home.onHide` | `onHide` 未进 page schema / 规范；且 pop / 关闭时是否发 `onHide` 没写 | A 正式加入 `onHide` 并规定只在 push 发；B 删掉种子里的 `home.onHide`；C 改为前后台事件 `app.pause` | 按 A：push 发 `onHide`，pop / 关闭只发 `onUnload` | `lifecycle` |
+| **Q1** | `page.schema.json:22-30`、Spec §4.2、D18 §5 只有 `onLoad/onShow/onUnload`；`runtime-conformance.json` 种子要 `home.onHide` | `onHide` 未进 page schema / 规范；且 pop / 关闭时是否发 `onHide` 没写 | A 正式加入 `onHide` 并规定只在 push 发；B 删掉种子里的 `home.onHide`；C 改为前后台事件 `app.pause` | ✅ **已裁决 A**：push 发 `onHide`，pop / 关闭只发 `onUnload`；上游三处文档待补字段（§12.2） | `lifecycle` |
 | **Q2** | D24 第 3 条「写在 `steps` 中间」、Spec §6.1「写在 `steps` 中」、Spec §11.2、D15 / Spec §6.5 仍把 `ui.modal` 列为「尾部可选通知」；Spec §12.2 示例 `ui.back` 后还跟 `ui.toast` | `E_EFFECT_NOT_TERMINAL` 的码名说「非末尾」，描述却把「回值 effect 写在任意位置」也归进去；「中间」vs「任意位置」矛盾；末尾是否只允许一个 effect、多个 effect 的顺序未定 | A 一个码覆盖两种 + 允许末尾连续多个；B 拆两个码；C 末尾只允许单个 effect | A | `effect-terminality` |
-| **Q3** | Spec §6.4 示例 `{"type":"toast","text":...}` vs 种子语料 `{"call":"ui.toast","args":{...}}` | `effects` 的线协议形状未统一 | A 统一 `{call,args}`；B 统一 `{type,...}` | A（与 steps 一致） | `effects` |
+| **Q3** | Spec §6.4 示例 `{"type":"toast","text":...}` vs 种子语料 `{"call":"ui.toast","args":{...}}` | `effects` 的线协议形状未统一 | A 统一 `{call,args}`；B 统一 `{type,...}` | ✅ **已裁决 A**（与 steps、种子一致）；Spec §6.4 示例待修订 | `effects` |
 | **Q4** | D1 / D18 第 1 条 / Spec §6.4 | `statePatch` 到达时与在途本地 `setData` 谁赢；是否按请求发出时的 `base_state` rebase | A 主机按 key 覆盖（不丢其它本地字段）；B 本地输入优先；C rebase 到 base_state | A | `statepatch-race` |
-| **Q5** | D18 第 2 条只说「单调递增」；Spec §11.2 / §1.6 示例 `revision: 7`；**operator 协议 §6.2（约 l.391）明确写「主机只在下发 `derivedPatch` / `renderPatch` 时推进 revision」，与种子语料「两次本地 `setData` → revision 2」直接冲突** | 什么算一次递增；无变化事件 / 幂等重放是否 +1；初始化 / onLoad 是否算；per page instance 还是 per app session；本地 setData 到底推不推进主机 revision | A 每事件一次 commit、无变化不 +1、per instance；B 每个 patch 字段 +1；C per app session；D 只有主机下发 patch 才推进 | A（需同步修订 operator 协议 §6.2） | `revision` |
+| **Q5** | D18 第 2 条只说「单调递增」；Spec §11.2 / §1.6 示例 `revision: 7`；**operator 协议 §6.2（约 l.391）明确写「主机只在下发 `derivedPatch` / `renderPatch` 时推进 revision」，与种子语料「两次本地 `setData` → revision 2」直接冲突** | 什么算一次递增；无变化事件 / 幂等重放是否 +1；初始化 / onLoad 是否算；per page instance 还是 per app session；本地 setData 到底推不推进主机 revision | A 每事件一次 commit、无变化不 +1、per instance；B 每个 patch 字段 +1；C per app session；D 只有主机下发 patch 才推进 | ✅ **已裁决 A**：以种子语料为准，每事件一次提交；需同步修订 operator 协议 §6.2（§12.2） | `revision` |
 | **Q6** | D24 第 3 条「导航栈属主机无头运行时」、Spec §6.5 / §12.2、operator 协议 §6.5 `navigate` 等价用户跳转 | 导航类 effect 由运行时改栈还是只交给 App；effect 与 statePatch 的先后；连续多个 effect 是否原子 | A 运行时按顺序改栈；B 只透传，App 改栈并回 `app_result` | A | `effects`、`lifecycle` |
 | **Q7** | D18 第 5 条「根页 back 关闭应用」、Spec §11.2 `E_PAGE_ROOT`、operator 协议 `:445` | 关闭时 lifecycle 是 `onUnload` 还是 `onHide+onUnload`；是否返回 `E_PAGE_ROOT` 错误 | A 运行时只置 `closed`、发 `onUnload`，协议层映射 `E_PAGE_ROOT`；B 运行时直接报错 | A | `lifecycle` |
 | **Q8** | D18 第 3–4 条、D15 第 5 条 | 幂等账本放运行时纯状态还是主机 executor；作用域 app session / page session；10 分钟窗口由谁计时；相同 id 不同参数怎么处理 | A 运行时 app session 账本 + 调用方 `gcRequests(now)`；B 全放主机 | A，且冲突重放静默返回首次结果 | `idempotency` |
@@ -543,13 +562,13 @@ python3 -c 'import json,jsonschema; s=json.load(open("docs/schemas/runtime-confo
 | **Q20** | D24 第 12 / 17 条把离线队列后移、Spec §6 说 `offline` 字段不生效，但 `add_todo.json` 仍是 `offline:"queue"`、`tests/cases.json` 仍在跑离线重放；D24 第 16 条与 Spec §6.1 / §7.1 的 capability 免声明规则冲突 | 示例与回归用例要不要随范围收敛一起改；`state.*` 调用在 §6.5 契约表里根本不存在 | 交方案文档维护者处理，本设计不涉及离线 / 授权 | 不覆盖离线与授权语义 | 无 |
 | **Q21** | D18 第 5 条「params 合并进 `data`」+ Spec §1.4「`data` 初始化 `state`」，但没有 `data → state` 的转换规则；D2 求值流程发完整 `stateSnapshot`，D18 第 7 条只发被引用的 state 子集；D18 第 5 条没有栈深上限 / 重复入栈规则 | params 覆盖已挂载页面时怎么处理；栈深上限；`invoke` 到底上传多少 state | A 新实例从 `data` + params 初始化，返回已挂载页不改；`invoke` 发引用子集；栈深不设硬上限（Phase 0）；B 复用已挂载实例并覆盖 params | A | `lifecycle`、`navigation` |
 
-### 12.1 需要报告、但不需要在本文拍板的其它不一致
+### 12.2 需要报告、但不需要在本文拍板的其它不一致
 
 以下都是 `worktree-ai-app-platform-rfc` 分支内**文档与文档 / 文档与示例**的不一致，按玉简约定「先在本玉简里报告，不要自行改方案」，已在玉简 `8e5fa846` 的 report 中登记：
 
-1. **revision 口径**：种子语料（本地 `setData` 推进 revision）与 operator 协议 §6.2（只有 `derivedPatch` / `renderPatch` 推进）直接矛盾 —— 见 Q5。
-2. **`onHide`**：种子语料要求，但 `page.schema.json` / Spec §4.2 / D18 第 5 条都没有 —— 见 Q1。
-3. **`effects` 形状**：Spec §6.4 `{type,text}` vs 种子语料 `{call,args}` —— 见 Q3。
+1. **revision 口径（Q5 已裁决 = 以种子语料为准）**：`305b415a` 的种子语料（本地 `setData` 推进 revision）与 operator 协议 §6.2（只有 `derivedPatch` / `renderPatch` 推进）直接矛盾。**裁决后 P0-6 / P0-8 按本文 §5 实现**；operator 协议 §6.2（及 l.555 对 `applied` 的复述）需由方案文档维护者修订 —— 见 §12.0 / §12.3。
+2. **`onHide`（Q1 已裁决 = 正式加入、只在 push 触发）**：种子语料要求，但 `page.schema.json` / Spec §4.2 / D18 第 5 条都没有。**裁决后 P0-6 / P0-8 按本文 §6.2 实现**；三处方案文档需补 `onHide` 字段 —— 见 §12.0。
+3. **`effects` 形状（Q3 已裁决 = `{call,args}`）**：Spec §6.4 `{type,text}` vs 种子语料 `{call,args}`。**裁决后按本文 §9.2 与 schema `effect` 实现**；Spec §6.4 示例需修订 —— 见 §12.0。
 4. **`key` 可选 vs 必填**：`page.schema.json` 可选，D6 / Spec §4.4 必填，Spec §4.1 示例没写 —— 见 Q9。
 5. **根页 `back`**：Spec §6.5 / D15 返回 `{closed:true}`，Spec §11.2 `E_PAGE_ROOT` 与 operator 协议 §6.5 说是错误 —— 见 Q7。
 6. **`ui.modal`**：D15 / Spec §6.5 允许作尾部通知，Spec §6.1 / §11.2 全面禁止 —— 见 Q2 / Q18。
@@ -560,8 +579,30 @@ python3 -c 'import json,jsonschema; s=json.load(open("docs/schemas/runtime-confo
 
 **另外两类需要用户知晓、但不是语义拍板的事：**
 
-- **分支坐标**：本任务基于 App `main` 开 worktree（与 P0-1 一致），而 4 条种子语料在尚未合入 main 的 `worktree-ai-app-platform-rfc` 分支。两分支合流时 `docs/schemas/runtime-conformance.json` 会撞文件，需要以本任务的 v2 文件为准（或先删种子）。本文未动那个分支。
+- **分支坐标**：本任务基于 App `main` 的 `23e70d7e` 开 worktree（与 P0-1 一致），4 条种子取自当时的 `worktree-ai-app-platform-rfc` 分支 `305b415a`。**2026-11-26 20:28 并行提交 `fff2ddf8` 已把整套方案文档（含 v1 种子 `docs/schemas/runtime-conformance.json`）合入 main**；两分支合流时该文件必然撞车，**须以本任务的 v2 文件为准**（详见 §12.3）。本文未动那个分支。
 - **范围**：本文只做设计 + 语料；`app-runtime` crate、Dart 镜像、CI 接入分别是 P0-6 / P0-8 / P0-10 的工作。
+
+### 12.3 并发上游变更登记（2026-11-26 20:28，**与 Q5 裁决冲突，待方案文档维护者处理**）
+
+本任务裁决作出后，另一个 agent 在共用 App 仓库并行提交了两笔与本裁决方向相反的改动（**本任务未参与、未修改**）：
+
+| 提交 | 时间（+08） | 分支 | 内容 |
+|---|---|---|---|
+| `fad64e5f` | 20:27:57 | `worktree-ai-app-platform-rfc` | `docs: Q5 收口——revision 只由主机 patch 递增，observe 幂等改按 observation_id` |
+| `fff2ddf8` | 20:28:34 | `main` | `docs: 合入 AI 应用平台方案文档（D1–D24、RFC、Spec、operator 协议、schema 与示例）` |
+
+具体冲突点：
+
+1. `ai_app_decisions.md` 新增 **D24 第 20 条**「revision 的唯一推进方是主机（Q5 收口）」，明确「以 operator 协议 §6.2 为准」，即 Q5 的**选项 D**；而用户 2026-11-26 的裁决是 **选项 A**「以种子语料为准（每事件一次提交）」。D24 第 20 条还要求「任何按本地输入递增 revision 的既有派生用例须同步修正期望值」，与本文 §5 / 78 例语料整体相反。
+2. `ai_app_spec_v0.md` §1.5（l.148）改为「`revision` 只由主机下发 patch 时递增，本地 `setData` 不递增」；`305b415a` 版本此处无该句。
+3. `docs/schemas/runtime-conformance.json`（v1 种子）的 `setData-shallow-merge.expect.revision` 由 **2 改为 0**，种子 `description` 也改成「本地 setData 不递增」。
+
+**处理原则（不在本文自行拍板）**：
+
+- **P0-6（Rust 基准）/ P0-8（Dart 镜像）以用户的 Q5 裁决 A 为准**，即本文 §3 / §5 与 `docs/schemas/runtime-conformance.json` v2 的 78 例；用户是本玉简的验收人，其裁决优先于并行提交的方案文档。
+- 本任务按玉简约定「文档和代码不一致时先报告，不要自行改方案」，**不改** `main` / `worktree-ai-app-platform-rfc` 上的任何方案文档，也不**反向**修改 v2 语料去迁就选项 D。
+- 需要用户 / 方案文档维护者决定如何消除该分叉：要么把 `main` 上的 D24 第 20 条 / Spec §1.5 / v1 种子改回选项 A，要么明确撤销用户裁决（若撤销，须同时改本文 §3 / §5、78 例语料并重跑 schema 校验）。已在玉简 `8e5fa846` 的本轮 report 中登记。
+- **合流提醒**：`main` 现在也有 `docs/schemas/runtime-conformance.json`（v1、4 例、`revision: 0`）。本分支同名文件是 v2、78 例。合入 main 时**必须以本分支的 v2 文件为准**，否则语料会被回退成 4 例且 revision 口径与裁决相反。
 
 ---
 
@@ -571,6 +612,6 @@ python3 -c 'import json,jsonschema; s=json.load(open("docs/schemas/runtime-confo
 |---|---|---|
 | `1e68a7e5` 设计文档覆盖全部规则 | §1–§10 + §11.4 覆盖矩阵 | 8 条规则逐条有章节与用例标签 |
 | `50564a04` runtime-conformance ≥40 例且通过自己的 schema | `runtime-conformance.json`（≥40 例，含 4 条种子）+ `runtime-conformance.schema.json`（`minItems: 40`） | `jsonschema.Draft7Validator` 全量校验 + §11.3 lint |
-| `86f46a23` 用户 / 评审确认后 P0-6 / P0-8 才能开工 | §12 Q1–Q21 + 本提案 | **本项由用户完成**；Agent 不代为确认 |
+| `86f46a23` 用户 / 评审确认后 P0-6 / P0-8 才能开工 | §12.0 裁决记录 + 本设计 | ✅ **2026-11-26 用户已确认**（问题卡四问）；前置满足，P0-6 / P0-8 可开工；Agent 不代为确认，仅登记用户答复 |
 
-**P0-6 / P0-8 开工前置**：用户确认本文（含 Q1–Q21 的裁决）。裁决后若 v0 约定被改判，必须先同步修改 `runtime-conformance.json` 的相应用例并重新通过 schema 校验，再开始写实现。
+**P0-6 / P0-8 开工前置已满足**（2026-11-26 用户确认；Q1 / Q3 / Q5 已裁决 A；其余 §12.1 的 v0 约定为实现基线）。实现以本文 §1–§11 与 `runtime-conformance.json` v2（78 例）为准；后续若任一 v0 约定被改判，必须先同步修改 `runtime-conformance.json` 的相应用例并重新通过 schema 校验，再调整实现。**开工前请先看 §12.3**：`main` 上的并行方案文档当前写的是 Q5 的相反口径，不要照那份文档实现 revision。

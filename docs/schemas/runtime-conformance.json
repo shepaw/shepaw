@@ -1,6 +1,38 @@
 {
   "version": 2,
-  "description": "页面运行时一致性用例（决策 D24 第 4–5 条、D18、D10；语义见 docs/ai_app_runtime_design.md）。主机 Rust 无头运行时是基准实现，App Dart 运行时是镜像；两端对同一 initial + events + mockResults 必须得到相同的 state、渲染树、derived、revision、页面栈、effects 与 lifecycle。v1 的 4 条种子原文保留；v2 扩充到 ≥40 例，覆盖 setData 浅合并、statePatch 与本地输入的先后、revision 递增、导航栈与 onLoad/onShow/onHide/onUnload、列表 key 稳定、request_id 幂等、effect 末尾性（E_EFFECT_NOT_TERMINAL）、renderPatch / derivedPatch 顺序、未知事件诊断。host 动作与生命周期步骤的结果由 mockResults 按 requestId 注入，两端不访问真实主机能力。格式由 docs/schemas/runtime-conformance.schema.json（draft-07）校验；cases 里带 openQuestions 的用例依赖设计文档 §12 尚未拍板的 v0 约定，裁决变更时须同步修改用例。",
+  "description": "页面运行时一致性用例（决策 D24 第 4–5 条、D18、D10；语义见 docs/ai_app_runtime_design.md）。主机 Rust 无头运行时是基准实现，App Dart 运行时是镜像；两端对同一 initial + events + mockResults 必须得到相同的 state、渲染树、derived、revision、页面栈、effects 与 lifecycle。v1 的 4 条种子以参考提交 `305b415a` 为准原文保留（含 `setData-shallow-merge` 的 `revision: 2`）；2026-11-26 20:28 后 main 上的 v1 种子被并行提交改为 `revision: 0`，与本裁决冲突，见设计文档 §12.3；v2 扩充到 ≥40 例，覆盖 setData 浅合并、statePatch 与本地输入的先后、revision 递增、导航栈与 onLoad/onShow/onHide/onUnload、列表 key 稳定、request_id 幂等、effect 末尾性（E_EFFECT_NOT_TERMINAL）、renderPatch / derivedPatch 顺序、未知事件诊断。host 动作与生命周期步骤的结果由 mockResults 按 requestId 注入，两端不访问真实主机能力。格式由 docs/schemas/runtime-conformance.schema.json（draft-07）校验；cases 里带 openQuestions 的用例依赖 §12.1 尚未逐条裁决的 v0 约定，改判时须同步修改用例。2026-11-26 用户确认设计并放行 P0-6 / P0-8，裁决 Q5（以种子语料为准，每事件一次提交）、Q1（正式加入 onHide，只在 push 触发）、Q3（effects 统一 {call,args}）均取 A，见顶层 status / decisions 与设计文档 §12.0；相关用例改标 decisionRefs，期望值不变。",
+  "status": {
+    "state": "confirmed",
+    "date": "2026-11-26",
+    "unblocks": [
+      "P0-6",
+      "P0-8"
+    ],
+    "source": "用户问题卡 53abecdf-a93b-4ee0-a3ca-bed153e9bdde question_0「确认，P0-6 / P0-8 可开工」"
+  },
+  "decisions": [
+    {
+      "id": "Q5",
+      "date": "2026-11-26",
+      "ruling": "以种子语料为准（每事件一次提交）：每个事件最多让栈顶页面实例 revision +1；无变化 / 幂等重放 / 错误 / 导航不 +1；per page instance；初始化不算 commit；本地 setData 照常推进 revision。",
+      "source": "用户问题卡 53abecdf-a93b-4ee0-a3ca-bed153e9bdde question_1「以种子语料为准（每事件一次提交）」",
+      "followUp": "ai_app_operator_protocol_v0.md §6.2（及 l.555 复述）写「主机只在下发 derivedPatch / renderPatch 时推进 revision」，与本裁决相反。另：并行提交 fad64e5f（D24 第 20 条「Q5 收口」）与 fff2ddf8（合入 main）已把 Spec §1.5 与 v1 种子改成「只由主机 patch 递增、setData-shallow-merge 期望值 2→0」，即被用户否决的选项 D。P0-6 / P0-8 一律以本裁决 A 为准；上游方案文档由维护者同步，本设计不改。见设计文档 §12.3。"
+    },
+    {
+      "id": "Q1",
+      "date": "2026-11-26",
+      "ruling": "正式加入 onHide，只在 push 触发：push 时发栈顶页的 onHide；pop / 关闭只发 onUnload，不再发 onHide；onHide 成为 page schema / 规范的第四个生命周期钩子。",
+      "source": "用户问题卡 53abecdf-a93b-4ee0-a3ca-bed153e9bdde question_2「正式加入 onHide（只在 push 触发）」",
+      "followUp": "page.schema.json:22-30、Spec §4.2、D18 第 5 条只有 onLoad/onShow/onUnload，需由方案文档维护者补 onHide 字段；本设计不改。"
+    },
+    {
+      "id": "Q3",
+      "date": "2026-11-26",
+      "ruling": "effects 线协议形状统一 {call,args}，与动作 steps 的 call/args 及 4 条种子用例一致；RuntimeEffect 不使用 {type,text}。",
+      "source": "用户问题卡 53abecdf-a93b-4ee0-a3ca-bed153e9bdde question_3「{call,args}（与 steps、种子一致）」",
+      "followUp": "Spec §6.4 的 {type,text} 示例需由方案文档维护者修订；本设计不改。"
+    }
+  ],
   "cases": [
     {
       "name": "setData-shallow-merge",
@@ -299,9 +331,6 @@
         "merge",
         "revision"
       ],
-      "openQuestions": [
-        "Q5"
-      ],
       "initial": {
         "page": "home",
         "state": {
@@ -324,7 +353,10 @@
           "home"
         ],
         "revision": 0
-      }
+      },
+      "decisionRefs": [
+        "Q5"
+      ]
     },
     {
       "name": "setData-unknown-key-added",
@@ -395,9 +427,6 @@
         "setData",
         "revision"
       ],
-      "openQuestions": [
-        "Q5"
-      ],
       "initial": {
         "page": "home",
         "state": {
@@ -415,16 +444,16 @@
           "count": 0
         },
         "revision": 0
-      }
+      },
+      "decisionRefs": [
+        "Q5"
+      ]
     },
     {
       "name": "setData-multi-keys-one-commit",
       "tags": [
         "setData",
         "revision"
-      ],
-      "openQuestions": [
-        "Q5"
       ],
       "initial": {
         "page": "home",
@@ -449,16 +478,16 @@
           "c": 4
         },
         "revision": 1
-      }
+      },
+      "decisionRefs": [
+        "Q5"
+      ]
     },
     {
       "name": "setData-no-effective-change-no-commit",
       "tags": [
         "setData",
         "revision"
-      ],
-      "openQuestions": [
-        "Q5"
       ],
       "initial": {
         "page": "home",
@@ -479,7 +508,10 @@
           "draft": "x"
         },
         "revision": 0
-      }
+      },
+      "decisionRefs": [
+        "Q5"
+      ]
     },
     {
       "name": "setData-scalar-types-preserved",
@@ -1140,7 +1172,6 @@
       ],
       "notes": "§0 不变量 4 的唯一例外：derivedPatch 因 baseRevision 不匹配被丢弃，statePatch 仍照常应用并计一次提交；baseRevision 是提交前的基准值。",
       "openQuestions": [
-        "Q5",
         "Q11",
         "Q17"
       ],
@@ -1194,7 +1225,10 @@
             "code": "E_REVISION_STALE"
           }
         ]
-      }
+      },
+      "decisionRefs": [
+        "Q5"
+      ]
     },
     {
       "name": "local-slot-recomputed-after-setData",
@@ -1759,10 +1793,6 @@
         "lifecycle",
         "navigation"
       ],
-      "openQuestions": [
-        "Q1",
-        "Q5"
-      ],
       "initial": {
         "page": "home",
         "state": {},
@@ -1804,7 +1834,11 @@
           "detail.onShow"
         ],
         "revision": 0
-      }
+      },
+      "decisionRefs": [
+        "Q1",
+        "Q5"
+      ]
     },
     {
       "name": "navigate-params-replace-object-whole",
@@ -1902,7 +1936,6 @@
       ],
       "notes": "根页 back 关闭应用；运行时不报错，protocol 层映射 E_PAGE_ROOT。",
       "openQuestions": [
-        "Q1",
         "Q7"
       ],
       "initial": {
@@ -1923,7 +1956,10 @@
           "home.onUnload"
         ],
         "revision": 0
-      }
+      },
+      "decisionRefs": [
+        "Q1"
+      ]
     },
     {
       "name": "back-preserves-home-state-and-revision",
@@ -1931,9 +1967,6 @@
         "lifecycle",
         "navigation",
         "revision"
-      ],
-      "openQuestions": [
-        "Q1"
       ],
       "initial": {
         "page": "home",
@@ -1981,7 +2014,10 @@
           "home.onShow"
         ],
         "revision": 1
-      }
+      },
+      "decisionRefs": [
+        "Q1"
+      ]
     },
     {
       "name": "navigate-twice-then-back-twice",
@@ -1989,9 +2025,6 @@
         "lifecycle",
         "navigation",
         "revision"
-      ],
-      "openQuestions": [
-        "Q1"
       ],
       "initial": {
         "page": "home",
@@ -2043,7 +2076,10 @@
           "home.onShow"
         ],
         "revision": 0
-      }
+      },
+      "decisionRefs": [
+        "Q1"
+      ]
     },
     {
       "name": "onLoad-runs-once-per-mount",
@@ -2052,9 +2088,6 @@
         "navigation"
       ],
       "notes": "detail.onLoad 出现两次（两次挂载），home.onLoad 只一次；返回已挂载页不再 onLoad。",
-      "openQuestions": [
-        "Q1"
-      ],
       "initial": {
         "page": "home",
         "state": {},
@@ -2097,7 +2130,10 @@
           "detail.onLoad",
           "detail.onShow"
         ]
-      }
+      },
+      "decisionRefs": [
+        "Q1"
+      ]
     },
     {
       "name": "navigate-same-page-new-instance-fresh-state",
@@ -2260,9 +2296,6 @@
         "navigation",
         "diagnostics"
       ],
-      "openQuestions": [
-        "Q1"
-      ],
       "initial": {
         "page": "home",
         "state": {},
@@ -2309,7 +2342,10 @@
           "detail.onLoad",
           "detail.onShow"
         ]
-      }
+      },
+      "decisionRefs": [
+        "Q1"
+      ]
     },
     {
       "name": "appEvent-undeclared-known-event-ignored",
@@ -2354,9 +2390,6 @@
         "lifecycle",
         "navigation"
       ],
-      "openQuestions": [
-        "Q1"
-      ],
       "initial": {
         "page": "home",
         "state": {},
@@ -2396,7 +2429,10 @@
           "detail.onLoad",
           "detail.onShow"
         ]
-      }
+      },
+      "decisionRefs": [
+        "Q1"
+      ]
     },
     {
       "name": "appEvent-deeplink-unknown-page",
@@ -3048,8 +3084,7 @@
         "effects"
       ],
       "openQuestions": [
-        "Q2",
-        "Q3"
+        "Q2"
       ],
       "initial": {
         "page": "home",
@@ -3111,7 +3146,10 @@
         ],
         "revision": 1,
         "errors": []
-      }
+      },
+      "decisionRefs": [
+        "Q3"
+      ]
     },
     {
       "name": "effect-not-terminal-rejected",
@@ -3395,8 +3433,7 @@
         "effects"
       ],
       "openQuestions": [
-        "Q2",
-        "Q3"
+        "Q2"
       ],
       "initial": {
         "page": "home",
@@ -3455,7 +3492,10 @@
         ],
         "revision": 1,
         "errors": []
-      }
+      },
+      "decisionRefs": [
+        "Q3"
+      ]
     },
     {
       "name": "effect-multiple-terminal-in-order",
@@ -3467,7 +3507,6 @@
       ],
       "notes": "多个连续末尾 effect 按数组顺序执行；ui.navigate 由运行时改栈。",
       "openQuestions": [
-        "Q1",
         "Q2",
         "Q6"
       ],
@@ -3568,7 +3607,10 @@
           "detail.onShow"
         ],
         "errors": []
-      }
+      },
+      "decisionRefs": [
+        "Q1"
+      ]
     },
     {
       "name": "effect-back-applies-to-stack",
@@ -3579,7 +3621,6 @@
         "lifecycle"
       ],
       "openQuestions": [
-        "Q1",
         "Q6"
       ],
       "initial": {
@@ -3653,7 +3694,10 @@
         "revisions": {
           "home": 0
         }
-      }
+      },
+      "decisionRefs": [
+        "Q1"
+      ]
     },
     {
       "name": "unknown-event-type-diagnostic",
@@ -3865,9 +3909,6 @@
         "revision",
         "navigation"
       ],
-      "openQuestions": [
-        "Q5"
-      ],
       "initial": {
         "page": "home",
         "state": {},
@@ -3918,17 +3959,16 @@
           "home": 1,
           "detail": 2
         }
-      }
+      },
+      "decisionRefs": [
+        "Q5"
+      ]
     },
     {
       "name": "revision-preserved-on-return",
       "tags": [
         "revision",
         "lifecycle"
-      ],
-      "openQuestions": [
-        "Q1",
-        "Q5"
       ],
       "initial": {
         "page": "home",
@@ -3981,16 +4021,17 @@
           "home.onShow"
         ],
         "revision": 2
-      }
+      },
+      "decisionRefs": [
+        "Q1",
+        "Q5"
+      ]
     },
     {
       "name": "revision-new-instance-starts-zero",
       "tags": [
         "revision",
         "navigation"
-      ],
-      "openQuestions": [
-        "Q5"
       ],
       "initial": {
         "page": "home",
@@ -4033,7 +4074,10 @@
           "detail.onUnload",
           "home.onShow"
         ]
-      }
+      },
+      "decisionRefs": [
+        "Q5"
+      ]
     },
     {
       "name": "revision-not-increased-by-errors-and-replay",
@@ -4042,7 +4086,6 @@
         "diagnostics"
       ],
       "openQuestions": [
-        "Q5",
         "Q10",
         "Q14"
       ],
@@ -4101,7 +4144,10 @@
             "code": "E_REVISION_STALE"
           }
         ]
-      }
+      },
+      "decisionRefs": [
+        "Q5"
+      ]
     }
   ]
 }

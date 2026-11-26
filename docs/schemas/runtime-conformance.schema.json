@@ -2,16 +2,18 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://shepaw.dev/schemas/runtime-conformance.schema.json",
   "title": "Shepaw AI App Runtime Conformance Corpus (v2)",
-  "description": "docs/schemas/runtime-conformance.json 的格式 schema（P0-2）。约束页面运行时一致性语料的信封、事件词汇、initial / mockResults / expect 字段。语料的语义由 docs/ai_app_runtime_design.md 定义：主机 Rust 无头运行时是基准，App Dart 运行时是镜像，同一 initial + events + mockResults 必须得到逐字段相同的 state / 渲染树 / derived / revision / 页面栈 / effects / lifecycle。依据：D24 第 3–5 条、D18、D10、Spec §1.4–1.6 / §6 / §11.2、RFC §10.4。本 schema 只约束语料形状，不约束页面树内部结构（由 page.schema.json 管）；语义自检清单见设计文档 §11.3。",
+  "description": "docs/schemas/runtime-conformance.json 的格式 schema（P0-2）。约束页面运行时一致性语料的信封、事件词汇、initial / mockResults / expect 字段。语料的语义由 docs/ai_app_runtime_design.md 定义：主机 Rust 无头运行时是基准，App Dart 运行时是镜像，同一 initial + events + mockResults 必须得到逐字段相同的 state / 渲染树 / derived / revision / 页面栈 / effects / lifecycle。依据：D24 第 3–5 条、D18、D10、Spec §1.4–1.6 / §6 / §11.2、RFC §10.4。本 schema 只约束语料形状，不约束页面树内部结构（由 page.schema.json 管）；语义自检清单见设计文档 §11.3。2026-11-26 用户确认设计并裁决 Q1 / Q3 / Q5（均 A）：`onHide` 正式加入且仅在 push 触发、effects 统一 `{call,args}`、revision 以种子语料为准每事件一次提交；见语料顶层 status / decisions 与设计文档 §12.0。",
   "type": "object",
   "required": ["version", "description", "cases"],
   "additionalProperties": false,
   "properties": {
     "version": {
       "const": 2,
-      "description": "v1 = worktree-ai-app-platform-rfc 分支上的 4 条种子；v2 = 保留种子原文 + 扩充用例 + 新增可选事件/断言字段。格式演进只增可选字段。"
+      "description": "v1 = worktree-ai-app-platform-rfc 分支提交 305b415a 上的 4 条种子（setData-shallow-merge 的 expect.revision = 2）；v2 = 保留该版本种子原文 + 扩充用例 + 新增可选事件/断言字段。注意：该分支后来的 fad64e5f / main 的 fff2ddf8 已把 v1 种子改成 revision = 0（与本设计裁决相反，见设计文档 §12.3），本语料不采用。格式演进只增可选字段。"
     },
     "description": { "type": "string", "minLength": 1 },
+    "status": { "$ref": "#/definitions/status" },
+    "decisions": { "$ref": "#/definitions/decisionList" },
     "cases": {
       "type": "array",
       "minItems": 40,
@@ -29,6 +31,39 @@
     "jsonObject": { "type": "object" },
     "jsonValue": {},
 
+    "status": {
+      "type": "object",
+      "description": "设计确认状态（只读元数据，语料 runner 不消费）。",
+      "required": ["state", "date"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "const": "confirmed" },
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "unblocks": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^P0-[0-9]+$" } },
+        "source": { "type": "string", "maxLength": 256 }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "description": "用户对设计文档 §12 某条语义的裁决（只读元数据，语料 runner 不消费）。",
+      "required": ["id", "ruling", "date"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^Q[0-9]+$" },
+        "ruling": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "source": { "type": "string", "maxLength": 256 },
+        "followUp": { "type": "string", "maxLength": 512 }
+      }
+    },
+    "decisionList": {
+      "type": "array",
+      "description": "用户对设计文档 §12 语义的裁决记录（只读元数据，语料 runner 不消费）。",
+      "uniqueItems": true,
+      "maxItems": 64,
+      "items": { "$ref": "#/definitions/decision" }
+    },
+
     "case": {
       "type": "object",
       "required": ["name", "initial", "events", "expect"],
@@ -44,7 +79,14 @@
         "notes": { "type": "string", "maxLength": 512 },
         "openQuestions": {
           "type": "array",
-          "description": "设计文档 §12 里尚未拍板的语义编号；该用例的期望值依赖对应 v0 约定，裁决变更时须同步改用例。",
+          "description": "设计文档 §12.1 里尚未逐条裁决的语义编号；该用例的期望值依赖对应 v0 约定，改判时须同步改用例。Q1 / Q3 / Q5 已于 2026-11-26 裁决（见顶层 decisions），不再列入本字段，改列入 decisionRefs。",
+          "uniqueItems": true,
+          "maxItems": 8,
+          "items": { "type": "string", "pattern": "^Q[0-9]+$" }
+        },
+        "decisionRefs": {
+          "type": "array",
+          "description": "本用例期望值所依赖的、已由用户裁决的语义编号；裁决正文见顶层 decisions 与设计文档 §12.0。与 openQuestions 不相交。",
           "uniqueItems": true,
           "maxItems": 8,
           "items": { "type": "string", "pattern": "^Q[0-9]+$" }
@@ -98,7 +140,7 @@
         "revision": {
           "type": "integer",
           "minimum": 0,
-          "description": "仅用于 stale 用例：显式设定根页面初始 revision，默认 0。真实运行时初始化后 revision 恒为 0。"
+          "description": "仅用于 stale 用例：显式设定根页面初始 revision，默认 0。真实运行时初始化后 revision 恒为 0（Q5 已裁决：初始化不算 commit）。"
         }
       }
     },
@@ -148,7 +190,7 @@
 
     "pageDef": {
       "type": "object",
-      "description": "页面定义。data 初始化 state；navigate.params 先浅合并进 data 再执行 onLoad。",
+      "description": "页面定义。data 初始化 state；navigate.params 先浅合并进 data 再执行 onLoad。onHide 已由 Q1 裁决（2026-11-26）正式加入、只在 push 触发；page.schema.json 待上游补字段。",
       "additionalProperties": false,
       "properties": {
         "data": { "$ref": "#/definitions/jsonObject" },
@@ -227,7 +269,7 @@
 
     "effect": {
       "type": "object",
-      "description": "RuntimeEffect。语料与运行时内部统一 {call,args}（与 steps 一致）；Spec §6.4 示例用 {type,text}，冲突见设计文档 Q3。",
+      "description": "RuntimeEffect。线协议与语料、运行时内部统一 {call,args}（与 steps、4 条种子一致）；Q3 已于 2026-11-26 裁决 = A，Spec §6.4 的 {type,text} 示例待上游修订，见设计文档 §12.0 / §12.2。",
       "required": ["call"],
       "additionalProperties": false,
       "properties": {
