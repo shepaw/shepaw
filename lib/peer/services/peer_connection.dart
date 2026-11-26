@@ -369,6 +369,13 @@ class PeerConnection {
     // 多 she 网络（docs/storage_space_plan.md §8，M8）。
     'memory',
     'she',
+    // AI 应用平台 Phase 0 帧族（RFC §6.3、docs/schemas/app-frame.schema.json）。
+    // 四个 type 都不走聊天持久化，必须进 control 流：不列入会被静默丢掉，
+    // 请求方只能等到超时。响应/事件方向跟随请求（D24 第 15 条）。
+    'app',
+    'app_result',
+    'app_error',
+    'app_event',
   };
 
   /// 连接状态变化

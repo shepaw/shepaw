@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../peer/host_model_catalog.dart';
+import '../../peer/screens/app_frame_echo_screen.dart';
 import '../location_settings_screen.dart';
 import 'settings_model.dart';
 import '../../providers/locale_provider.dart';
@@ -424,6 +425,16 @@ class SettingsSections {
             );
           }
         },
+      ),
+      const Divider(),
+      // AI 应用平台 Phase 0 延迟 spike 的调试入口：局域网 / 经中继各跑
+      // 200 次 app/echo，量 p50 / p95 / p99。只在用户点开时连接，不常驻。
+      ListTile(
+        leading: const Icon(Icons.speed_outlined),
+        title: const Text('App 帧 echo 延迟（调试）'),
+        subtitle: const Text('局域网 / 经中继各 200 次往返，记录 p50/p95/p99'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => e.openPage(const AppFrameEchoScreen()),
       ),
     ];
   }
