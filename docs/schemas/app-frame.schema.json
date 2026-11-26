@@ -12,7 +12,7 @@
   "definitions": {
     "nonEmptyString": { "type": "string", "minLength": 1 },
     "requestId": { "type": "string", "minLength": 1, "description": "10 分钟内幂等；超时只能用同一 id 重试（D18 第 3/4 条）" },
-    "sessionToken": { "type": "string", "minLength": 1, "description": "非空字符串，UTF-8 长度 ≤ 512 字节" },
+    "sessionToken": { "type": "string", "minLength": 1, "maxLength": 512, "description": "非空字符串，UTF-8 长度 ≤ 512 字节（maxLength 是码点数上限，与两端按字节校验一致且不会误杀）" },
     "sessionTokens": {
       "description": "D24 第 2 条令牌矩阵：带且只带一种。草稿预览用 preview_session_token（绑定 app_id + draft_id + draft_revision + device_id）；本机自装/正式安装用 install_session_token（绑定 app_id + app_version + package_hash + device_id）。Phase 0 骨架只校验令牌结构；管理类 op 的 Principal + approval token 授权由后续阶段定义。",
       "type": "object",

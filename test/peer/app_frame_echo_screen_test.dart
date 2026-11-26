@@ -102,17 +102,20 @@ void _useTallViewport(WidgetTester tester) {
   addTearDown(tester.view.reset);
 }
 
-/// 假探针：报告由用例给定；gate 用于「停止」用例验证 cancel() 能收口。
+/// 假探针：报告由用例给定；onFrame 用于「停止」用例真的发帧并让
+/// cancel() 收口，避免「不再继续发帧」成为恒真断言。
 class _FakeProbe extends AppFrameEchoProbe {
-  _FakeProbe({required this.report, this.gate})
+  _FakeProbe({required this.report, this.onFrame})
       : super(
           send: (_) async => true,
           control: const Stream<Map<String, dynamic>>.empty(),
         );
 
   final AppEchoReport report;
-  final Completer<void>? gate;
+  /// 停止用例用它真的发帧，避免「不再继续发帧」成为恒真断言。
+  final Future<bool> Function(Map<String, dynamic>)? onFrame;
   bool cancelCalled = false;
+  int sentCount = 0;
 
   @override
   Future<AppEchoReport> run({
@@ -120,16 +123,25 @@ class _FakeProbe extends AppFrameEchoProbe {
     int count = 200,
     Object? Function(int index)? payloadFor,
   }) async {
-    final pending = gate;
-    if (pending != null) await pending.future;
+    final sendFrame = onFrame;
+    if (sendFrame != null) {
+      // 逐帧发，直到 cancel() 置位；每帧之间让出 microtask，
+      // 保证 widget 的 tap 能落在循环中间。
+      while (!cancelCalled) {
+        sentCount++;
+        await sendFrame(buildAppEchoRequest(
+          requestId: 'stop-$sentCount',
+          payload: {'seq': sentCount},
+        ));
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
     return report;
   }
 
   @override
   void cancel() {
     cancelCalled = true;
-    final pending = gate;
-    if (pending != null && !pending.isCompleted) pending.complete();
   }
 }
 
@@ -363,24 +375,28 @@ void main() {
   testWidgets('点停止会取消本轮，不再继续发帧', (tester) async {
     _useTallViewport(tester);
     PouchChannel.install(_session('host-1'));
+    // 真调 send()，cancel() 之前会持续发帧；停止后必须停在当前在途那一帧。
     final conn = _FakeConnection(_peer(), autoReply: false);
-    final probe = _FakeProbe(
-      report: AppEchoReport(
-        route: AppEchoRoute.lan,
-        count: 200,
-        samplesMs: const [],
-        failures: 1,
-        errors: const ['control_closed'],
-        abortReason: 'control_closed',
-      ),
-      gate: Completer<void>(),
-    );
+    late _FakeProbe probe;
     await tester.pumpWidget(MaterialApp(
       home: AppFrameEchoScreen(
         peersLoader: () async => [_peer()],
         count: 200,
         connectionFactory: (peer) => conn,
-        probeFactory: (_, __) => probe,
+        probeFactory: (send, _) {
+          probe = _FakeProbe(
+            report: AppEchoReport(
+              route: AppEchoRoute.lan,
+              count: 200,
+              samplesMs: const [],
+              failures: 1,
+              errors: const ['control_closed'],
+              abortReason: 'control_closed',
+            ),
+            onFrame: send,
+          );
+          return probe;
+        },
         pauseReconnect: (_) {},
         resumeReconnect: (_, __) async {},
       ),
@@ -392,12 +408,19 @@ void main() {
       await tester.pump();
     }
     expect(find.text('停止'), findsOneWidget);
+    expect(conn.sent.length, greaterThan(0),
+        reason: '探针必须真的在发帧，否则停止断言是恒真断言');
+    final beforeStop = conn.sent.length;
     await tester.tap(find.text('停止'));
     await _waitForReport(tester);
 
     expect(tester.takeException(), isNull);
     expect(probe.cancelCalled, isTrue, reason: '停止必须调用 probe.cancel()');
-    expect(conn.sent.length, lessThan(5));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 5));
+    }
+    expect(conn.sent.length, lessThan(beforeStop + 3),
+        reason: '停止后最多再完成当前在途的一次发送，不再开新的一轮');
     expect(find.text('未达标'), findsOneWidget);
   });
 }

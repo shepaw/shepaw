@@ -46,14 +46,14 @@ enum AppEchoFailure {
 }
 
 /// 这些控制帧说明「整条链路已经不能测了」，收到就立即中止整轮，而不是
-/// 继续等 8s × 200 次超时。
+/// 继续等 8s × 200 次超时。只列主机真正会作为 `type` 发出的帧：
+/// `pouch_login_required`（登录门禁）与 `peer_busy`（限流 / 队列满）。
+/// 主机把限流原因放在 `peer_busy` 的 `code` 里，不另发 `rate_limited` /
+/// `queue_full` / `pouch_login_expired` 这些 type；`agent_error` 是普通回合
+/// 终态，调试页换连接后主机也可能推过来，不能据此判整条链路不可测。
 const Map<String, AppEchoFailure> kAppEchoAbortControlTypes = {
   'pouch_login_required': AppEchoFailure.loginRequired,
-  'pouch_login_expired': AppEchoFailure.loginRequired,
   'peer_busy': AppEchoFailure.hostBusy,
-  'agent_error': AppEchoFailure.hostBusy,
-  'rate_limited': AppEchoFailure.hostBusy,
-  'queue_full': AppEchoFailure.hostBusy,
 };
 
 class AppEchoReport {
@@ -187,6 +187,8 @@ class AppFrameEchoProbe {
   }) async {
     final round = _RoundState();
     _activeRound = round;
+    // 每轮显式复位，复用同一个 probe 再 run() 不会带着上一次的 cancel 状态。
+    _cancelled = false;
     final runId = '${DateTime.now().microsecondsSinceEpoch}-${++_runSeq}';
     final pending = round.pending;
     final samples = <double>[];
@@ -198,7 +200,8 @@ class AppFrameEchoProbe {
         (theoreticalBudget > defaultMaxDurationCap
             ? defaultMaxDurationCap
             : theoreticalBudget);
-    final deadlineAt = DateTime.now().add(budget);
+    // 单调时钟：NTP 向前跳时墙钟会把正常 200 次误判成 deadline。
+    final elapsed = Stopwatch()..start();
     Timer? deadlineTimer;
 
     final subscription = control.listen(
@@ -208,7 +211,12 @@ class AppFrameEchoProbe {
         if (type is String) {
           final abortKind = kAppEchoAbortControlTypes[type];
           if (abortKind != null) {
-            round.abort(abortKind.label());
+            // 保留主机的细分原因（peer_busy 的 code: rate_limited /
+            // queue_full），真机报告里能看出是限流还是排队。
+            final code = frame['code'];
+            round.abort(code is String && code.isNotEmpty
+                ? '${abortKind.label()}:$code'
+                : abortKind.label());
             return;
           }
         }
@@ -232,7 +240,7 @@ class AppFrameEchoProbe {
       );
       for (var index = 0; index < count; index++) {
         // cancel / 控制流关闭 / 致命控制帧 / deadline 都不再开新的一轮。
-        if (_cancelled || round.aborted || !DateTime.now().isBefore(deadlineAt)) {
+        if (_cancelled || round.aborted || elapsed.elapsed >= budget) {
           round.abort(round.abortReason ??
               (_cancelled
                   ? AppEchoFailure.controlClosed.label()
@@ -258,7 +266,8 @@ class AppFrameEchoProbe {
           // 非 JSON 值时会抛异常，必须逐次接住，不能炸掉整轮。
           final invalid = validateAppRequest(frame);
           if (invalid != null) {
-            throw _ProbeFailure(AppEchoFailure.invalidFrame.label());
+            // 带上 Spec §11 错误码，别把五种本地校验失败都压成 invalid_frame。
+            throw _ProbeFailure('${AppEchoFailure.invalidFrame.label()}:$invalid');
           }
           if (_cancelled || round.aborted) {
             throw _ProbeFailure(

@@ -149,6 +149,10 @@ class _AppFrameEchoScreenState extends State<AppFrameEchoScreen> {
       _setState(() => _error = '请先登录袋子再测量');
       return;
     }
+    if (!session.isLoggedIn(DateTime.now().millisecondsSinceEpoch)) {
+      _setState(() => _error = '登录会话已过期，请重新登录袋子再测量');
+      return;
+    }
     if (session.hostPeerId != peer.id) {
       _setState(() =>
           _error = '登录会话与所选主机不一致，请先登录所选主机对应的袋子');
@@ -216,14 +220,22 @@ class _AppFrameEchoScreenState extends State<AppFrameEchoScreen> {
         _status = '${route.label} 失败';
       });
     } finally {
-      final connection = _connection;
-      _connection = null;
-      _probe = null;
-      if (connection != null) {
-        await connection.close();
+      // 异常安全：close() 抛错也不能跳过 resume（否则该 host 永久留在暂停
+      // 集合里，主连接再也不自动重连）；resume 抛错也不能让按钮永久禁用。
+      try {
+        final connection = _connection;
+        _connection = null;
+        _probe = null;
+        if (connection != null) {
+          await connection.close();
+        }
+      } finally {
+        try {
+          await resume(peer.id, peer);
+        } finally {
+          _setState(() => _running = false);
+        }
       }
-      await resume(peer.id, peer);
-      _setState(() => _running = false);
     }
   }
 

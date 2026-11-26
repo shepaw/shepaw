@@ -238,14 +238,15 @@ void main() {
   });
 
   group('fail-fast', () {
+    // 只列主机真正会作为 type 发出的链路级控制帧。agent_error 是普通回合
+    // 终态（主机换连接后也可能推过来），不能据此中止整轮测量。
     const controlCases = <String, String>{
       'pouch_login_required': 'login_required',
       'peer_busy': 'host_busy',
-      'agent_error': 'host_busy',
-      'rate_limited': 'host_busy',
     };
     for (final entry in controlCases.entries) {
-      test('${entry.key} 立即中止整轮，不等 8s × 200', () async {        final host = _FakeHost(controlType: entry.key);
+      test('${entry.key} 立即中止整轮，不等 8s × 200', () async {
+        final host = _FakeHost(controlType: entry.key);
         final probe = AppFrameEchoProbe(
           send: host.send,
           control: host.controller.stream,
@@ -281,6 +282,47 @@ void main() {
       expect(host.sent.length, 1);
       expect(report.errors, contains('login_required'));
       expect(report.abortReason, 'login_required');
+      await host.close();
+    });
+
+    test('peer_busy 带上主机细分原因 code', () async {
+      final host = _FakeHost(
+        controlFrame: <String, dynamic>{
+          'type': 'peer_busy',
+          'code': 'rate_limited',
+          'retry_after_ms': 50,
+        },
+      );
+      final probe = AppFrameEchoProbe(
+        send: host.send,
+        control: host.controller.stream,
+        timeout: const Duration(seconds: 2),
+      );
+      final report = await probe.run(route: AppEchoRoute.lan, count: 200);
+      expect(report.abortReason, 'host_busy:rate_limited');
+      await host.close();
+    });
+
+    test('agent_error 是普通回合终态，不中止整轮测量', () async {
+      // 调试页换连接后主机可能把别的回合的 agent_error 推到当前连接，
+      // 它既不是 app 帧也不是链路级控制帧，应当被忽略而不是丢掉 200 次。
+      final host = _FakeHost();
+      final probe = AppFrameEchoProbe(
+        send: host.send,
+        control: host.controller.stream,
+        timeout: const Duration(milliseconds: 100),
+      );
+      final future = probe.run(route: AppEchoRoute.lan, count: 3);
+      await _waitForFirstSend(host);
+      host.controller.add(<String, dynamic>{
+        'type': 'agent_error',
+        'request_id': 'some-other-turn',
+        'code': 'host_busy',
+        'error': '另一回合的终态',
+      });
+      final report = await future;
+      expect(report.complete, isTrue, reason: report.errors.join('\n'));
+      expect(report.samplesMs.length, 3);
       await host.close();
     });
 

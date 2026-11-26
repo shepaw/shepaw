@@ -402,16 +402,26 @@ class PeerConnectionManager {
     _pausedAutoReconnect.add(peerId);
     _reconnectTimers.remove(peerId)?.cancel();
     _fallbackTimers.remove(peerId)?.cancel();
+    // 只拦「新发起」不够：测量开始时可能已有一轮 _doConnect 在途。
+    // 作废旧代次，_doConnectInner 每个 await 后的 _isCurrentAttempt 会立刻
+    // 退出，避免它在测量期间建好连接、把主机上的调试连接顶掉。
+    if (_connecting.contains(peerId)) {
+      _invalidateAttempt(peerId);
+    }
   }
 
-  /// 解除暂停并恢复主连接。已经 connected 就不动；否则主动拨一次，
-  /// 让调试页结束后该主机的常规连接尽快回来。
+  /// 解除暂停并恢复主连接。已经 connected 就不动；否则补一条后台重连链并
+  /// 用内部 _doConnect 拨一次。不用 public connectToPeer（会 start() 重启
+  /// 已停的 manager、清 4403 粘滞、覆盖 peer 缓存、广播 error、阻塞 UI），
+  /// 也不用 _triggerImmediateReconnect（会读 SQLite，需要 binding）。
   Future<void> resumeAutoReconnect(String peerId, PairedPeer peer) async {
     _pausedAutoReconnect.remove(peerId);
     final conn = _connections[peerId];
     if (conn != null && conn.state == PeerConnectionState.connected) return;
+    _supervisorPeers[peerId] = peer;
+    _ensureReconnectChain(peer);
     try {
-      await connectToPeer(peer, ignoreTieBreak: true);
+      await _doConnect(peer, ignoreTieBreak: true);
     } catch (e) {
       // 后台重连链仍会兜底；调试页的 finally 不该因为恢复失败而抛错。
       _log.debug('resumeAutoReconnect failed for $peerId: $e', tag: _tag);
@@ -1248,6 +1258,17 @@ class PeerConnectionManager {
     if (matchedPeer == null || matchedPeer.isBlocked) {
       _log.warning('Incoming connection from unknown/blocked peer, rejecting',
           tag: _tag);
+      noiseSession.close();
+      await sub.cancel();
+      stream.close();
+      return;
+    }
+    // 调试页（app 帧 echo spike）独占一条到同一主机的连接时，入站替换同样
+    // 会在主机 LiveHub::attach_live 上把调试连接顶掉。暂停期间直接拒绝这个
+    // 已配对 peer 的入站重连；测量结束 resume 后主连接会自己重连回来。
+    if (_pausedAutoReconnect.contains(matchedPeer.id)) {
+      _log.debug('Incoming connection from ${matchedPeer.deviceName} ignored '
+          'while auto-reconnect is paused', tag: _tag);
       noiseSession.close();
       await sub.cancel();
       stream.close();
