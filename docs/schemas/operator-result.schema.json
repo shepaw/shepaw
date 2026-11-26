@@ -45,7 +45,8 @@
       ]
     },
     "action_result": {
-      "type": "object"
+      "type": "object",
+      "description": "动作返回值；主机 MUST 递归应用与 state_view 相同的脱敏规则，不得返回原始 host 数据、凭据或文件路径（§7）"
     },
     "observation": {
       "oneOf": [
@@ -132,7 +133,8 @@
           "description": "失败前已产生部分副作用；details 应给出已完成步骤摘要"
         },
         "details": {
-          "type": "object"
+          "type": "object",
+          "description": "同样适用递归脱敏；failed + partial=true 时给出已完成步骤摘要，不得谎报未执行（§7）"
         }
       }
     }

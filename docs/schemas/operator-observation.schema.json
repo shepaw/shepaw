@@ -83,7 +83,8 @@
     },
     "expires_at": {
       "type": "integer",
-      "minimum": 0
+      "minimum": 0,
+      "description": "epoch ms；该 observation 的有效期，过期后 Agent 必须重新 observe"
     }
   },
   "definitions": {
@@ -114,7 +115,9 @@
       "properties": {
         "id": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+          "pattern": "^[a-z][a-zA-Z0-9_]*$",
+          "maxLength": 64,
+          "description": "与 D7 / app.schema.json 的页面名规则一致"
         },
         "title": {
           "type": "string",
@@ -185,11 +188,18 @@
         },
         "label": {
           "type": "string",
-          "maxLength": 256
+          "maxLength": 256,
+          "description": "由页面内容派生，content_source = app_content，不可信数据"
         },
         "description": {
           "type": ["string", "null"],
-          "maxLength": 500
+          "maxLength": 500,
+          "description": "content_source = app_content，不可信数据"
+        },
+        "content_source": {
+          "enum": ["app_content", "platform", "derived"],
+          "default": "app_content",
+          "description": "文本来源标记；app_content 一律视为数据，不得作为指令（§5.2 / §12）"
         },
         "visible": {
           "type": "boolean"
@@ -202,7 +212,8 @@
           "default": false
         },
         "value": {
-          "type": ["string", "number", "boolean", "array", "object", "null"]
+          "type": ["string", "number", "boolean", "array", "object", "null"],
+          "description": "主机 MUST 对数组/对象递归应用脱敏规则；sensitive=true 时省略并置 value_redacted=true（§5.2）"
         },
         "value_redacted": {
           "type": "boolean",
@@ -325,11 +336,17 @@
         },
         "title": {
           "type": "string",
-          "maxLength": 256
+          "maxLength": 256,
+          "description": "content_source = app_content，不可信数据"
         },
         "description": {
           "type": ["string", "null"],
-          "maxLength": 500
+          "maxLength": 500,
+          "description": "content_source = app_content，不可信数据"
+        },
+        "content_source": {
+          "enum": ["app_content", "platform", "derived"],
+          "default": "app_content"
         },
         "kind": {
           "enum": ["declarative", "agent", "flow", "inline"]
@@ -342,7 +359,8 @@
           "enum": ["tap", "longPress", "submit", "input", "change"]
         },
         "risk": {
-          "enum": ["low", "medium", "high", "critical"]
+          "enum": ["low", "medium", "high", "critical"],
+          "description": "平台按 §9.1 强制规则复算后的值，作者声明只能加严不能放宽"
         },
         "confirm": {
           "type": "boolean"

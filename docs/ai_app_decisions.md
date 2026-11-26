@@ -909,7 +909,7 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
 7. **迁移、回滚与租约随版本切换一起走。**
    - `dataVersion` 增大：先做 `data/` 快照（落 `app:<app_id>/snapshots/<snapshot_id>/`）→ 在新快照上执行幂等 `actions.migrate`（只许 `storage.*` + 受限 `ui.*`，禁 `net` / `agent` / `flow` / `pouch.write`，有超时与重试上限，契约补进 Spec §6.5）→ 原子切换 `active_snapshot_id` + `data_version`；失败丢弃新快照、保留旧版本启动。pouch 是 CAS 对象库，「事务」定义为快照 + 指针原子切换，不是 SQLite 事务；执行时机统一为**切换前**，不再写「首次启动新版本时」。`dataVersion` 下降只能由回滚触发。
    - `app_installs` 增 `previous_package_hash`、`previous_data_version`、`active_snapshot_id`、`previous_snapshot_id`；`previous_version` 单独不足以恢复数据。回滚按目标版本 `dataVersion` 选匹配快照，无快照则拒绝；回滚前重验目标包 hash / 签名 / blocklist，禁止回滚到 `blocked` / `rejected` 版本。
-   - 每次版本切换（含回滚）按 D16 撤销旧租约并签发新租约（租约绑 `appVersion`），把「切版本 + 换租约 + 切快照」写成不可拆分状态机，避免被停用版本的租约继续有效最多 7 天。
+   - 每次版本切换（含回滚）按 D16 撤销旧租约并签发新租约（租约绑 `appVersion`），把「切版本 + 换租约 + 切快照 + **失效该应用的 operator session 并写 `operator.closed` 审计**」写成不可拆分状态机，避免被停用版本的租约继续有效最多 7 天，也避免 Agent 在旧 `package_hash` 的 session 上继续操作（D23）。
 
 8. **发布必须经主机侧用户确认门。**
    - Agent 可以准备包和提交材料，但 `app.publish` / `app.submit` / `app.dev.bind` 必须由**主机侧**确认门授权（复用 RFC §6.2 已列的 `crates/gate`，或 `crates/bus/src/approval.rs`），不能只在 App UI 弹窗——She 通过 `crates/command/catalog.json` / `crates/she/src/registry.rs` 直接调主机命令，UI 门可被绕过。
@@ -944,7 +944,7 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
 ### 决策
 
 1. **Phase 2.5 只做“Shepaw 应用中心”，不做完整市场。** 范围锁定为：分类、关键词搜索、应用详情、安装/更新、举报/下架。不做排名、评论、推荐、付费、广告。
-2. **供给先收紧。** 首批采用邀请制/白名单发布者；发布者必须完成身份验证和 app_id 所有权绑定；未审核版本不进入中心，只能凭链接安装。
+2. **供给先收紧。** 首批采用邀请制/白名单发布者；发布者必须完成身份验证和 app_id 所有权绑定：身份验证指 channel 在 `POST /api/v1/apps` 注册时核验发布者账号，并把结果写入 `publisher_attestation`（`publisher.id ↔ keyId`）；未通过则不签发 attestation、不建立 `app_owner_pins` 所有权记录，公开安装按 D21 缺 attestation 直接拒绝（`E_REVIEW_ATTESTATION_INVALID`），不回退 TOFU。**只有 `unreviewed + active` 版本**不进入中心、可凭链接安装；`in_review` 按 D21 暂停链接安装（`E_REVIEW_IN_PROGRESS`），不算「可凭链接安装的未审核版本」。
 3. **中心内分两个分区：**
    - **官方精选**：`trust_tier = official`，只给 Shepaw 系统发布者；
    - **社区应用**：`approved` 的 `community` 版本，过安全审核，但不代表官方质量背书。
@@ -984,6 +984,7 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
 8. **全程审计、可暂停、可接管。** 每次操作记录 actor、应用、页面、动作、输入摘要、前后状态摘要、确认令牌和结果；用户可查看 Agent 操作轨迹，可随时暂停或接管。revision 不一致返回 `E_REVISION_STALE`，由 Agent 重新观察；可逆动作由应用用 `reversible` 声明，统一 undo 动作的语义待 operator 协议 §15 定，v0 先用于确认 UI 和审计。
 9. **非声明式界面分级兜底。** T2/T3、WebView、canvas 等没有结构化语义的界面，先走无障碍树，仍不可用才用截图 + 坐标，且作为独立能力与独立阶段开放。iOS 上不能自动化 Shepaw 外壳之外的任意第三方原生应用；这条边界不在本期承诺内。
 10. **测试按“非本 Agent 生成的应用”验收。** 操作层的一致性测试必须覆盖其他作者的应用、系统应用和对抗性应用；验收指标是任务完成率、注入抵抗率和误操作率，不是单应用 demo。
+11. **游戏不是特例。** 游戏和其他应用一样，人能操作的 Agent 都能操作，平台不区分应用类别，也不区分操作者。平台不介入成绩、排行榜或“代打”判定；应用读不到操作者是人还是 Agent（第 8 条），这类规则由游戏作者自己决定。唯一的差别在运行时：T1 回合制游戏走语义操作；T2 实时游戏（`runtime: scripted` + `canvas`）在 Phase 4 前不在 T1 operator 内，限制来自运行时和链路：canvas 没有页面树可观察，没有逐帧的输入通道，手机与主机的往返延迟也没有为逐帧操作设计。平台协议不预设 Agent 的反应速度；补齐方式是 T2 实时操作通道（画面帧观察、虚拟输入层、流式会话、就近部署），随 T2 运行时在 Phase 4 落地，见协议 §15 第 8 项。
 
 ### 边界
 
@@ -998,3 +999,5 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
 - 跨应用任务需要编排层、可见的应用切换和显式数据交接，复杂度和责任边界都上升。
 - 非声明式界面的兜底可靠性和安全性明显更低，必须分阶段开放，不能与 T1 语义操作混为一谈。
 - 需要新增页面语义校验、operator 协议、授权模型、审计存储和跨作者验收套件。
+- **实现基线（以 `shepaw-cli` 为准）**：主机当前没有 `app.*` 命令（`crates/command/catalog.json`）、没有 `app` 帧族（`crates/protocol/src/frames.rs` 的 `InboundFrame` 无 `App` 变体）、没有 `crates/api/src/app/` 模块、没有页面级 `revision`（`crates/api/src/session_runtime.rs` 的 `revision` 是 turn 队列代际，不可复用）、没有可复用的运行时脱敏服务（`crates/cli/src/diag.rs` 的 `redact_value` 是 `pub(crate)` 的诊断导出工具）。这些与确认持久化（`ApprovalBook` 纯内存 / `ApprovalBus` 缺 digest）、结果缓存（`TurnLog::accept_once` 只判重不缓存结果）、可见性证据（主机无 App 前台状态机）共同构成 D23 的新建工作量，见 `docs/ai_app_operator_protocol_v0.md` §16.1 与 RFC §14。
+- 观察结果由主机从已验签静态包编译语义骨架、合并 App 上报的运行时投影后生成；静态字段不得被 App 覆盖。确认状态只由主机写入；`agent_id = Principal.id`、`device_id = Principal.via_device`；平台按 capability / 字段名强制 confirm / risk / sensitive，作者声明只能加严。

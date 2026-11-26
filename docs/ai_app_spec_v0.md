@@ -533,6 +533,7 @@ my-app/
 - `visible: false` 或 `disabled: true` 的节点不可被 Agent 操作；应用不能用“只对 Agent 隐藏”的分支绕过。
 - 页面/绑定不能使用 `env.operator` 等保留信号检测 Agent；校验器拒绝。
 - 操作层仍走 §6 的动作与能力校验；`agent.operate` 只授予“操作界面”，不授予应用未声明或用户未授予的 capability。
+- **平台强制规则优先**：`confirm` / `risk` / `sensitive` 在 `app.validate` / `app.publish` / observation 编译时按 operator 协议 §9.1 复算（capability 白名单、字段名/键盘类型推断），作者声明只能加严；`visible: false` 的节点仍须出现在观察结果中，不得省略。对抗用例进 `component-cases.json`。
 - T2/T3/canvas 不在本节语义范围内，走 D23 的无障碍/截图兜底。
 
 ### 4.6 样式
@@ -785,6 +786,7 @@ manifest 中的 capability 只表示授权；declarative 步骤里的 `call` 必
 | `notification.schedule` | `notification.local` | `id`、`title`、`body`、`fireAt`、`deepLink?` | `notificationId`、`scheduledAt` | `schedule.fired` / `notification.clicked` |
 | `notification.cancel` | `notification.local` | `notificationId` | `cancelled` | — |
 | `document.import` | `document.import` | `pick`、`mimeTypes?` | `docId`、`title`、`sections[]` | — |
+| `document.export` | `document.export` | `format`（`json`/`csv`/`txt`/`md`）、`data?` 或 `pouch_uri?`（源引用）、`filename?` | `{exported:true, ref}`（ref 为主机写入已授权 scope 后的内容寻址引用） | 只能导出 observe 值或动作输出；`pouch_uri` 是源引用不是写入目标，目标由主机能力网关解析；跨应用导出需平台确认（D23 / operator 协议 §6.7） |
 | `device.gallery.pick` | `device.gallery` | `multiple?`、`mediaType?` | `files[]`（`ref` / `mimeType` / `width?` / `height?`） | — |
 | `speech.tts` | `speech.tts` | `text`、`voice?`、`rate?` | `utteranceId` | — |
 | `speech.asr` | `speech.asr` | `locale?`、`maxDurationMs` | `text`、`confidence` | — |
@@ -852,6 +854,7 @@ manifest 中的 capability 只表示授权；declarative 步骤里的 `call` 必
 | `schedule.local` | medium | 本地定时任务，受 OS 限制 |
 | `background.sync` | high | 后台同步，有每日配额 |
 | `document.import` | medium | TXT/MD → 章节；EPUB/PDF 后续 |
+| `document.export` | high | 导出 observe 值 / 动作输出到已授权 scope；跨应用导出需平台确认（D23） |
 | `identity.current` | low | 当前用户/设备标识，不含凭据 |
 | `payment.request` | critical | 平台支付，不接触支付凭据 |
 | `map.open` / `map.route` | medium | 打开地图、路线规划 |
@@ -1115,7 +1118,7 @@ pouch://<pouch_id>/app:<app_id>/   # 协议 scope URI；文档展示为 app/<app
 | `E_LEASE_KEY_UNKNOWN` | 租约 `leaseKeyId` 没有已 pin 的公钥（D16） |
 | `E_OFFLINE` | 主机不可达，调用了主机能力 |
 | `E_OFFLINE_NO_CACHE` | 离线且没有可用的渲染缓存（D18） |
-| `E_REVISION_STALE` | `eval` / `invoke` 的页面 revision 过期（D18/D23） |
+| `E_REVISION_STALE` | `eval` / `invoke` 的页面 revision 过期；revision 按 `(page_id, page_session_id)` 维护，与 turn 队列 generation 无关（D18/D23） |
 | `E_OPERATE_NOT_GRANTED` | 该应用未授予此 Agent 的 `agent.operate`，或已撤销（D23） |
 | `E_OPERATE_SESSION_EXPIRED` | operator session 过期/已关闭，需重新 observe（D23） |
 | `E_OPERATOR_CONFIRM_REQUIRED` | 动作标记 `confirm` 或属于敏感动作，必须经平台确认（D23） |
@@ -1134,7 +1137,7 @@ pouch://<pouch_id>/app:<app_id>/   # 协议 scope URI；文档展示为 app/<app
 | `E_CONFIRMATION_DENIED` | 用户拒绝确认（D23） |
 | `E_MULTI_APP_UNSUPPORTED` | Phase 2 单应用闭环不支持 `open` 跨应用（D23） |
 | `E_APP_NOT_RUNNING` | 应用未运行且无法在 operator 可见模式启动（D23） |
-| `E_APP_NOT_VISIBLE` | 应用已离开可见状态且没有系统级指示，不能继续静默操作（D23） |
+| `E_APP_NOT_VISIBLE` | App 带 session id 的可见性心跳超过主机 TTL（默认 15s），不能继续静默操作；不接受 App 单方面上报布尔值（D23） |
 | `E_PAGE_ROOT` | 已在根页面，无法继续 `back`；按平台约定等价于退出应用（D23） |
 | `E_CONFLICT` | `expectedVersion` 不匹配或离线重放冲突（D15） |
 | `E_PAYLOAD_TOO_LARGE` | App→Host 控制帧超过 192 KiB（D18） |

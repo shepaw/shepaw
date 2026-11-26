@@ -2,6 +2,17 @@
   "confirmation_id": "cfm_01J9Z3K4M5N6P7Q8",
   "kind": "confirm_action",
   "status": "pending",
+  "operator_session_id": "ops_01J9Z3K4M5N6P7Q8",
+  "request_id": "req_01J9Z3K6F5G6H7J8",
+  "agent_id": "she",
+  "app_id": "com.example.todo",
+  "version": "0.1.0",
+  "package_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "page_id": "home",
+  "revision": 7,
+  "action_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "input_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "nonce": "n_01J9Z3K4M5N6P7Q8",
   "summary": {
     "app_id": "com.example.todo",
     "action_label": "删除待办",
@@ -9,10 +20,10 @@
     "fields": [
       {
         "label": "待办",
-        "value": "买牛奶",
-        "redacted": false
+        "redacted": false,
+        "value": "买牛奶"
       }
     ]
   },
-  "expires_at": 1760000120
+  "expires_at": 1760000120000
 }

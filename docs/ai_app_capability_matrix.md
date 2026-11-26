@@ -106,8 +106,9 @@
 
 操作能力的治理要求：
 
-- `agent.operate` 独立于 manifest 权限，按 `(app_id, agent_id)` 授予，撤销即时生效；
-- 操作不放大应用权限：Agent 在应用内仍只能用该应用已声明且用户已授予的 capability；
+- `agent.operate` 独立于 manifest 权限，按 `(app_id, agent_id)` 授予，撤销即时生效；`agent_id = Principal.id`（`kind = agent | she`）、`device_id = Principal.via_device`，不接受客户端自报；
+- 操作不放大应用权限：Agent 在应用内仍只能用该应用已声明且用户已授予的 capability；`share` / `export` 分别需要 `ui.share` / `document.export`（call 契约见 Spec §6.5），跨应用交接必须走显式 intent + 用户确认；
+- 平台按 capability / 字段名强制 `confirm` / `risk` / `sensitive`，作者声明只能加严；确认状态只由主机写入并持久化；
 - 敏感字段不返回明文，敏感输入由平台 chrome 收集；
 - 每次 observe/act/confirm 都进审计，用户可查看 Agent 操作轨迹并随时接管；
 - 观察有节点上限和 cursor，虚拟列表按视口返回，不能把整页无限塞给模型。

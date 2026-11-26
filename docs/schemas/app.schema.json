@@ -259,7 +259,7 @@
     "permission": {
       "type": "string",
       "description": "capability 或 capability:scope；scope 在第一个冒号后，可含冒号。net.request 必须带域名 scope。",
-      "pattern": "^(storage\\.(read|write)|ui\\.(navigate|toast|modal|share)|clipboard\\.(read|write)|pouch\\.(read|write)|agent\\.chat|instructions\\.run|flow\\.start|net\\.request|events\\.emit|device\\.(camera|location|file|gallery|microphone|sensors|bluetooth|nfc|health)|media\\.(play|session|stream|cache)|speech\\.(tts|asr)|notification\\.(local|push)|schedule\\.local|background\\.sync|document\\.import|identity\\.current|payment\\.request|map\\.(open|route)|search\\.platform|analytics\\.app)(:[a-zA-Z0-9_.:*\\-]+)*$",
+      "pattern": "^(storage\\.(read|write)|ui\\.(navigate|toast|modal|share)|clipboard\\.(read|write)|pouch\\.(read|write)|agent\\.chat|instructions\\.run|flow\\.start|net\\.request|events\\.emit|device\\.(camera|location|file|gallery|microphone|sensors|bluetooth|nfc|health)|media\\.(play|session|stream|cache)|speech\\.(tts|asr)|notification\\.(local|push)|schedule\\.local|background\\.sync|document\\.(import|export)|identity\\.current|payment\\.request|map\\.(open|route)|search\\.platform|analytics\\.app)(:[a-zA-Z0-9_.:*\\-]+)*$",
       "allOf": [
         {
           "not": {

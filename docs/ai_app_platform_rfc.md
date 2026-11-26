@@ -351,7 +351,9 @@ crates/api/src/app/
 | `app.maintenance` | AI 维护通道（读日志/反馈/遥测、改草稿） |
 | `app.rollback` | 回滚 |
 
-同时在 `crates/she/src/registry.rs` 增加对应 `CommandSpec`，让 She 的 `shepaw` 工具能直接调用。**因为 She 走 Command Bus 直接打主机命令，`app.publish` / `app.submit` / `app.dev.bind` 的确认门必须落在主机 handler 里**（`crates/gate` / `crates/bus/src/approval.rs`），UI 弹窗不算边界；命令与 App 帧 `op: publish/submit` 共用同一 host handler。
+同时在 `crates/she/src/registry.rs` 增加对应 `CommandSpec`，让 She 的 `shepaw` 工具能直接调用。**因为 She 走 Command Bus 直接打主机命令，`app.publish` / `app.submit` / `app.dev.bind` / `app.agent.act` 的确认门必须落在主机 handler 里**（`crates/gate` / `crates/bus/src/approval.rs`），UI 弹窗不算边界；命令与 App 帧共用同一 host handler，`app.agent.act` 的确认状态只由主机在用户批准后写入（D23 / 协议 §3.3、§9.2）。
+
+> **新建而非复用**：`shepaw-cli` 当前在 `crates/command/catalog.json` 里没有任何 `app.*` 命令，`crates/protocol/src/frames.rs` 的 `InboundFrame` 没有 `App` 变体或 `app` 帧白名单条目，`crates/api/src/` 下没有 `app` 模块。上表命令、§6.3 的 `app` 帧族、`crates/api/src/app/operator.rs` 全部是新建；实现清单见 `docs/ai_app_operator_protocol_v0.md` §16.1。
 
 **复用 `shepaw-cli` 现有能力（不另起一套）：**
 
@@ -393,7 +395,7 @@ crates/api/src/app/
 | `preview` | App → Host | 开隔离 preview 会话，返回 session token（D14 / D21） |
 | `dev.bind` / `dev.unbind` / `sync` | App → Host | 工作区绑定 / 解绑 / 手动重扫（D21） |
 | `test` | App → Host | 跑回归用例 |
-| `agent_observe` | Host ↔ App | Agent 操作会话观察：脱敏树/字段/动作/状态/revision；与 `app.agent.observe` 共用 handler（D23） |
+| `agent_observe` | Host → App | 请求运行时投影；App→Host 响应走 `app_result`，主机合并静态骨架后生成脱敏观察。与 `app.agent.observe` 共用 handler（D23） |
 | `agent_act` | Host → App | 执行语义动作并返回新观察/诊断；与 `app.agent.act` 共用 handler（D23） |
 | `agent_close` | Host → App | 关闭 operator session，清理临时状态（D23） |
 | `maintenance` | App → Host | AI 维护通道（D19） |
@@ -550,15 +552,17 @@ CREATE TABLE app_grants (
   PRIMARY KEY (app_id, capability, scope)
 );
 
--- Agent 操作授权：按应用 + Agent 显式授予，独立于应用 manifest（决策 D23）
+-- Agent 操作授权：平台级授权，按 (app_id, agent_id) 显式授予，不进 manifest permission / D17 scope 白名单（决策 D23）
+-- agent_id = Principal.id（kind=agent|she），device_id = Principal.via_device；时间列统一 epoch ms
 CREATE TABLE app_operator_grants (
   app_id TEXT NOT NULL,
   agent_id TEXT NOT NULL,
+  user_id TEXT NOT NULL DEFAULT 'local',   -- D19 多用户预留
   decision TEXT NOT NULL,          -- allow / deny
   granted_at INTEGER NOT NULL,
   expires_at INTEGER,
   revoked_at INTEGER,
-  PRIMARY KEY (app_id, agent_id)
+  PRIMARY KEY (app_id, agent_id, user_id)
 );
 
 CREATE TABLE app_operator_sessions (
@@ -569,15 +573,59 @@ CREATE TABLE app_operator_sessions (
   install_token_digest TEXT NOT NULL,
   agent_id TEXT NOT NULL,
   device_id TEXT NOT NULL,
+  page_id TEXT NOT NULL,
+  page_session_id TEXT NOT NULL,           -- revision 的作用域，按 (page_id, page_session_id) 单调递增
   revision INTEGER NOT NULL,
+  current_observation_id TEXT,
+  state TEXT NOT NULL,                     -- active / taken_over / closed / expired
+  takeover_by TEXT,
+  last_heartbeat_at INTEGER NOT NULL,      -- 可见性证据：App 5s 心跳，主机 15s 无心跳即拒绝 act
+  idle_expires_at INTEGER NOT NULL,        -- 默认 10min，observe/act/心跳刷新
+  absolute_expires_at INTEGER NOT NULL,    -- 默认 60min，任何操作不得延长
   created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL,
   closed_at INTEGER
 );
 
+-- 确认记录必须持久化：ApprovalBook 是纯内存、ApprovalBus 缺 digest/nonce，二者合并落到本表（D23 / 协议 §9.2）
+CREATE TABLE app_operator_confirmations (
+  confirmation_id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  app_id TEXT NOT NULL,
+  app_version TEXT NOT NULL,
+  package_hash TEXT NOT NULL,
+  page_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  action_digest TEXT NOT NULL,
+  input_digest TEXT NOT NULL,
+  nonce TEXT NOT NULL,                     -- 一次性
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,                    -- pending / approved / denied / expired；只由主机写入
+  summary_json TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  resolved_at INTEGER,
+  UNIQUE (nonce)
+);
+
+-- request_id 幂等结果缓存：TurnLog::accept_once 只判重、不缓存结果（协议 §4.3）
+CREATE TABLE app_operator_results (
+  request_id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+-- 可查询索引；不可篡改主轨迹是 crates/audit 的哈希链 JSONL，两者按 request_id + audit_hash 关联
 CREATE TABLE app_operator_audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  request_id TEXT NOT NULL,
   session_id TEXT NOT NULL,
+  event TEXT NOT NULL,                     -- operator.opened/observed/action_requested/confirmation_required/confirmed/denied/applied/failed/taken_over/released/closed
+  actor TEXT NOT NULL,                     -- agent:<id> / user / platform
+  agent_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
   app_id TEXT NOT NULL,
   app_version TEXT NOT NULL,
   page_id TEXT,
@@ -587,7 +635,9 @@ CREATE TABLE app_operator_audit (
   before_digest TEXT,
   after_digest TEXT,
   confirmation_id TEXT,
+  source_marker TEXT,                      -- 来源标记 / user-completed
   outcome TEXT NOT NULL,
+  audit_hash TEXT NOT NULL,                -- 对应 crates/audit 记录
   created_at INTEGER NOT NULL
 );
 
@@ -987,7 +1037,11 @@ Agent 任务
 
 **非声明式界面分级兜底。** T2/T3、WebView、canvas 先走无障碍树，仍不可用才用截图 + 坐标。该能力独立为 `agent.operate.ui`，Phase 4 再开放；可靠性和安全性低于 T1 语义操作，不能与 T1 混为一谈。
 
+**游戏不是特例。** 游戏和其他应用一样可被 Agent 操作，平台不区分应用类别和操作者，也不介入成绩或排行榜，这些由游戏作者自己决定。T2 实时游戏在 Phase 4 前接不进 T1 operator，限制来自运行时和链路，不来自 Agent 的反应速度；Phase 4 随 T2 运行时提供实时操作通道（画面帧观察、虚拟输入层、流式会话、就近部署）。见 D23 第 11 条、协议 §6.10 与 §15 第 8 项。
+
 协议字段、动作、确认、来源标记和校验规则的 v0 基线见 `docs/ai_app_operator_protocol_v0.md`；观察/动作/结果/确认 schema 见 `docs/schemas/operator-observation.schema.json`、`operator-action.schema.json`、`operator-result.schema.json`、`operator-confirmation.schema.json`。
+
+**实现基线与信任边界**：主机从**已验签的静态包**编译语义骨架（id / role / constraints / sensitive / confirm / risk / requires / params_schema），App 只上报运行时投影（value / visible / enabled / in_viewport / 列表实例与 key），由主机合并、脱敏并生成 observation；静态字段不得被 App 覆盖，交互节点不得从观察结果中省略（业务 `visible: false` 允许，但节点仍在 `nodes` 里）。`agent.operate` 的 `agent_id = Principal.id`、`device_id = Principal.via_device`。可见性由「App 带 session id 的定时心跳 + 主机 TTL」判定，接管由平台 UI 触发，不接受 App 单方面上报布尔值；主机当前没有 App 前台状态机，也没有「启动 App 到可见模式」的能力，首次 observe 由 App 在可见模式拉起入口页。确认记录必须**持久化**（`app_operator_confirmations`）：`crates/bus/src/approval.rs` 的 `ApprovalBook` 有 digest / 一次性 / cancel 语义但纯内存，`crates/gate/src/bus.rs` 的 `ApprovalBus` 有持久化但缺 digest/nonce，二者需合并。审计以 `crates/audit` 哈希链为主轨迹、`app_operator_audit` 为索引，按 `request_id` 关联；幂等用 `TurnLog::accept_once` 判重 + `app_operator_results` 缓存首次结果。`revision` 按 `(page_id, page_session_id)` 从零实现，不复用 turn 队列的 generation。平台按 capability / 字段名强制 confirm / risk / sensitive，作者声明只能加严。详见协议 §3、§9、§11、§16。
 
 ---
 
@@ -1290,7 +1344,7 @@ Phase 2.5 做“应用中心”，不做完整市场：
 - 惜宝能自己发现并修复至少 3 类校验错误；
 - 多文件批量编辑不出现中间态预览；工作区放入 `.env` / 私钥不出现在预览与发布包；macOS + Windows + 一台移动端跑通。
 
-### Phase 2（6–8 周）：发布与安装
+### Phase 2（8–11 周，含 D23 operator 2–3 周）：发布与安装
 
 **交付：**
 
@@ -1313,7 +1367,7 @@ Phase 2.5 做“应用中心”，不做完整市场：
 - Agent 能操作一个不是它生成、由其他作者发布的应用；敏感动作停在平台确认，撤销 `agent.operate` 后立即不能再操作；
 - 打卡能自动提醒，读书能导入 TXT/MD，音乐能后台播放本地/远程音频。
 
-### Phase 2.5（3–4 周）：公开分发最小闭环
+### Phase 2.5（4–6 周，含 D23 多应用编排 1–2 周）：公开分发最小闭环
 
 **交付：**
 
@@ -1379,17 +1433,17 @@ Phase 2.5 做“应用中心”，不做完整市场：
 |---|---|---|
 | Phase 0 | 3–4 人 | 4–6 周 |
 | Phase 1 | 4–5 人 | 6–8 周 |
-| Phase 2 | 4–5 人 | 6–8 周 |
-| Phase 2.5 | 3–4 人（1 Go + 1 Flutter + 1 Rust 主机 + 审核/运营工具） | 3–4 周 |
+| Phase 2 | 5–6 人（原 4–5 人 + 1 Rust 主机 + 1 Flutter 用于 operator） | 8–11 周 |
+| Phase 2.5 | 4–5 人（1 Go + 1 Flutter + 2 Rust 主机 + 审核/运营工具，含多应用编排） | 4–6 周 |
 | Phase 3 | 3–4 人 | 2–3 个月 |
 | Phase 4 | 3–4 人 | 3–4 个月 |
 | 完整平台（不含 T2） | 6–10 人 | 12–18 个月 |
 
 > 能力 Wave 1–3 的工作量已计入对应阶段；如果要与分发/迁移并行推进，需要额外 1–2 名原生（iOS/Android）与平台服务工程师。媒体、推送、支付这类能力不能只算前端工作量。
 >
-> Phase 2.5 的 3–4 周含 D21 的提交/审核状态机、签名审核结论、关键词搜索、更新资格规则和主机侧 `app_submissions`/验签/迁移/租约重签；如果只做链接安装，可回到 D5 的 2–3 周。Phase 1 的挂载视图前置与跨平台 watcher 是新建模块，未计入上述 6–8 周的乐观估计，排期时需单独评审。
+> Phase 2.5 的 4–6 周含 D21 的提交/审核状态机、签名审核结论、关键词搜索、更新资格规则和主机侧 `app_submissions`/验签/迁移/租约重签，以及 D23 的多应用编排与跨应用交接（1–2 周）；如果只做链接安装且不做多应用编排，可回到 D5 的 2–3 周。Phase 1 的挂载视图前置与跨平台 watcher 是新建模块，未计入上述 6–8 周的乐观估计，排期时需单独评审。
 >
-> D23 的 Agent 操作未计入上表原估算：单应用 T1 operator（授权、observe/act、确认、审计、并发、接管）预计 Phase 2 增加 2–3 周；多应用编排与跨应用交接预计 Phase 2.5 增加 1–2 周；`agent.operate.ui` 的无障碍/截图兜底单列 Phase 4，不混入 T1 排期。若 Phase 2 时间不能扩，先把 operator 做到“单应用、语义、需确认”，不要用像素点击抢工期。
+> D23 的 Agent 操作已计入上表：单应用 T1 operator（新建 `app` 帧族 + 三个命令 + `crates/api/src/app/operator.rs`、授权表、session 双 TTL 与可见性心跳、观察编译器、14 种动作执行器、持久化确认服务、结果缓存、结构化脱敏、审计、页面级 revision、语义校验与对抗用例）约 2–3 周，且需要额外 1 名 Rust 主机 + 1 名 Flutter；按 `shepaw-cli` 现状这是新建一个子系统，不是扩展现有模块。`agent.operate.ui` 的无障碍/截图兜底单列 Phase 4，不混入 T1 排期，并在 Phase 4 前补一次跨平台可行性 spike。若 Phase 2 时间不能扩，先把 operator 做到“单应用、语义、需确认”，不要用像素点击抢工期。
 
 ---
 

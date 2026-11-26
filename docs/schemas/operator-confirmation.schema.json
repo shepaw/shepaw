@@ -2,12 +2,23 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://shepaw.dev/schemas/operator-confirmation.schema.json",
   "title": "Shepaw Operator Confirmation v1",
-  "description": "敏感动作或跨应用交接的平台确认记录（决策 D23、docs/ai_app_operator_protocol_v0.md）",
+  "description": "敏感动作或跨应用交接的平台确认记录。主机持久化、一次性、绑定动作与输入摘要；批准状态只由主机写入（决策 D23、docs/ai_app_operator_protocol_v0.md §9.2）。时间单位统一 epoch ms。",
   "type": "object",
   "required": [
     "confirmation_id",
     "kind",
     "status",
+    "operator_session_id",
+    "request_id",
+    "agent_id",
+    "app_id",
+    "version",
+    "package_hash",
+    "page_id",
+    "revision",
+    "action_digest",
+    "input_digest",
+    "nonce",
     "summary",
     "expires_at"
   ],
@@ -28,12 +39,63 @@
     "status": {
       "enum": ["pending", "approved", "denied", "expired"]
     },
+    "operator_session_id": {
+      "type": "string",
+      "pattern": "^ops_[A-Za-z0-9_-]{8,64}$"
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{8,128}$"
+    },
+    "agent_id": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "主机从 Principal.id 绑定，不接受客户端自报（§3.1）"
+    },
+    "app_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
+      "maxLength": 128
+    },
+    "version": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "package_hash": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "page_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-zA-Z0-9_]*$",
+      "maxLength": 64
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "action_digest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "description": "对应 crates/bus/src/approval.rs 的 args_digest 语义"
+    },
+    "input_digest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "nonce": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "description": "一次性；已用 / revision 变化 / session 关闭 / 版本变化 / 权限撤销即失效"
+    },
     "summary": {
       "$ref": "#/definitions/summary"
     },
     "expires_at": {
       "type": "integer",
-      "minimum": 0
+      "minimum": 0,
+      "description": "epoch ms"
     }
   },
   "definitions": {
@@ -49,10 +111,12 @@
         },
         "action_label": {
           "type": "string",
-          "maxLength": 256
+          "maxLength": 256,
+          "description": "content_source = app_content，不可信数据"
         },
         "risk": {
-          "enum": ["low", "medium", "high", "critical"]
+          "enum": ["low", "medium", "high", "critical"],
+          "description": "平台按 §9.1 复算后的值，作者声明只能加严"
         },
         "fields": {
           "type": "array",
@@ -69,21 +133,40 @@
       }
     },
     "summaryField": {
-      "type": "object",
-      "required": ["label", "redacted"],
-      "additionalProperties": false,
-      "properties": {
-        "label": {
-          "type": "string",
-          "maxLength": 256
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["label", "redacted", "value"],
+          "additionalProperties": false,
+          "properties": {
+            "label": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "redacted": { "const": false },
+            "value": {
+              "oneOf": [
+                { "type": "string" },
+                { "type": "number" },
+                { "type": "boolean" },
+                { "type": "null" }
+              ]
+            }
+          }
         },
-        "value": {
-          "type": ["string", "number", "boolean", "null"]
-        },
-        "redacted": {
-          "type": "boolean"
+        {
+          "type": "object",
+          "required": ["label", "redacted"],
+          "additionalProperties": false,
+          "properties": {
+            "label": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "redacted": { "const": true }
+          }
         }
-      }
+      ]
     }
   }
 }
