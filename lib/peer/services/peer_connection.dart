@@ -535,7 +535,8 @@ class PeerConnection {
 
       // 学习对端端点是纯记账（内部吞掉所有错误、只写库），不能让它拖累
       // 一条已经握成功的加密连接：一次慢 DB 写不该触发上面的超时把连接关掉。
-      unawaited(_learnEndpointsFromPayload(msg2Payload, attemptGen: attemptGen));
+      unawaited(
+          _learnEndpointsFromPayload(msg2Payload, attemptGen: attemptGen));
 
       // 握手已完成、会话就绪。把握手窗口内缓冲的帧按到达顺序补放。
       // 同步逐个 invoke（不 await）：_handleIncomingFrame 内部用 _recvLock 串行化，按
@@ -815,10 +816,12 @@ class PeerConnection {
         }
         return;
       }
-      if (local != null && local.isNotEmpty && local != peer.localEndpoint) {
+      final learnedLocal = local;
+      if (learnedLocal != null &&
+          shouldReplaceLocalEndpoint(peer.localEndpoint, learnedLocal)) {
         final server = PeerLocalServer.instance;
         if (isOwnLocalEndpoint(
-          local,
+          learnedLocal,
           ownHost: server.address,
           ownPort: server.port,
         )) {
@@ -827,9 +830,11 @@ class PeerConnection {
             tag: _tag,
           );
         } else {
-          await storage.updateLocalEndpoint(peer.id, local);
-          _log.debug('Learned local endpoint for ${peer.deviceName}: $local',
-              tag: _tag);
+          await storage.updateLocalEndpoint(peer.id, learnedLocal);
+          _log.debug(
+            'Learned local endpoint for ${peer.deviceName}: $learnedLocal',
+            tag: _tag,
+          );
         }
       }
     } catch (e) {

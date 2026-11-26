@@ -203,8 +203,7 @@ class PeerConnectionManager {
   void debugMarkKeyMismatch(String peerId) => _keyMismatchPeers.add(peerId);
 
   @visibleForTesting
-  bool debugIsKeyMismatch(String peerId) =>
-      _keyMismatchPeers.contains(peerId);
+  bool debugIsKeyMismatch(String peerId) => _keyMismatchPeers.contains(peerId);
 
   /// 测试里模拟「完整启动完成」，避免 resumeAll 再去跑真实 DB 初始化。
   @visibleForTesting
@@ -616,8 +615,7 @@ class PeerConnectionManager {
     }
     // 准备阶段还没有写 _connecting，但 _attemptToken 已经在途；这个窗口
     // 也必须等，否则「后台刚起飞、用户立刻点连接」会误报无法连接。
-    if (_connecting.contains(peer.id) ||
-        _attemptToken.containsKey(peer.id)) {
+    if (_connecting.contains(peer.id) || _attemptToken.containsKey(peer.id)) {
       await _waitForConnectAttempt(peer.id);
     }
 
@@ -637,9 +635,9 @@ class PeerConnectionManager {
 
   Future<void> _waitForConnectAttempt(String peerId) async {
     final deadline = DateTime.now().add(const Duration(seconds: 25));
-    while ((_connecting.contains(peerId) ||
-            _attemptToken.containsKey(peerId)) &&
-        DateTime.now().isBefore(deadline)) {
+    while (
+        (_connecting.contains(peerId) || _attemptToken.containsKey(peerId)) &&
+            DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
   }
@@ -876,14 +874,19 @@ class PeerConnectionManager {
     if (debugSupervisorPeers != null) return;
     _refreshingPeerCache = true;
     unawaited(
-      _storage.loadAllPeers().timeout(const Duration(seconds: 3)).then((peers) {
-        for (final peer in peers) {
-          _supervisorPeers[peer.id] = peer;
-        }
-        _peerCacheLoaded = true;
-      }).catchError((Object _) {}).whenComplete(() {
-        _refreshingPeerCache = false;
-      }),
+      _storage
+          .loadAllPeers()
+          .timeout(const Duration(seconds: 3))
+          .then((peers) {
+            for (final peer in peers) {
+              _supervisorPeers[peer.id] = peer;
+            }
+            _peerCacheLoaded = true;
+          })
+          .catchError((Object _) {})
+          .whenComplete(() {
+            _refreshingPeerCache = false;
+          }),
     );
   }
 
@@ -1267,8 +1270,10 @@ class PeerConnectionManager {
     // 会在主机 LiveHub::attach_live 上把调试连接顶掉。暂停期间直接拒绝这个
     // 已配对 peer 的入站重连；测量结束 resume 后主连接会自己重连回来。
     if (_pausedAutoReconnect.contains(matchedPeer.id)) {
-      _log.debug('Incoming connection from ${matchedPeer.deviceName} ignored '
-          'while auto-reconnect is paused', tag: _tag);
+      _log.debug(
+          'Incoming connection from ${matchedPeer.deviceName} ignored '
+          'while auto-reconnect is paused',
+          tag: _tag);
       noiseSession.close();
       await sub.cancel();
       stream.close();
@@ -1301,11 +1306,9 @@ class PeerConnectionManager {
         );
       }
       if (cliLoopback == null &&
-          local != null &&
-          local.isNotEmpty &&
-          local != peer.localEndpoint &&
+          shouldReplaceLocalEndpoint(peer.localEndpoint, local) &&
           !_isOwnLocalEndpoint(local)) {
-        await _storage.updateLocalEndpoint(peer.id, local);
+        await _storage.updateLocalEndpoint(peer.id, local!);
         peer = peer.copyWith(localEndpoint: local);
       }
     } catch (_) {}
@@ -1323,7 +1326,8 @@ class PeerConnectionManager {
         ownHost: localServer.address,
         ownPort: localServer.port,
       );
-      if (learnedEndpoint != null) {
+      if (learnedEndpoint != null &&
+          shouldReplaceLocalEndpoint(peer.localEndpoint, learnedEndpoint)) {
         await _storage.updateLocalEndpoint(peer.id, learnedEndpoint);
         peer = peer.copyWith(localEndpoint: learnedEndpoint);
         _log.debug(
@@ -1636,6 +1640,7 @@ class PeerConnectionManager {
     required String transport,
     required int token,
     bool persistOnSuccess = false,
+    Duration? connectTimeout,
   }) async {
     if (conn.isClosed) return false;
     // 必须核对「调用方那次拨号」的代次，不能只看当前有没有 token：
@@ -1652,10 +1657,11 @@ class PeerConnectionManager {
       return false;
     }
     try {
+      final budget = connectTimeout ?? _localConnectTimeout;
       await conn.connectViaWebSocket(
         url,
-        timeout: _localConnectTimeout,
-        handshakeTimeout: _localConnectTimeout,
+        timeout: budget,
+        handshakeTimeout: budget,
       );
       if (persistOnSuccess && url != peer.localEndpoint) {
         await _storage.updateLocalEndpoint(peer.id, url);
@@ -1747,8 +1753,7 @@ class PeerConnectionManager {
     // 多个触发点会在准备阶段并发跑；只查 _connecting 还不够——正在准备
     // 阶段的尝试只有 _attemptToken，重连定时器若新开一次就会覆盖 token、
     // 把那次「慢但有效」的准备直接作废。让看门狗按无进展规则去裁决它。
-    if (_connecting.contains(peer.id) ||
-        _attemptToken.containsKey(peer.id)) {
+    if (_connecting.contains(peer.id) || _attemptToken.containsKey(peer.id)) {
       _ensureReconnectChain(peer);
       return;
     }
@@ -1792,9 +1797,8 @@ class PeerConnectionManager {
     // 准备阶段的每个 await 都加上限。以前它们（读库 / 平台通道 / 隧道配置）
     // 既没有超时也没有代次记账，卡住时看门狗看不见、每次定时器还会再堆一个
     // 永不返回的 future。代次检查让被作废的旧 future 一恢复就退出。
-    final fresh = await _storage
-        .getPeerById(peer.id)
-        .timeout(_prepareStepTimeout);
+    final fresh =
+        await _storage.getPeerById(peer.id).timeout(_prepareStepTimeout);
     if (!_isCurrentAttempt(peer.id, token)) return;
     _touchConnectProgress(peer.id, token);
     // 配对已从库里删掉：别再拿内存里的旧端点无限拨号。
@@ -1858,9 +1862,9 @@ class PeerConnectionManager {
     // - 我方可达而对端不可达 → 让对端主动连我，我仅作 fallback 兜底
     // - 两者可达性相同（都可达 / 都不可达）→ 退回指纹比较，指纹较小者发起
     if (!ignoreTieBreak) {
-      final myFingerprint = (await NoiseIdentity.loadOrCreate()
-              .timeout(_prepareStepTimeout))
-          .fingerprintHex;
+      final myFingerprint =
+          (await NoiseIdentity.loadOrCreate().timeout(_prepareStepTimeout))
+              .fingerprintHex;
       if (!_isCurrentAttempt(peer.id, token)) return;
       final iAmReachable =
           await _isSelfReachable().timeout(_prepareStepTimeout);
@@ -1889,8 +1893,7 @@ class PeerConnectionManager {
     }
 
     // 二次检查：tie-break 期间可能有别的尝试已进入连接中
-    if (_connecting.contains(peer.id) ||
-        !_isCurrentAttempt(peer.id, token)) {
+    if (_connecting.contains(peer.id) || !_isCurrentAttempt(peer.id, token)) {
       return;
     }
     final gen = token;
@@ -1923,14 +1926,15 @@ class PeerConnectionManager {
       // 同 IP、不同端口（本机 Nexuspouch）仍可走 stored/mDNS endpoint。
       // Hub 默认 18793，被占后迁到 18794…；18792 常是桌面 App，TCP 通但 Noise
       // 对不上。扫一小段口才能在 Channel 挂掉时找到新端口。
-      // 外网（本机不在对端 /24）跳过 LAN，避免每个私网地址空等 2s 再走 Channel。
+      // 外网（本机不在对端 /24）跳过私网地址，避免每个 192.168 空等再走隧道。
+      // 公网地址不看网段，云主机直接拨。
       bool connected = false;
       final storedLocal = peer.localEndpoint;
       final lanAddr = _extractLanAddress(storedLocal);
       final onPeerLan = canReachLanPeer(
         peerLanHost: lanAddr,
-        localIpv4s: await PeerLocalServer.listLocalIpv4s()
-            .timeout(_prepareStepTimeout),
+        localIpv4s:
+            await PeerLocalServer.listLocalIpv4s().timeout(_prepareStepTimeout),
       );
       if (!_isCurrentAttempt(peer.id, token)) return;
       _touchConnectProgress(peer.id, token);
@@ -1938,7 +1942,7 @@ class PeerConnectionManager {
       if (onPeerLan && lanAddr != null) {
         fixedUrl =
             'ws://${formatLanWsHost(lanAddr)}:${PeerLocalServer.defaultPort}/peer/ws';
-      } else if (lanAddr != null) {
+      } else if (lanAddr != null && isLanOnlyHost(lanAddr)) {
         _log.debug(
           'Skip LAN for ${peer.deviceName}: not on same subnet as $lanAddr',
           tag: _tag,
@@ -1975,20 +1979,24 @@ class PeerConnectionManager {
         connectedTransport = 'local_fixed';
       }
 
-      final loopback = _isLoopbackEndpoint(storedLocal);
       if (!connected &&
           storedLocal != null &&
           storedLocal != fixedUrl &&
-          (onPeerLan || loopback) &&
-          await _tryLocalWs(
-            conn,
-            peer,
-            url: storedLocal,
-            token: token,
-            transport: 'local_stored',
-          )) {
-        connected = true;
-        connectedTransport = 'local_stored';
+          shouldDialStoredDirect(storedLocal, onPeerLan: onPeerLan)) {
+        final budget = onPeerLan || _isLoopbackEndpoint(storedLocal)
+            ? _localConnectTimeout
+            : const Duration(seconds: 8);
+        if (await _tryLocalWs(
+          conn,
+          peer,
+          url: storedLocal,
+          token: token,
+          transport: 'local_stored',
+          connectTimeout: budget,
+        )) {
+          connected = true;
+          connectedTransport = 'local_stored';
+        }
       }
 
       if (!connected && onPeerLan && lanAddr != null) {
