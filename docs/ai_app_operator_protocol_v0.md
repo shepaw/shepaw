@@ -199,7 +199,7 @@ Agent 通过主机命令调用。**命令分两层**：`command` / `request_id` 
 
 - 每个 `app.agent.act` 必须带唯一 `request_id`；
 - 相同 `request_id` 重放返回**首次结果**，不重复执行。主机以 `crates/session/src/resume.rs:224` 的 `TurnLog::accept_once(request_id)` 判重（25h TTL），但它只返回「是否首次」、不缓存结果，因此必须另建 `app_operator_results(request_id, result_json, created_at, expires_at)`：命中 seen-set 时按 `request_id` 返回缓存结果，TTL 与 session 对齐；
-- `app.agent.observe` 可重放，返回新的 `observation_id`，但同一 revision 的内容必须一致；
+- `app.agent.observe` 可重放，返回新的 `observation_id`；**同一 `observation_id` 的内容必须一致**（缓存 / 重放判定以它为准）。同一 `revision` 允许存在内容不同的新观察——§6.2 的 `setValue` / `fill` 不推进主机 `revision` 但会改变页面 `state`，此时返回同一 `revision`、新 `observation_id`。Agent 必须以 `(observation_id, revision)` 共同判断新鲜度，不能因 revision 相同就复用旧观察；
 - 动作执行与审计写入通过同一个 `request_id` 关联（§11），并落在同一主机事务/恢复单元内，不能出现「执行了但无审计」。
 
 ---

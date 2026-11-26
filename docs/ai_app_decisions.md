@@ -719,7 +719,7 @@ D4 只说“grant 以 `(app_id, capability, scope)` 为主键”，没有说每�
 ### 决策
 
 1. **`statePatch` / `setData` 合并规则**：顶层浅合并；对象和数组作为整体替换；`null` 删除该 key；v1 不支持嵌套路径（`a.b` 作为字面 key，不拆层）。未知 key 允许新增。`setData` 与 `statePatch` 使用同一规则；动作返回的 `statePatch` 在 `derivedPatch` / `renderPatch` 之前应用。
-2. **revision**：每个页面会话维护单调递增 `revision`。主机每次下发 `render` / `derivedPatch` / `renderPatch` 都带 `revision`；App 的 `eval` / `invoke` 带当前 `revision`。主机发现过期返回 `E_REVISION_STALE`，App 重新 `render` 后再试；`derivedPatch` / `renderPatch` 的 base revision 不匹配时 App 丢弃并请求全量 `render`。
+2. **revision**：每个页面会话维护单调递增 `revision`。**只有主机会递增它**：主机每次下发 `render` / `derivedPatch` / `renderPatch`（含随动作结果下发的 `statePatch`）时递增；App 本地的 `setData` / `setValue` / `fill` 只改 `state`，不递增。App 的 `eval` / `invoke` 带当前 `revision`。主机发现过期返回 `E_REVISION_STALE`，App 重新 `render` 后再试；`derivedPatch` / `renderPatch` 的 base revision 不匹配时 App 丢弃并请求全量 `render`。
 3. **并发与幂等**：主机按 `(app_id, page_session_id)` 串行处理动作；App 也串行发送点击动作。`request_id` 在主机保留 10 分钟，重复请求返回首次结果；有副作用的动作（`net` / `agent` / `flow` / `notification`）不得因客户端超时被重复执行。
 4. **超时**：见 D15。超时是“结果未知”，不是“失败”；App 只能用同一 `request_id` 重试，不能换 id 重发。
 5. **导航与生命周期**：
@@ -1094,6 +1094,10 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
 17. `confirm: true` 的动作不能声明 `offline: queue`（离线队列后移后此字段暂不生效，校验器仍拒绝这种组合）。
 18. `app.json` 新增可选 `assets: string[]`（包内 glob），工作区发布只收 `app.json` 引用到的文件和 `assets` 命中的文件。
 19. 能力矩阵中标为「已有」的 camera / location / file 改为「底层已有、缺调用契约」，在补齐 D11 契约前不可调用；`device.health` 统一为 `critical`。
+20. **revision 的唯一推进方是主机（Q5 收口）。** 以 operator 协议 §6.2 为准：本地 `setData` / `setValue` / `fill` 只改页面 `state`，不推进 `revision`；主机只在下发 `render` / `derivedPatch` / `renderPatch`（含随动作结果一起下发的 `statePatch`）时递增。D18 第 2 条按此解释，`runtime-conformance.json` 的 `setData-shallow-merge` 期望值由 2 改为 0（运行时 `revision` 初值为 0）。由此：
+    - `observe` 的幂等约束落在 `observation_id` 上——同一 `observation_id` 内容一致；同一 `revision` 允许存在内容不同的新观察，Agent 以 `(observation_id, revision)` 共同判断新鲜度，不能因 revision 相同就复用旧观察；
+    - 待确认令牌与分页游标绑定的 `revision` 不会因填值失效，输入是否被改动由 `input_digest` 校验；
+    - `app.render` / `app.test` 与两端运行时 CI 都以主机 patch 计数为准；Phase 0 扩充 `runtime-conformance.json` 时沿用这一规则，任何按本地输入递增 revision 的既有派生用例须同步修正期望值。
 
 ### 排期重估
 

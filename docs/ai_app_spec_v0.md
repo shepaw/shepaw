@@ -145,7 +145,7 @@
 - 列表项模板只允许 `path` / `local`；`host` 槽位在 item 模板中由校验器拒绝。
 - 本地 `setData` 后 App 重算受影响的 `local` 槽位，把受影响的 `host` 槽位标记 stale，并防抖发送 `op: "eval"`；主机返回 `derivedPatch`。
 - `local` 求值器无 I/O、无宿主数据、无递归、无用户函数；表达式 ≤4KB、AST 节点 ≤256、求值步数 ≤10k。主机 evaluator 使用相同上限。
-- 运行时语义（决策 D18）：`statePatch` / `setData` 顶层浅合并，对象/数组整体替换，`null` 删除 key；`eval` / `invoke` 带页面 `revision`，过期返回 `E_REVISION_STALE`；动作按页面会话串行，`request_id` 幂等；导航 `params` 合并进目标页 `data`，页面栈保留各自 `state`。
+- 运行时语义（决策 D18 / D24 第 20 条）：`statePatch` / `setData` 顶层浅合并，对象/数组整体替换，`null` 删除 key；`revision` 只由主机下发 patch 时递增，本地 `setData` 不递增；`eval` / `invoke` 带页面 `revision`，过期返回 `E_REVISION_STALE`；动作按页面会话串行，`request_id` 幂等；导航 `params` 合并进目标页 `data`，页面栈保留各自 `state`。
 
 ---
 

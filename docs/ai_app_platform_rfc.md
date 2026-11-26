@@ -1103,7 +1103,7 @@ App: 打开 shepaw://app/<id>/preview?draft=<draft_id>
 **运行时语义（决策 D18）：**
 
 - `statePatch` / `setData`：顶层浅合并；对象/数组整体替换；`null` 删除 key；v1 不支持嵌套路径。
-- `revision`：每页单调递增；`eval` / `invoke` 带当前 revision，过期返回 `E_REVISION_STALE`；`derivedPatch` / `renderPatch` base revision 不匹配时 App 丢弃并请求全量 `render`。
+- `revision`：每页单调递增，**仅主机下发 `render` / `derivedPatch` / `renderPatch`（含动作结果的 `statePatch`）时递增**，本地 `setData` 不递增（D24 第 20 条）；`eval` / `invoke` 带当前 revision，过期返回 `E_REVISION_STALE`；`derivedPatch` / `renderPatch` base revision 不匹配时 App 丢弃并请求全量 `render`。
 - 并发：主机按 `(app_id, page_session_id)` 串行；`request_id` 10 分钟内幂等；超时是“结果未知”，只能用同一 id 重试。
 - 导航：`ui.navigate` 的 `params` 合并进目标页 `data` 后执行 `onLoad`；页面栈保留每页 `state`；`onShow` / `onUnload` 按栈生命周期触发；深链解析为 `page + params`，敏感动作需确认。
 - 绑定上下文：`host` 只用于 host 槽位（`host.storage.*` / `host.pouch.*` / `host.app.*`），主机求值；`env.uuid` 禁止出现在 `local` 槽位；`item` 只存在于列表项模板。

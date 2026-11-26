@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "页面运行时一致性用例（决策 D24 第 4–5 条）。主机 Rust 无头运行时是基准实现，App Dart 运行时是镜像；两端对同一 initial + events 序列必须得到相同的 state、页面栈和 revision。本文件是种子用例，Phase 0 第 1 周按契约包扩充：setData 浅合并、statePatch 与本地输入的先后、导航栈与 onShow/onHide、列表 key 稳定、revision 递增规则、request_id 幂等、未知事件诊断。host 动作的结果由 mockResults 按 request_id 给出，两端不访问真实主机能力。",
+  "description": "页面运行时一致性用例（决策 D24 第 4–5、20 条）。主机 Rust 无头运行时是基准实现，App Dart 运行时是镜像；两端对同一 initial + events 序列必须得到相同的 state、页面栈和 revision。revision 初值为 0，且只有主机下发 render / derivedPatch / renderPatch（含动作结果的 statePatch）时才递增；本地 setData / setValue / fill 只改 state，不递增 revision。本文件是种子用例，Phase 0 第 1 周按契约包扩充：setData 浅合并、statePatch 与本地输入的先后、导航栈与 onShow/onHide、列表 key 稳定、revision 递增规则、request_id 幂等、未知事件诊断。host 动作的结果由 mockResults 按 request_id 给出，两端不访问真实主机能力。",
   "cases": [
     {
       "name": "setData-shallow-merge",
@@ -12,7 +12,7 @@
       "expect": {
         "state": { "draft": "买牛奶", "todos": [], "filter": { "keyword": "奶" } },
         "stack": ["home"],
-        "revision": 2
+        "revision": 0
       }
     },
     {
