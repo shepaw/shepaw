@@ -2,14 +2,14 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://shepaw.dev/schemas/runtime-conformance.schema.json",
   "title": "Shepaw AI App Runtime Conformance Corpus (v2)",
-  "description": "docs/schemas/runtime-conformance.json 的格式 schema（P0-2）。约束页面运行时一致性语料的信封、事件词汇、initial / mockResults / expect 字段。语料的语义由 docs/ai_app_runtime_design.md 定义：主机 Rust 无头运行时是基准，App Dart 运行时是镜像，同一 initial + events + mockResults 必须得到逐字段相同的 state / 渲染树 / derived / revision / 页面栈 / effects / lifecycle。依据：D24 第 3–5 条、D18、D10、Spec §1.4–1.6 / §6 / §11.2、RFC §10.4。本 schema 只约束语料形状，不约束页面树内部结构（由 page.schema.json 管）；语义自检清单见设计文档 §11.3。2026-11-26 用户确认设计并裁决 Q1 / Q3 / Q5（均 A）：`onHide` 正式加入且仅在 push 触发、effects 统一 `{call,args}`、revision 以种子语料为准每事件一次提交；见语料顶层 status / decisions 与设计文档 §12.0。",
+  "description": "docs/schemas/runtime-conformance.json 的格式 schema（P0-2）。约束页面运行时一致性语料的信封、事件词汇、initial / mockResults / expect 字段。语料的语义由 docs/ai_app_runtime_design.md 定义：主机 Rust 无头运行时是基准，App Dart 运行时是镜像，同一 initial + events + mockResults 必须得到逐字段相同的 state / 渲染树 / derived / revision / 页面栈 / effects / lifecycle。依据：D24 第 3–5 条、D18、D10、Spec §1.4–1.6 / §6 / §11.2、RFC §10.4。本 schema 只约束语料形状，不约束页面树内部结构（由 page.schema.json 管）；语义自检清单见设计文档 §11.3。2026-11-26 用户确认设计并裁决 Q1 / Q3 / Q5（均 A）：`onHide` 正式加入且仅在 push 触发、effects 统一 `{call,args}`、revision 以种子语料为准每事件一次提交；见语料顶层 status / decisions 与设计文档 §12.0。本 v2 文件取代 main 上同路径的 v1（4 例）文件；Q5 采用用户裁决 A 而非 D24 第 20 条，合流提醒见设计文档 §12.3。",
   "type": "object",
   "required": ["version", "description", "cases"],
   "additionalProperties": false,
   "properties": {
     "version": {
       "const": 2,
-      "description": "v1 = worktree-ai-app-platform-rfc 分支提交 305b415a 上的 4 条种子（setData-shallow-merge 的 expect.revision = 2）；v2 = 保留该版本种子原文 + 扩充用例 + 新增可选事件/断言字段。注意：该分支后来的 fad64e5f / main 的 fff2ddf8 已把 v1 种子改成 revision = 0（与本设计裁决相反，见设计文档 §12.3），本语料不采用。格式演进只增可选字段。"
+      "description": "v1 = worktree-ai-app-platform-rfc 分支提交 305b415a 上的 4 条种子（setData-shallow-merge 的 expect.revision = 2）；v2 = 保留该版本种子用例的结构化内容（规范化 JSON 后逐字段完全相同；v2 统一 2 空格缩进排版，故非逐字节原文）+ 扩充用例 + 新增可选事件/断言字段。注意：该分支后来的 fad64e5f / main 的 fff2ddf8 已把 v1 种子改成 revision = 0（与本设计裁决相反，见设计文档 §12.3），本语料不采用；合入 main 时本 v2 文件取代同路径的 v1 文件。格式演进只增可选字段。"
     },
     "description": { "type": "string", "minLength": 1 },
     "status": { "$ref": "#/definitions/status" },
@@ -18,7 +18,7 @@
       "type": "array",
       "minItems": 40,
       "maxItems": 500,
-      "description": "D24 第 5 条 / 玉简 8e5fa846 第 2 项：Phase 0 退出条件要求 ≥40 例；用 minItems 强制。",
+      "description": "玉简 8e5fa846 第 2 项要求 ≥40 例；用 minItems 强制。D24 第 5 条只规定语料存在与两端 CI 100% 通过，未规定本语料条数（其对 ≥80 例的要求针对 binding-conformance.json）。",
       "items": { "$ref": "#/definitions/case" }
     }
   },
@@ -86,7 +86,7 @@
         },
         "decisionRefs": {
           "type": "array",
-          "description": "本用例期望值所依赖的、已由用户裁决的语义编号；裁决正文见顶层 decisions 与设计文档 §12.0。与 openQuestions 不相交。",
+          "description": "本用例原 openQuestions 中、现已由用户裁决的 Q 编号（迁移标记，非全量依赖清单）；裁决正文见顶层 decisions 与设计文档 §12.0。与 openQuestions 不相交，且必须存在于顶层 decisions[].id。裁决改判时须按 §11.3 lint 全局重算所有 revision / lifecycle / effects 断言，不能只看本字段。",
           "uniqueItems": true,
           "maxItems": 8,
           "items": { "type": "string", "pattern": "^Q[0-9]+$" }
@@ -247,15 +247,28 @@
         },
         {
           "type": "object",
+          "description": "agent / flow 动作按 §9.2 没有 steps，不做末尾性校验；字段白名单与 Spec §6.2 / §6.3 的 agentAction / flowAction 对齐。",
           "required": ["type"],
-          "properties": { "type": { "enum": ["agent", "flow"] } },
-          "additionalProperties": true
+          "additionalProperties": false,
+          "properties": {
+            "type": { "enum": ["agent", "flow"] },
+            "prompt": { "type": "string", "minLength": 1, "maxLength": 8000 },
+            "flow": { "type": "string", "minLength": 1 },
+            "agent": { "$ref": "#/definitions/jsonObject" },
+            "input": { "$ref": "#/definitions/jsonObject" },
+            "output": { "$ref": "#/definitions/jsonObject" },
+            "system": { "type": "string", "maxLength": 256 },
+            "tools": { "type": "array", "maxItems": 32, "items": { "type": "string" } },
+            "model": { "type": "string" },
+            "maxTokens": { "type": "integer", "minimum": 1 }
+          }
         }
       ]
     },
 
     "step": {
       "type": "object",
+      "description": "动作定义里的声明式步骤。args 可省略（等价于 {}），与 Spec §6.1 / action.schema.json 的 required=[call] 一致；v0 语料的 19 个 step 均显式带 args。Q3 裁决约束的是 RuntimeEffect（见 effect 定义），不是 step。",
       "required": ["call"],
       "additionalProperties": false,
       "properties": {
@@ -270,11 +283,11 @@
     "effect": {
       "type": "object",
       "description": "RuntimeEffect。线协议与语料、运行时内部统一 {call,args}（与 steps、4 条种子一致）；Q3 已于 2026-11-26 裁决 = A，Spec §6.4 的 {type,text} 示例待上游修订，见设计文档 §12.0 / §12.2。",
-      "required": ["call"],
+      "required": ["call", "args"],
       "additionalProperties": false,
       "properties": {
         "call": { "$ref": "#/definitions/callName" },
-        "args": { "$ref": "#/definitions/jsonObject" }
+        "args": { "$ref": "#/definitions/jsonObject", "description": "无参调用也必须显式写 {}；Q3 已裁决 A，禁止 {call} 单字段形状。" }
       }
     },
 
@@ -284,12 +297,27 @@
       "additionalProperties": false,
       "properties": {
         "ok": { "type": "boolean" },
-        "data": { "$ref": "#/definitions/jsonValue", "description": "动作 output；无 statePatch 时按 Spec §6.4 浅合并进 state" },
+        "data": { "$ref": "#/definitions/jsonObject", "description": "动作 output，必须是对象；无 statePatch 时按 §4.4 的浅合并算法逐键写入 state（标量 / 数组 / null 无法浅合并，故拒绝）" },
         "statePatch": { "$ref": "#/definitions/jsonObject" },
         "derivedPatch": { "$ref": "#/definitions/jsonObject" },
         "renderPatch": {
-          "type": ["object", "null"],
-          "description": "结构变化时的子树替换；v0 形状 {baseRevision, nodes}，Spec 缺 schema，见 Q11。"
+          "description": "结构变化时的子树替换；v0 形状 {baseRevision, nodes}，Spec 缺 schema，见 Q11。null 表示无 patch。",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["baseRevision", "nodes"],
+              "additionalProperties": false,
+              "properties": {
+                "baseRevision": { "type": "integer", "minimum": 0 },
+                "nodes": {
+                  "type": "object",
+                  "description": "节点 id / $slot -> 替换子树；值必须是对编译树节点的对象。",
+                  "additionalProperties": { "$ref": "#/definitions/compiledTree" }
+                }
+              }
+            }
+          ]
         },
         "effects": { "type": "array", "items": { "$ref": "#/definitions/effect" } },
         "error": {
@@ -382,14 +410,18 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "unknown" },
-        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": {
+          "type": "string", "minLength": 1, "maxLength": 64,
+          "description": "不在 §2.2 词汇表里的事件类型名；语料专用表示。",
+          "not": { "enum": ["setData", "invoke", "eval", "navigate", "back", "appEvent", "unknown"] }
+        },
         "payload": { "$ref": "#/definitions/jsonObject" }
       }
     },
 
     "expect": {
       "type": "object",
-      "description": "子集精确断言：出现的字段按结构化深比较逐字段相等，未出现的不检查。effects / lifecycle / errors 是跨所有事件累计的序列，幂等重放不重复计入。",
+      "description": "子集精确断言：出现的字段按结构化深比较逐字段相等，未出现的不检查。effects / lifecycle / errors 是初始化 StepOutput + 所有事件 StepOutput 的累计序列（§2.3 / §11.2），幂等重放不重复计入；数组长度 / 唯一性等跨字段约束见 §11.3 lint。",
       "minProperties": 1,
       "additionalProperties": false,
       "properties": {
@@ -425,13 +457,13 @@
             "required": ["index", "code"],
             "additionalProperties": false,
             "properties": {
-              "index": { "type": "integer", "minimum": -1, "description": "0-based 事件序号；初始化阶段的诊断用 -1" },
+              "index": { "type": "integer", "minimum": -1, "description": "0-based 事件序号；初始化 StepOutput 的诊断用 -1。上界 events.length 由 §11.3 lint 保证（JSON Schema 无法表达跨对象约束）" },
               "code": { "type": "string", "pattern": "^E_[A-Z0-9_]+$" }
             }
           }
         },
-        "keys": { "type": "array", "items": { "type": "string" }, "description": "列表项解析后的 key，有序" },
-        "nodeIds": { "type": "array", "items": { "type": "string" }, "description": "与 keys 对齐的列表项实例 id，有序" },
+        "keys": { "type": "array", "uniqueItems": true, "items": { "type": "string" }, "description": "列表项解析后的 key，有序且唯一（§7）；与 nodeIds 等长由 §11.3 lint 保证" },
+        "nodeIds": { "type": "array", "uniqueItems": true, "items": { "type": "string" }, "description": "与 keys 对齐的列表项实例 id，有序且唯一" },
         "stale": { "type": "array", "items": { "$ref": "#/definitions/slotId" }, "description": "本地变更后被标 stale 的 host 槽位" },
         "closed": { "type": "boolean" }
       }

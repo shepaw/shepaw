@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "description": "页面运行时一致性用例（决策 D24 第 4–5 条、D18、D10；语义见 docs/ai_app_runtime_design.md）。主机 Rust 无头运行时是基准实现，App Dart 运行时是镜像；两端对同一 initial + events + mockResults 必须得到相同的 state、渲染树、derived、revision、页面栈、effects 与 lifecycle。v1 的 4 条种子以参考提交 `305b415a` 为准原文保留（含 `setData-shallow-merge` 的 `revision: 2`）；2026-11-26 20:28 后 main 上的 v1 种子被并行提交改为 `revision: 0`，与本裁决冲突，见设计文档 §12.3；v2 扩充到 ≥40 例，覆盖 setData 浅合并、statePatch 与本地输入的先后、revision 递增、导航栈与 onLoad/onShow/onHide/onUnload、列表 key 稳定、request_id 幂等、effect 末尾性（E_EFFECT_NOT_TERMINAL）、renderPatch / derivedPatch 顺序、未知事件诊断。host 动作与生命周期步骤的结果由 mockResults 按 requestId 注入，两端不访问真实主机能力。格式由 docs/schemas/runtime-conformance.schema.json（draft-07）校验；cases 里带 openQuestions 的用例依赖 §12.1 尚未逐条裁决的 v0 约定，改判时须同步修改用例。2026-11-26 用户确认设计并放行 P0-6 / P0-8，裁决 Q5（以种子语料为准，每事件一次提交）、Q1（正式加入 onHide，只在 push 触发）、Q3（effects 统一 {call,args}）均取 A，见顶层 status / decisions 与设计文档 §12.0；相关用例改标 decisionRefs，期望值不变。",
+  "description": "页面运行时一致性用例（决策 D24 第 4–5 条、D18、D10；语义见 docs/ai_app_runtime_design.md）。主机 Rust 无头运行时是基准实现，App Dart 运行时是镜像；两端对同一 initial + events + mockResults 必须得到相同的 state、渲染树、derived、revision、页面栈、effects 与 lifecycle。v1 的 4 条种子以参考提交 `305b415a` 为准结构化保留（规范化 JSON 后逐字段完全相同；v2 统一 2 空格缩进排版，故非逐字节原文；含 `setData-shallow-merge` 的 `revision: 2`）；2026-11-26 20:28 后 main 上的 v1 种子被并行提交改为 `revision: 0`，与本裁决冲突，见设计文档 §12.3；本 v2 文件取代 main 上同路径的 v1 文件；v2 扩充到 ≥40 例，覆盖 setData 浅合并、statePatch 与本地输入的先后、revision 递增、导航栈与 onLoad/onShow/onHide/onUnload、列表 key 稳定、request_id 幂等、effect 末尾性（E_EFFECT_NOT_TERMINAL）、renderPatch / derivedPatch 顺序、未知事件诊断。host 动作与生命周期步骤的结果由 mockResults 按 requestId 注入，两端不访问真实主机能力。格式由 docs/schemas/runtime-conformance.schema.json（draft-07）校验；cases 里带 openQuestions 的用例依赖 §12.1 尚未逐条裁决的 v0 约定，改判时须同步修改用例。2026-11-26 用户确认设计并放行 P0-6 / P0-8，裁决 Q5（以种子语料为准，每事件一次提交）、Q1（正式加入 onHide，只在 push 触发）、Q3（effects 统一 {call,args}）均取 A，见顶层 status / decisions 与设计文档 §12.0；原 openQuestions 里的 Q1 / Q3 / Q5 改标为 decisionRefs（迁移标记，非全量依赖清单），裁决本身不要求任何用例期望值改动；本轮独立评审另为 1 例补强断言、为 1 例改名、为 2 例补初始化说明，见 §11.3。",
   "status": {
     "state": "confirmed",
     "date": "2026-11-26",
@@ -16,7 +16,7 @@
       "date": "2026-11-26",
       "ruling": "以种子语料为准（每事件一次提交）：每个事件最多让栈顶页面实例 revision +1；无变化 / 幂等重放 / 错误 / 导航不 +1；per page instance；初始化不算 commit；本地 setData 照常推进 revision。",
       "source": "用户问题卡 53abecdf-a93b-4ee0-a3ca-bed153e9bdde question_1「以种子语料为准（每事件一次提交）」",
-      "followUp": "ai_app_operator_protocol_v0.md §6.2（及 l.555 复述）写「主机只在下发 derivedPatch / renderPatch 时推进 revision」，与本裁决相反。另：并行提交 fad64e5f（D24 第 20 条「Q5 收口」）与 fff2ddf8（合入 main）已把 Spec §1.5 与 v1 种子改成「只由主机 patch 递增、setData-shallow-merge 期望值 2→0」，即被用户否决的选项 D。P0-6 / P0-8 一律以本裁决 A 为准；上游方案文档由维护者同步，本设计不改。见设计文档 §12.3。"
+      "followUp": "operator 协议 §6.2（l.391，及 l.555 对 applied 的复述）写「主机只在下发 derivedPatch / renderPatch 时推进 revision」，与本裁决相反。并行提交 fad64e5f / fff2ddf8 另改了 D18 第 2 条（l.722）、Spec §1.6（l.148）、RFC §10.4（l.1106）、operator 协议 l.202（observe 幂等）与 v1 种子（revision 2→0），即被用户否决的选项 D。P0-6 / P0-8 以本裁决 A 为准；上游方案文档由维护者同步，本设计不改。详见设计文档 §12.3。"
     },
     {
       "id": "Q1",
@@ -1525,6 +1525,7 @@
         },
         "tree": {
           "type": "text",
+          "id": "n1",
           "text": {
             "$slot": "s1"
           }
@@ -1581,6 +1582,7 @@
         },
         "tree": {
           "type": "text",
+          "id": "n1",
           "text": 1
         },
         "revision": 1,
@@ -1590,7 +1592,8 @@
             "code": "E_REVISION_STALE"
           }
         ]
-      }
+      },
+      "notes": "初始树带 id=n1：若运行时错误地应用了被 baseRevision 判为过期的 renderPatch，text 会变成「过期」，断言必然失败；否则 tree 保持 n1 + 解析后的 1。本结果的 mock 没有 statePatch，revision 仍为 1（来自第 0 个 setData 事件），本次 invoke 不产生新提交；§4.2「statePatch 仍照常应用」的例外由 base-revision-mismatch-still-applies-statePatch 单独覆盖。"
     },
     {
       "name": "renderPatch-applied-after-statePatch",
@@ -2662,7 +2665,7 @@
         "list-key",
         "diagnostics"
       ],
-      "notes": "初始化阶段的展开诊断用 index = -1。",
+      "notes": "index=-1 诊断由 §3 第 3 步的列表展开产生、在第 4 步汇总进 initOutput（§2.3 / §11.2）；events=[] 用例只断言初始化结果。",
       "openQuestions": [
         "Q9"
       ],
@@ -2731,7 +2734,8 @@
             "code": "E_PAGE_NODE_INVALID"
           }
         ]
-      }
+      },
+      "notes": "index=-1 诊断由 §3 第 3 步的列表展开产生、在第 4 步汇总进 initOutput（§2.3 / §11.2）；events=[] 用例只断言初始化结果。"
     },
     {
       "name": "list-numeric-key-stringified",
@@ -4080,7 +4084,7 @@
       ]
     },
     {
-      "name": "revision-not-increased-by-errors-and-replay",
+      "name": "revision-not-increased-by-errors-and-stale-request",
       "tags": [
         "revision",
         "diagnostics"
@@ -4147,7 +4151,8 @@
       },
       "decisionRefs": [
         "Q5"
-      ]
+      ],
+      "notes": "名字里的 stale-request 指 event 2 带 revision=8 的过期请求；本例覆盖「未知事件 + 过期请求 + 错误都不推进 revision」，幂等重放由 invoke-replay-same-request-id 等用例单独覆盖。"
     }
   ]
 }
