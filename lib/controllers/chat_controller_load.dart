@@ -8,6 +8,11 @@ mixin _LoadOps on _ChatControllerBase {
   /// 进页加载代际。信箱拉取改到输入框解锁之后，切会话时用它丢掉过期结果。
   int _messageLoadEpoch = 0;
 
+  /// 最近一次从会话储物袋补进气泡的附件。刷新消息列表时复用，避免把气泡刷掉。
+  String? _cachedPouchChannel;
+  List<SessionPouchFile> _cachedPouchFiles = const [];
+  Map<String, String> _cachedPouchUris = const {};
+
   /// [_setupInboxPush] 的安装序号。只让最后一次安装清掉并重建订阅，
   /// 避免过期的进页拉取把新会话的订阅清掉。
 
@@ -165,12 +170,7 @@ mixin _LoadOps on _ChatControllerBase {
       // （渲染附件要用），不再把每个 agent 的 store 读排在消息查询前面。
       final workspaceUris = _refreshWorkspaceUris();
 
-      final windowLimit = messages.isEmpty
-          ? ChatMessageWindow.initialLimit
-          : messages.length.clamp(
-              ChatMessageWindow.initialLimit,
-              ChatMessageWindow.maxCached,
-            );
+      final windowLimit = _dbWindowLimit();
       final loadedMessages = List<Message>.from(
         await chatService.loadLocalChannelMessages(
           currentChannelId!,
@@ -191,6 +191,7 @@ mixin _LoadOps on _ChatControllerBase {
       _installLoadedMessages(loadedMessages);
       // 条数先看本机。主机 count 跟在历史页后面，不挡这一帧。
       await _refreshLocalHasMoreOlderMessages();
+      _reapplyCachedSessionPouchImages();
       final channelId = currentChannelId!;
       // 本机加载完就解锁输入框：主机那一页（外网代理下数秒）只决定消息区
       // 显示内容还是空状态，不该再把发送按钮卡成转圈。
@@ -205,6 +206,7 @@ mixin _LoadOps on _ChatControllerBase {
       switch (hostHistory) {
         case ChatHostHistoryAction.skip:
           // 本机刚建、还没发给主机的会话，主机那边一定没有记录。
+          unawaited(_refreshSessionPouchImages(epoch, channelId));
           break;
         case ChatHostHistoryAction.pullInBackground:
           unawaited(_pullHostHistory(
@@ -368,6 +370,9 @@ mixin _LoadOps on _ChatControllerBase {
     isUserScrolledUp = false;
     messages = [];
     rebuildMessageIdMap();
+    _cachedPouchChannel = null;
+    _cachedPouchFiles = const [];
+    _cachedPouchUris = const {};
 
     // 9. 正常加载新频道：末尾会 reattach 活跃任务、恢复工作流上下文、
     //    排空新频道队列并发 RequestScrollToBottomEvent(force: true)。
@@ -384,21 +389,28 @@ mixin _LoadOps on _ChatControllerBase {
     isLoadingOlderMessages = true;
     olderMessagesLoading.value = true;
     var added = 0;
+    var pouchChanged = false;
 
     try {
-      // Prefer the persisted created_at cursor so local/UTC formatting matches
-      // the SQLite row exactly (avoids missing/duplicating the boundary row).
-      final oldest = messages.first;
+      Message? oldest;
+      for (final message in messages) {
+        if (message.id.startsWith(pouchAttachmentMessagePrefix)) continue;
+        oldest = message;
+        break;
+      }
+      if (oldest == null) return 0;
       final beforeCreatedAt =
           await localDatabaseService.getMessageCreatedAt(oldest.id) ??
               messageCreatedAt(
                 DateTime.fromMillisecondsSinceEpoch(oldest.timestampMs),
               );
+      if (currentChannelId != channelId) return 0;
       final older = await chatService.loadOlderChannelMessages(
         channelId,
         beforeCreatedAt: beforeCreatedAt,
         limit: ChatMessageWindow.pageSize,
       );
+      if (currentChannelId != channelId) return 0;
 
       final fresh = <Message>[];
       for (final m in older) {
@@ -414,8 +426,9 @@ mixin _LoadOps on _ChatControllerBase {
       }
       added = fresh.length;
 
-      // Exhausted when the DB page was short, or everything was already present.
+      // 满页说明更早的记录可能还在，图片仍限制在已载入的时间范围内。
       hasMoreOlderMessages = older.length >= ChatMessageWindow.pageSize;
+      pouchChanged = _applyCachedSessionPouchImages();
       return added;
     } catch (e) {
       LoggerService().warning(
@@ -427,7 +440,7 @@ mixin _LoadOps on _ChatControllerBase {
     } finally {
       isLoadingOlderMessages = false;
       olderMessagesLoading.value = false;
-      if (added > 0) _notify();
+      if (added > 0 || pouchChanged) _notify();
     }
   }
 
@@ -533,6 +546,9 @@ mixin _LoadOps on _ChatControllerBase {
         error: e,
       );
     } finally {
+      if (_hostHistoryStillCurrent(epoch, channelId)) {
+        unawaited(_refreshSessionPouchImages(epoch, channelId));
+      }
       if (!released && _hostHistoryStillCurrent(epoch, channelId)) {
         awaitingHostHistory = false;
         _notify();
@@ -600,6 +616,164 @@ mixin _LoadOps on _ChatControllerBase {
   bool _hostHistoryStillCurrent(int epoch, String channelId) =>
       epoch == _messageLoadEpoch && currentChannelId == channelId;
 
+  /// 会话储物袋里已经有、但聊天记录还没引用的附件，补进气泡。
+  ///
+  /// 手机发出的图片会先写进主机袋子。消息如果没带上引用，PC 打开同一会话
+  /// 只能在储物袋里看到文件。这里用和抽屉「储物袋」相同的目录，把缺的补上。
+  Future<void> _refreshSessionPouchImages(int epoch, String channelId) async {
+    if (!_hostHistoryStillCurrent(epoch, channelId)) return;
+    try {
+      final target = await _sessionAttachmentTarget();
+      if (target == null || !_hostHistoryStillCurrent(epoch, channelId)) {
+        return;
+      }
+      final store = await StoreService.instance.scopeStore();
+      if (!_hostHistoryStillCurrent(epoch, channelId)) return;
+      final entries = await store.listChildren(target.scope, path: target.path);
+      if (!_hostHistoryStillCurrent(epoch, channelId)) return;
+      final prefix = target.path.trim().replaceAll(RegExp(r'^/+|/+$'), '');
+      final files = <SessionPouchFile>[];
+      final uris = <String, String>{};
+      for (final entry in entries) {
+        if (entry.isDir) continue;
+        final path = entry.path.trim().replaceAll(RegExp(r'^/+'), '');
+        if (path.isEmpty) continue;
+        if (prefix.isNotEmpty &&
+            path != prefix &&
+            !path.startsWith('$prefix/')) {
+          continue;
+        }
+        files.add(SessionPouchFile(
+          path: path,
+          size: entry.size,
+          mtimeMs: _epochMs(entry.mtimeMs),
+        ));
+        uris[path] = store.uriFor(target.scope, path).format();
+      }
+      _cachedPouchChannel = channelId;
+      _cachedPouchFiles = files;
+      _cachedPouchUris = uris;
+      if (_applyCachedSessionPouchImages()) _notify();
+    } catch (error) {
+      LoggerService().debug(
+        'session pouch images skipped: $error',
+        tag: 'ChatController',
+      );
+    }
+  }
+
+  /// 返回 true 表示气泡列表变了，调用方需要通知界面。
+  @override
+  bool _reapplyCachedSessionPouchImages() {
+    if (_cachedPouchChannel != currentChannelId) return false;
+    if (_cachedPouchFiles.isEmpty &&
+        !messages.any((m) => m.id.startsWith(pouchAttachmentMessagePrefix))) {
+      return false;
+    }
+    return _applyCachedSessionPouchImages();
+  }
+
+  /// 返回 true 表示气泡列表变了，调用方需要通知界面。
+  bool _applyCachedSessionPouchImages() {
+    final channelId = currentChannelId;
+    if (channelId == null || channelId != _cachedPouchChannel) return false;
+    final withoutSynthetic = [
+      for (final message in messages)
+        if (!message.id.startsWith(pouchAttachmentMessagePrefix)) message,
+    ];
+    final extra = messagesForUnreferencedPouchFiles(
+      existing: withoutSynthetic,
+      files: _cachedPouchFiles,
+      uriFor: (path) => _cachedPouchUris[path] ?? '',
+      channelId: channelId,
+      userId: getUserId(),
+      userName: getUserName(),
+      oldestIncludedMs: _oldestLoadedMessageMs(withoutSynthetic),
+    );
+    if (_sameSyntheticIds(messages, extra)) return false;
+    messages = [...withoutSynthetic, ...extra];
+    sortMessagesByTime(messages);
+    rebuildMessageIdMap();
+    return true;
+  }
+
+  bool _sameSyntheticIds(List<Message> current, List<Message> extra) {
+    if (extra.isEmpty) {
+      return !current.any((m) => m.id.startsWith(pouchAttachmentMessagePrefix));
+    }
+    final currentById = <String, Message>{
+      for (final message in current)
+        if (message.id.startsWith(pouchAttachmentMessagePrefix))
+          message.id: message,
+    };
+    if (currentById.length != extra.length) return false;
+    for (final message in extra) {
+      final existing = currentById[message.id];
+      if (existing == null) return false;
+      if (existing.timestampMs != message.timestampMs) return false;
+      if (existing.from.id != message.from.id) return false;
+      if (existing.from.name != message.from.name) return false;
+      if (existing.metadata?['pouch_uri'] != message.metadata?['pouch_uri']) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// 还有更早的消息没载入时，不把窗口之前的图片插到列表头顶。
+  /// 历史已经到头则返回 null，早于第一条消息的图片也显示。
+  int? _oldestLoadedMessageMs(List<Message> persisted) {
+    if (!hasMoreOlderMessages) return null;
+    int? oldest;
+    for (final message in persisted) {
+      final id = message.id;
+      if (id.startsWith('streaming_') ||
+          id.startsWith('group_streaming_') ||
+          id.startsWith('hint_') ||
+          id.startsWith('hub-live-')) {
+        continue;
+      }
+      final ms = message.timestampMs;
+      if (oldest == null || ms < oldest) oldest = ms;
+    }
+    return oldest;
+  }
+
+  int _epochMs(int raw) {
+    if (raw > 0 && raw < 100000000000) return raw * 1000;
+    return raw;
+  }
+
+  /// 和抽屉里「储物袋」打开的是同一目录。
+  Future<ChatStorageOpenTarget?> _sessionAttachmentTarget() async {
+    final channelId = currentChannelId;
+    if (channelId == null || channelId.isEmpty) return null;
+    if (isGroupMode) {
+      return resolveChatStorageOpen(
+        group: true,
+        channelId: channelId,
+        sessionId: GroupSessionSelection.of(channelId) ?? '',
+      );
+    }
+    final id = agentId;
+    if (id == null || id.isEmpty) return null;
+    final stored = await localDatabaseService.getRemoteAgentById(id);
+    final hostShe = stored != null && relaysHostSheTurn(stored);
+    final identity = resolveChatStorageIdentity(
+      agentId: stored?.id ?? id,
+      channelId: channelId,
+      hostTurn: stored == null || stored.isLocal || hostShe,
+      hostShe: hostShe,
+      remoteAgentId: stored?.remoteAgentId,
+      hostSheAgentId: stored == null ? null : hostSheTurnAgentId(stored),
+    );
+    return resolveChatStorageOpen(
+      group: false,
+      agentId: identity.agentId,
+      channelId: identity.channelId,
+    );
+  }
+
   void _mergeHostIntoView(List<Message> hostMessages) {
     messages = mergeHostAndLocalMessages(
       List<Message>.from(messages),
@@ -617,6 +791,7 @@ mixin _LoadOps on _ChatControllerBase {
     }
     _expireStaleCliApprovalCards();
     _adoptHubLiveMirror();
+    _applyCachedSessionPouchImages();
   }
 
   Future<void> _refreshLocalHasMoreOlderMessages() async {
@@ -632,7 +807,8 @@ mixin _LoadOps on _ChatControllerBase {
   int _persistedMessageCount() {
     return messages.where((m) {
       final id = m.id;
-      return !id.startsWith('streaming_') &&
+      return !id.startsWith(pouchAttachmentMessagePrefix) &&
+          !id.startsWith('streaming_') &&
           !id.startsWith('group_streaming_') &&
           !id.startsWith('hint_');
     }).length;

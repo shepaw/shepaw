@@ -28,6 +28,7 @@ import 'group/group_event_perception.dart';
 import 'group/group_background_interrupt.dart';
 import '../storage/group_workspace_service.dart';
 import 'messaging/agent_messaging_service.dart';
+import 'messaging/host_attachment_sync.dart';
 import 'messaging/chat_history_content.dart';
 import '../peer/services/peer_agent_client_service.dart';
 import '../peer/pouch_turn_relay.dart';
@@ -85,6 +86,7 @@ List<Message> mergeHostAndLocalMessages(
 ) {
   if (host.isEmpty) return local;
   if (local.isEmpty) return host;
+  final localById = {for (final message in local) message.id: message};
   final hostIds = host.map((message) => message.id).toSet();
   final echoedHostIds = <String>{
     for (final hostMessage in host)
@@ -98,10 +100,34 @@ List<Message> mergeHostAndLocalMessages(
     for (final message in local)
       if (!hostIds.contains(message.id)) message,
     for (final message in host)
-      if (!echoedHostIds.contains(message.id)) message,
+      if (!echoedHostIds.contains(message.id))
+        _keepLocalAttachmentRefs(message, localById[message.id]),
   ];
   sortMessagesByTime(merged);
   return merged;
+}
+
+/// 同一条 id 以主机为准，但主机回放如果丢掉了附件引用，留下本机已经记下的。
+Message _keepLocalAttachmentRefs(Message host, Message? local) {
+  if (local == null) return host;
+  if (hostAttachmentRefs(host.metadata?['attachments']).isNotEmpty) {
+    return host;
+  }
+  final localRefs = hostAttachmentRefs(local.metadata?['attachments']);
+  if (localRefs.isEmpty) return host;
+  final meta = Map<String, dynamic>.from(host.metadata ?? const {});
+  meta['attachments'] = localRefs;
+  return Message(
+    id: host.id,
+    from: host.from,
+    to: host.to,
+    channelId: host.channelId ?? local.channelId,
+    type: host.type,
+    content: host.content,
+    timestampMs: host.timestampMs,
+    replyTo: host.replyTo ?? local.replyTo,
+    metadata: meta,
+  );
 }
 
 String _bareMsgId(String id) =>

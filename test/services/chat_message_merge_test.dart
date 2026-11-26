@@ -67,4 +67,33 @@ void main() {
     final merged = mergeHostAndLocalMessages(local, host);
     expect(merged.map((message) => message.id), ['m1', 'm3']);
   });
+
+  test('主机回放丢掉附件引用时，留下本机已经记下的', () {
+    final refs = [
+      {
+        'pouch_uri': 'pouch://pouch-1/agent:a1:session:s1/attachments/shot.jpg',
+        'file_name': 'shot.jpg',
+        'type': 'image',
+        'size': 12,
+      },
+    ];
+    final local = Message(
+      id: 'm1',
+      from: MessageFrom(id: 'u', type: 'user', name: '我'),
+      type: MessageType.text,
+      content: '看这张',
+      timestampMs: 1,
+      metadata: {'attachments': refs, 'client_device_form': 'mobile'},
+    );
+    final host = Message(
+      id: 'm1',
+      from: MessageFrom(id: 'u', type: 'user', name: '我'),
+      type: MessageType.text,
+      content: '看这张',
+      timestampMs: 1,
+    );
+    final merged = mergeHostAndLocalMessages([local], [host]);
+    expect(merged, hasLength(1));
+    expect(merged.single.metadata?['attachments'], refs);
+  });
 }

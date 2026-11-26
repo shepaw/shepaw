@@ -33,6 +33,10 @@ import '../services/cli_approval_service.dart';
 import '../widgets/form_field_shape.dart';
 import '../clis/shepaw/os/os_executor.dart' as os_exec;
 import '../peer/host_she_turn.dart';
+import '../peer/services/hub_group_sessions.dart';
+import '../services/messaging/session_pouch_images.dart';
+import '../storage/chat_storage_open.dart';
+import '../storage/store_service.dart';
 import '../peer/pouch_turn_relay.dart';
 import '../peer/services/hub_event_client.dart';
 import '../peer/services/peer_agent_client_service.dart';
@@ -776,9 +780,7 @@ abstract class _ChatControllerBase extends ChangeNotifier
       final updated = ChatStreamingText.withMergedMetadata(messages[i], next);
       messages[i] = updated;
       messageIdMap[updated.id] = updated;
-      localDatabaseService
-          .mergeMessageMetadata(updated.id, patch)
-          .ignore();
+      localDatabaseService.mergeMessageMetadata(updated.id, patch).ignore();
       rolledBack = true;
       _notify();
     }
@@ -964,6 +966,7 @@ abstract class _ChatControllerBase extends ChangeNotifier
   Timer? _cardValidityTimer;
   bool _cardValidityInFlight = false;
   bool _cardValidityDisposed = false;
+
   /// 切频道 / dispose 会让在途的状态回包作废。频道 id 切走又切回时字符串
   /// 相等，不能只靠 currentChannelId 判断。
   int _cardValidityGeneration = 0;
@@ -1222,9 +1225,8 @@ abstract class _ChatControllerBase extends ChangeNotifier
       if (entry.isGone) {
         removed.addAll(messageIds);
       } else {
-        final reason = entry.isAnsweredElsewhere
-            ? 'answered_elsewhere'
-            : 'answered_here';
+        final reason =
+            entry.isAnsweredElsewhere ? 'answered_elsewhere' : 'answered_here';
         for (final id in messageIds) {
           await _markCardAnswered(id, reason, stillCurrent: stillCurrent);
           if (!stillCurrent()) return;
@@ -1594,17 +1596,35 @@ abstract class _ChatControllerBase extends ChangeNotifier
     String? instructionName,
   });
 
+  /// 整表换成数据库结果后，把会话储物袋里补上的图片放回去。
+  /// [_LoadOps] 覆盖；基类没有那份缓存。返回 true 表示列表变了。
+  bool _reapplyCachedSessionPouchImages() => false;
+
+  int _dbWindowLimit() {
+    final persisted = _withoutPouchSupplements(messages).length;
+    if (persisted == 0) return ChatMessageWindow.initialLimit;
+    return persisted.clamp(
+      ChatMessageWindow.initialLimit,
+      ChatMessageWindow.maxCached,
+    );
+  }
+
+  List<Message> _withoutPouchSupplements(List<Message> source) {
+    if (!source.any((m) => m.id.startsWith(pouchAttachmentMessagePrefix))) {
+      return source;
+    }
+    return [
+      for (final message in source)
+        if (!message.id.startsWith(pouchAttachmentMessagePrefix)) message,
+    ];
+  }
+
   Future<void> reloadMessagesFromDB() async {
     if (currentChannelId == null) return;
     // 捕获入口频道：本调用可能来自延迟路径（onClear / 兜底 timer / 终态
     // 事件），原位切换频道后才完成时，旧频道结果不得写入。
     final channelIdAtStart = currentChannelId;
-    final windowLimit = messages.isEmpty
-        ? ChatMessageWindow.initialLimit
-        : messages.length.clamp(
-            ChatMessageWindow.initialLimit,
-            ChatMessageWindow.maxCached,
-          );
+    final windowLimit = _dbWindowLimit();
     // 别的端发起的回合结束了：先摘掉镜像，否则下面的 defer 会把
     // 已经落盘的正式回复一直压住。
     if (mirrorsRemoteTurn && !_hubChannelStillLive(channelIdAtStart!)) {
@@ -1629,8 +1649,13 @@ abstract class _ChatControllerBase extends ChangeNotifier
     // 旧频道查回的行不能再覆盖新频道的 messages。
     if (currentChannelId != channelIdAtStart) return;
     if (isGroupMode) {
-      if (MessageUtils.sameDisplayWindow(messages, dbMessages)) {
-        unawaited(_refreshHasMoreOlderMessages());
+      if (MessageUtils.sameDisplayWindow(
+        _withoutPouchSupplements(messages),
+        dbMessages,
+      )) {
+        await _refreshHasMoreOlderMessages();
+        if (currentChannelId != channelIdAtStart) return;
+        if (_reapplyCachedSessionPouchImages()) _notify();
         return;
       }
       messages.clear();
@@ -1681,6 +1706,7 @@ abstract class _ChatControllerBase extends ChangeNotifier
             messageIdMap[row.id] = row;
           }
           sortMessagesByTime(messages);
+          _reapplyCachedSessionPouchImages();
           _notify();
         }
         return;
@@ -1694,8 +1720,13 @@ abstract class _ChatControllerBase extends ChangeNotifier
         }
       }
       if (!wasStreaming &&
-          MessageUtils.sameDisplayWindow(messages, dbMessages)) {
-        unawaited(_refreshHasMoreOlderMessages());
+          MessageUtils.sameDisplayWindow(
+            _withoutPouchSupplements(messages),
+            dbMessages,
+          )) {
+        await _refreshHasMoreOlderMessages();
+        if (currentChannelId != channelIdAtStart) return;
+        if (_reapplyCachedSessionPouchImages()) _notify();
         return;
       }
       _mergeDmStreamingPlaceholders(dbMessages);
@@ -1711,12 +1742,20 @@ abstract class _ChatControllerBase extends ChangeNotifier
         acpCancellationToken = null;
       }
     }
-    unawaited(_refreshHasMoreOlderMessages());
+    // 数据库里的新消息先上屏。更早记录是否到头只影响窗口外的图片，
+    // 不该挡住这一帧。
+    _reapplyCachedSessionPouchImages();
     _notify();
     // 消息已展示在当前打开的页面（如 She 频道里的 [Agent Reply] 注入、
     // 服务侧回合的最终回复）→ 同步标记已读，避免对话列表出现"看得见
     // 却消不掉"的未读角标。
     unawaited(markMessagesAsReadIfAtBottom());
+    final hadMore = hasMoreOlderMessages;
+    await _refreshHasMoreOlderMessages();
+    if (currentChannelId != channelIdAtStart) return;
+    if (hadMore != hasMoreOlderMessages && _reapplyCachedSessionPouchImages()) {
+      _notify();
+    }
   }
 
   bool _hubChannelStillLive(String channelId) {
@@ -1886,6 +1925,8 @@ abstract class _ChatControllerBase extends ChangeNotifier
   // ---------------------------------------------------------------------------
 
   void startReply(Message message, {String? selectedText}) {
+    // 储物袋补出来的气泡没有主机消息 id，引用出去会指到一条不存在的记录。
+    if (message.id.startsWith(pouchAttachmentMessagePrefix)) return;
     replyingToMessage = message;
     replyQuoteText = selectedText;
     _notify();
@@ -1977,7 +2018,8 @@ abstract class _ChatControllerBase extends ChangeNotifier
     final ok = await _sendQueueChange(op: op, ids: ids, itemId: itemId);
     if (!ok) {
       mirror?.restoreQueueSnapshots(saved, ids);
-      LoggerService().warning('host queue $op was not accepted', tag: 'HostQueue');
+      LoggerService()
+          .warning('host queue $op was not accepted', tag: 'HostQueue');
     }
   }
 
@@ -2155,7 +2197,8 @@ abstract class _ChatControllerBase extends ChangeNotifier
     final existingPersisted = shouldPreserve
         ? [
             for (final m in messages)
-              if (!ChatMessageReconciler.isDmStreamingId(m.id) &&
+              if (!m.id.startsWith(pouchAttachmentMessagePrefix) &&
+                  !ChatMessageReconciler.isDmStreamingId(m.id) &&
                   !ChatMessageReconciler.isGroupTempId(m.id) &&
                   !m.id.startsWith('hub-live-') &&
                   !m.id.startsWith('hint_'))
@@ -2177,12 +2220,7 @@ abstract class _ChatControllerBase extends ChangeNotifier
     // （与 reloadMessagesFromDB 的代际守卫同理）。
     final channelIdAtStart = currentChannelId;
 
-    final windowLimit = messages.isEmpty
-        ? ChatMessageWindow.initialLimit
-        : messages.length.clamp(
-            ChatMessageWindow.initialLimit,
-            ChatMessageWindow.maxCached,
-          );
+    final windowLimit = _dbWindowLimit();
     final dbMessages = await chatService.loadChannelMessages(
       currentChannelId!,
       limit: windowLimit,
@@ -2400,7 +2438,6 @@ abstract class _ChatControllerBase extends ChangeNotifier
 class ChatController extends _ChatControllerBase
     with
         _LoadOps,
-
         _MessagingOps,
         _SessionOps,
         _GroupMemberOps,

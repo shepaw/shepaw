@@ -189,17 +189,33 @@ class _AttachmentRefsBubbleState extends State<AttachmentRefsBubble> {
                       (_thumbSize * MediaQuery.devicePixelRatioOf(context))
                           .round(),
                   errorBuilder: (context, error, stackTrace) =>
-                      _imagePlaceholder(),
+                      _imagePlaceholder(name),
                 )
-              : _imagePlaceholder(),
+              : _imagePlaceholder(name),
         ),
       ),
     );
   }
 
-  Widget _imagePlaceholder() => Container(
+  Widget _imagePlaceholder(String name) => Container(
         color: Colors.grey[300],
         alignment: Alignment.center,
-        child: const Icon(Icons.image, color: Colors.grey, size: 24),
+        padding: const EdgeInsets.all(4),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.image, color: Colors.grey, size: 22),
+            if (name.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 10, height: 1.1),
+              ),
+            ],
+          ],
+        ),
       );
 }

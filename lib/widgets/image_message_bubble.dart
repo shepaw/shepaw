@@ -344,15 +344,30 @@ class _ImageMessageBubbleState extends State<ImageMessageBubble> {
   }
 
   Widget _buildPlaceholder() {
+    final name = widget.message.metadata?['name'] as String? ?? '';
     return Container(
       width: 180,
       height: 120,
+      padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
         color: Colors.grey[300],
         borderRadius: BorderRadius.circular(8),
       ),
-      child: const Center(
-        child: Icon(Icons.image, color: Colors.grey, size: 40),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Icon(Icons.image, color: Colors.grey, size: 36),
+          if (name.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12, height: 1.2),
+            ),
+          ],
+        ],
       ),
     );
   }
