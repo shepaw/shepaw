@@ -60,7 +60,8 @@ class JadeSlipScreen extends StatefulWidget {
 enum JadeSlipListFilter { open, doing, review, done, all }
 
 /// 列表筛选。未完成是还没验收通过的；进行中是已经动过、还没验收的。
-bool jadeSlipMatchesListFilter(JadeSlipStatus status, JadeSlipListFilter filter) {
+bool jadeSlipMatchesListFilter(
+    JadeSlipStatus status, JadeSlipListFilter filter) {
   switch (filter) {
     case JadeSlipListFilter.open:
       return status == JadeSlipStatus.open ||
@@ -96,6 +97,8 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
   bool _searchOpen = false;
   bool _filterOpen = true;
   bool _creating = false;
+  bool _selecting = false;
+  final Set<String> _checked = <String>{};
   bool _lastWide = false;
   StreamSubscription<void>? _sub;
   int _loadSerial = 0;
@@ -255,6 +258,7 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
           slipId: slip.id,
           initialSlip: slip,
           onOpenSlip: _openRelated,
+          onDeleted: _forgetSlip,
         ),
       ),
     );
@@ -275,7 +279,11 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
     }
     unawaited(() async {
       final loaded = await _service.getById(slipId);
-      if (!mounted || loaded == null) return;
+      if (!mounted) return;
+      if (loaded == null) {
+        _forgetSlip(slipId);
+        return;
+      }
       await _openEditor(loaded);
     }());
   }
@@ -320,6 +328,7 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
             slipId: slip.id,
             initialSlip: slip,
             focusTitle: true,
+            onDeleted: _forgetSlip,
           ),
         ),
       );
@@ -333,11 +342,156 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
     }
   }
 
+  /// 删除已经成功。先从当前列表拿掉，不等下一次整表刷新。
+  void _forgetSlip(String id) {
+    _checked.remove(id);
+    final items = _items;
+    setState(() {
+      if (items != null) {
+        _items = [
+          for (final slip in items)
+            if (slip.id != id) slip
+        ];
+      }
+      if (_selectedId == id) {
+        _selectedId = null;
+        _focusChecklistId = null;
+        _focusTitleId = null;
+      }
+      if (_checked.isEmpty) _selecting = false;
+    });
+  }
+
+  void _toggleChecked(String id) {
+    setState(() {
+      if (!_checked.remove(id)) _checked.add(id);
+    });
+  }
+
+  void _toggleSelectAll() {
+    final items = _items ?? const <JadeSlip>[];
+    setState(() {
+      if (_checked.length == items.length && items.isNotEmpty) {
+        _checked.clear();
+      } else {
+        _checked
+          ..clear()
+          ..addAll(items.map((slip) => slip.id));
+      }
+    });
+  }
+
+  String _titleOf(String id) {
+    for (final slip in _items ?? const <JadeSlip>[]) {
+      if (slip.id == id) return slip.title;
+    }
+    return '';
+  }
+
+  Future<void> _deleteChecked() async {
+    final ids = List<String>.of(_checked);
+    if (ids.isEmpty || !mounted) return;
+    final l10n = _l10n;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(l10n.jadeSlip_deleteTitle),
+        content: Text(
+          ids.length == 1
+              ? l10n.jadeSlip_deleteBody(_titleOf(ids.single))
+              : l10n.jadeSlip_deleteManyBody(ids.length),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(l10n.common_cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(l10n.common_delete),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final gone = <String>[];
+    Object? error;
+    for (final id in ids) {
+      try {
+        await _service.delete(id);
+        gone.add(id);
+      } catch (e) {
+        error = e;
+        break;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _checked.removeAll(gone);
+      final items = _items;
+      if (items != null) {
+        final drop = gone.toSet();
+        _items = [
+          for (final slip in items)
+            if (!drop.contains(slip.id)) slip
+        ];
+      }
+      if (_selectedId != null && gone.contains(_selectedId)) {
+        _selectedId = null;
+        _focusChecklistId = null;
+        _focusTitleId = null;
+      }
+      if (_checked.isEmpty) _selecting = false;
+    });
+    if (error != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$error')),
+      );
+    }
+  }
+
+  String _headerTitle(AppLocalizations l10n) => _selecting
+      ? l10n.storage_selectedCount(_checked.length)
+      : l10n.jadeSlip_title;
+
   List<Widget> _titleActions(AppLocalizations l10n) {
+    if (_selecting) {
+      final error = Theme.of(context).colorScheme.error;
+      final count = _checked.length;
+      return [
+        IconButton(
+          tooltip: l10n.common_selectAll,
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.select_all),
+          onPressed: _toggleSelectAll,
+        ),
+        IconButton(
+          tooltip: l10n.common_delete,
+          visualDensity: VisualDensity.compact,
+          onPressed: count == 0 ? null : () => unawaited(_deleteChecked()),
+          icon: Icon(Icons.delete_outline, color: count == 0 ? null : error),
+        ),
+        IconButton(
+          tooltip: l10n.common_cancel,
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.close),
+          onPressed: () => setState(() {
+            _selecting = false;
+            _checked.clear();
+          }),
+        ),
+      ];
+    }
     final muted = Theme.of(context).colorScheme.onSurfaceVariant;
     Color tint(bool on) => on ? AppColors.primary : muted;
     final filterOn = _filterOpen || _filter != JadeSlipListFilter.all;
     return [
+      IconButton(
+        tooltip: l10n.storage_batchActions,
+        visualDensity: VisualDensity.compact,
+        icon: Icon(Icons.checklist_outlined, color: muted),
+        onPressed: () => setState(() => _selecting = true),
+      ),
       IconButton(
         tooltip: l10n.common_search,
         visualDensity: VisualDensity.compact,
@@ -388,7 +542,7 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
           appBar: hideOuterAppBar
               ? null
               : AppBar(
-                  title: Text(l10n.jadeSlip_title),
+                  title: Text(_headerTitle(l10n)),
                   elevation: widget.embedded ? 0 : null,
                   automaticallyImplyLeading: !widget.embedded,
                   actions: _titleActions(l10n),
@@ -410,7 +564,7 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
                         Expanded(
                           child: selected == null
                               ? _buildEmptyEditorHint(l10n)
-                                : JadeSlipEditorScreen(
+                              : JadeSlipEditorScreen(
                                   key: ValueKey(selected.id),
                                   slipId: selected.id,
                                   initialSlip: selected,
@@ -420,6 +574,7 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
                                   focusTitle: selected.id == _focusTitleId,
                                   onChanged: _syncFromSnapshotOrLoad,
                                   onOpenSlip: _openRelated,
+                                  onDeleted: _forgetSlip,
                                 ),
                         ),
                       ],
@@ -500,7 +655,7 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      l10n.jadeSlip_title,
+                      _headerTitle(l10n),
                       style: theme.textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
@@ -555,18 +710,34 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
               : ListView.builder(
                   padding: const EdgeInsets.fromLTRB(8, 4, 8, 24),
                   itemCount: items.length,
-                  itemBuilder: (context, i) => _SlipRow(
-                    slip: items[i],
-                    selected: items[i].id == _selectedId,
-                    onTap: () => unawaited(_openEditor(items[i])),
-                  ),
+                  itemBuilder: (context, i) {
+                    final slip = items[i];
+                    return _SlipRow(
+                      slip: slip,
+                      selected: slip.id == _selectedId,
+                      selecting: _selecting,
+                      checked: _checked.contains(slip.id),
+                      onLongPress: () => setState(() {
+                        _selecting = true;
+                        _checked.add(slip.id);
+                      }),
+                      onTap: () {
+                        if (_selecting) {
+                          _toggleChecked(slip.id);
+                          return;
+                        }
+                        unawaited(_openEditor(slip));
+                      },
+                    );
+                  },
                 ),
         ),
       ],
     );
   }
 
-  String _filterLabel(AppLocalizations l10n, JadeSlipListFilter f) => switch (f) {
+  String _filterLabel(AppLocalizations l10n, JadeSlipListFilter f) =>
+      switch (f) {
         JadeSlipListFilter.open => l10n.jadeSlip_filterOpen,
         JadeSlipListFilter.doing => l10n.jadeSlip_filterDoing,
         JadeSlipListFilter.review => l10n.jadeSlip_itemSubmitted,
@@ -681,14 +852,24 @@ class _SlipRow extends StatelessWidget {
     required this.slip,
     required this.selected,
     required this.onTap,
+    this.onLongPress,
+    this.selecting = false,
+    this.checked = false,
   });
 
   final JadeSlip slip;
   final bool selected;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final bool selecting;
+  final bool checked;
 
   /// 点工作流徽标：有最近运行直接进运行页，还没有就回编辑页选模板。
   Future<void> _openFlowTarget(BuildContext context) async {
+    if (selecting) {
+      onTap();
+      return;
+    }
     final latest = slip.latestFlowRun;
     if (latest == null) {
       onTap();
@@ -746,12 +927,13 @@ class _SlipRow extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Material(
-        color: selected
+        color: (selecting ? checked : selected)
             ? AppColors.primary.withValues(alpha: 0.08)
             : Colors.transparent,
         borderRadius: BorderRadius.circular(10),
         child: InkWell(
           onTap: onTap,
+          onLongPress: onLongPress,
           borderRadius: BorderRadius.circular(10),
           child: Row(
             children: [
@@ -760,10 +942,20 @@ class _SlipRow extends StatelessWidget {
                 height: 44,
                 margin: const EdgeInsets.only(left: 4),
                 decoration: BoxDecoration(
-                  color: selected ? AppColors.primary : Colors.transparent,
+                  color: (selecting ? checked : selected)
+                      ? AppColors.primary
+                      : Colors.transparent,
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
+              if (selecting)
+                IgnorePointer(
+                  child: Checkbox(
+                    value: checked,
+                    visualDensity: VisualDensity.compact,
+                    onChanged: (_) {},
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(8, 10, 4, 10),
                 child: Icon(

@@ -3556,7 +3556,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String chat_copySessionInfoPayload(
-      String title, String sessionId, String channelId) {
+    String title,
+    String sessionId,
+    String channelId,
+  ) {
     return 'Title: $title\nSession ID: $sessionId\nchannel ID: $channelId';
   }
 
@@ -5168,7 +5171,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String engineManagement_perEngine(
-      int instances, int connections, int active, int queued) {
+    int instances,
+    int connections,
+    int active,
+    int queued,
+  ) {
     return '$instances instances · $connections connections · $active active conversations · $queued queued';
   }
 
@@ -5177,7 +5184,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String engineManagement_instanceUsage(
-      int connections, int active, int queued) {
+    int connections,
+    int active,
+    int queued,
+  ) {
     return '$connections connections · $active active conversations · $queued queued';
   }
 
@@ -6988,6 +6998,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String jadeSlip_deleteBody(String name) {
     return 'Delete \"$name\"? You can restore it from the pouch recycle bin.';
+  }
+
+  @override
+  String jadeSlip_deleteManyBody(int count) {
+    return 'Delete $count selected jade slips? You can restore them from the pouch recycle bin.';
   }
 
   @override

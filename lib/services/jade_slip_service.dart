@@ -103,6 +103,10 @@ class JadeSlipService {
   /// 供 `childrenOf` / 详情页秒开复用，避免点击详情时再做整表扫描。
   String? _snapshotDeviceId;
   final Map<String, JadeSlip> _snapshotById = <String, JadeSlip>{};
+
+  /// 刚删掉的 id。进行中的列表回包还拿着旧字节时，不能把它们塞回快照。
+  /// 之后一次没被打断的列表如果又读到这条（从回收站恢复），再把它放开。
+  final Set<String> _deletedIds = <String>{};
   bool _snapshotComplete = false;
   int _mutationEpoch = 0;
   final Map<String, Future<void>> _writeChains = <String, Future<void>>{};
@@ -151,9 +155,8 @@ class JadeSlipService {
     if (!_snapshotComplete) return null;
     final trimmed = id.trim();
     if (trimmed.isEmpty) return const [];
-    final children = _snapshotById.values
-        .where((s) => s.parentId == trimmed)
-        .toList();
+    final children =
+        _snapshotById.values.where((s) => s.parentId == trimmed).toList();
     children.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     return children;
   }
@@ -208,6 +211,12 @@ class JadeSlipService {
   }
 
   void _putSnapshot(JadeSlip slip, {bool force = false}) {
+    if (_deletedIds.contains(slip.id)) {
+      // 普通回读不能把刚删的记录塞回来。主机明确推过来的新副本
+      // （例如从回收站恢复）才放开。
+      if (!force) return;
+      _deletedIds.remove(slip.id);
+    }
     _syncDeviceSnapshot(slip.deviceId);
     final existing = _snapshotById[slip.id];
     // 防御并发旧读回包覆盖刚写入的新快照。
@@ -325,9 +334,8 @@ class JadeSlipService {
     if (next.title.trim().isEmpty) {
       throw ArgumentError('jade slip title cannot be empty');
     }
-    final cached = _snapshotDeviceId == docs.deviceId
-        ? _snapshotById[next.id]
-        : null;
+    final cached =
+        _snapshotDeviceId == docs.deviceId ? _snapshotById[next.id] : null;
     // 换设备 / 冷启动后可能没有内存快照：补读一份当前权威副本当基准，
     // 否则冲突重试时无从判断哪些字段是本次改的。
     final base = cached ?? await _readSlip(docs, '${next.id}.json');
@@ -340,7 +348,7 @@ class JadeSlipService {
     final touchedItems =
         base != null && _itemSignature(base) != _itemSignature(next);
     JadeSlip? fresh;
-    for (var attempt = 0; ; attempt++) {
+    for (var attempt = 0;; attempt++) {
       final effective = fresh == null
           ? next
           : _reapplyChanges(fresh, next, changedKeys, docs.deviceId);
@@ -425,10 +433,15 @@ class JadeSlipService {
       ]);
 
   Future<void> _writeSlip(HostPouchDocuments docs, JadeSlip slip) async {
+    // 列表上正在打开的编辑页在 dispose 时会再写一次。删除已经落盘后
+    // 这次写会把记录救回来，所以直接拒绝。
+    if (_deletedIds.contains(slip.id)) {
+      throw StateError('jade slip deleted: ${slip.id}');
+    }
     final normalized = slip.copyWith(deviceId: docs.deviceId);
     final bytes = Uint8List.fromList(
-      utf8.encode(const JsonEncoder.withIndent('  ')
-          .convert(normalized.toJson())),
+      utf8.encode(
+          const JsonEncoder.withIndent('  ').convert(normalized.toJson())),
     );
     await docs.writeBytes(StoreSpace.slips, slip.relPath, bytes);
     _putSnapshot(normalized);
@@ -462,14 +475,31 @@ class JadeSlipService {
       for (final slip in loaded)
         if (slip != null) slip,
     ];
+    final stable = _mutationEpoch == epochBefore;
+    if (stable) {
+      // 这次列表没有和删除交错。主机上还在的，视为从回收站恢复。
+      final live = <String>{for (final slip in list) slip.id};
+      _deletedIds.removeWhere(live.contains);
+    } else {
+      list = [
+        for (final slip in list)
+          if (!_deletedIds.contains(slip.id)) slip,
+      ];
+    }
     _replaceFullSnapshot(
       docs.deviceId,
       list,
-      allowPrune: _mutationEpoch == epochBefore,
+      allowPrune: stable,
     );
     // 用合并后的最新快照构造返回列表，防止 list 期间发生的写入被旧读回包覆盖。
     if (_snapshotDeviceId == docs.deviceId) {
       list = _snapshotById.values.toList();
+    }
+    if (!stable) {
+      list = [
+        for (final slip in list)
+          if (!_deletedIds.contains(slip.id)) slip,
+      ];
     }
     list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     return _filterSlips(
@@ -492,9 +522,16 @@ class JadeSlipService {
   Future<JadeSlip?> getById(String id) async {
     final trimmed = id.trim();
     if (trimmed.isEmpty) return null;
+    if (_deletedIds.contains(trimmed)) return null;
     final docs = await _docs();
     await _ensureSlipScopeMigration(docs);
-    return _readSlip(docs, '$trimmed.json');
+    final slip = await _readSlip(docs, '$trimmed.json');
+    if (slip == null &&
+        _snapshotDeviceId == docs.deviceId &&
+        _snapshotById.remove(trimmed) != null) {
+      _notify();
+    }
+    return slip;
   }
 
   Future<List<JadeSlip>> childrenOf(String id) async {
@@ -1139,8 +1176,7 @@ class JadeSlipService {
         return _writeAndNotify(docs, slip.copyWith(attachments: remaining));
       });
 
-  Future<JadeSlip> complete(String id) =>
-      _serializeBySlip(id, () async {
+  Future<JadeSlip> complete(String id) => _serializeBySlip(id, () async {
         final slip = await _readCurrentOrFetch(id);
         if (slip == null) {
           throw StateError('jade slip not found: $id');
@@ -1185,21 +1221,26 @@ class JadeSlipService {
         );
       });
 
-  Future<void> delete(String id) =>
-      _serializeBySlip(id, () async {
+  Future<void> delete(String id) => _serializeBySlip(id, () async {
         final trimmed = id.trim();
         final docs = await _docs();
         final slip = await _readCurrentOrFetch(trimmed);
-        if (slip == null) return;
-        _mutationEpoch++;
-        for (final att in slip.attachments) {
-          await docs.delete(StoreSpace.slips, att.path);
+        _deletedIds.add(trimmed);
+        try {
+          if (slip != null) {
+            _mutationEpoch++;
+            for (final att in slip.attachments) {
+              await docs.delete(StoreSpace.slips, att.path);
+            }
+            await docs.delete(StoreSpace.slips, slip.relPath);
+          }
+        } catch (_) {
+          // 文件还在。撤掉墓碑，否则这条会一直打不开。
+          _deletedIds.remove(trimmed);
+          rethrow;
         }
-        await docs.delete(StoreSpace.slips, slip.relPath);
-        if (_snapshotDeviceId == docs.deviceId) {
-          _snapshotById.remove(trimmed);
-        }
-        _notify();
+        final removed = _snapshotById.remove(trimmed) != null;
+        if (removed || slip != null) _notify();
       });
 
   JadeSlipEvent _event({
@@ -1219,7 +1260,6 @@ class JadeSlipService {
       createdAt: DateTime.now().millisecondsSinceEpoch,
     );
   }
-
 
   // ---------------------------------------------------------------------------
   // P2：工作契约
@@ -1526,7 +1566,8 @@ class JadeSlipService {
   ///
   /// 模型上的 [JadeSlipAttachment.uri] 不认识袋子 id，只能给 v2 形式；
   /// 打开附件一律走这里。
-  Future<String> attachmentUri(JadeSlip slip, JadeSlipAttachment attachment) async {
+  Future<String> attachmentUri(
+      JadeSlip slip, JadeSlipAttachment attachment) async {
     final docs = await _docs();
     return _uriOf(docs, attachment.path);
   }
@@ -1544,11 +1585,12 @@ class JadeSlipService {
   /// 地址和其他附件一起丢掉；拼不出来的交给模型退回 v2 形式。
   /// [urisByPath] 按 path 索引：旧记录里可能有重复的 attachment.id，
   /// 按 id 取会让两个不同附件拿到同一个地址。
-  Future<({
-    String recordUri,
-    Map<String, String> attachmentUris,
-    Map<String, String> urisByPath,
-  })> copyUris(JadeSlip slip) async {
+  Future<
+      ({
+        String recordUri,
+        Map<String, String> attachmentUris,
+        Map<String, String> urisByPath,
+      })> copyUris(JadeSlip slip) async {
     final docs = await _docs();
     var recordUri = '';
     try {
