@@ -57,46 +57,62 @@ class GateScaffold extends StatelessWidget {
           ),
         ),
         child: SafeArea(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: maxWidth),
-              child: Column(
-                children: [
-                  Expanded(
-                    child: ListView(
-                      padding: const EdgeInsets.fromLTRB(24, 32, 24, 16),
-                      children: [
-                        if (avatar != null) ...[
-                          Center(child: avatar!),
-                          const SizedBox(height: 20),
-                        ],
-                        if (title != null)
-                          Text(
-                            title!,
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.headlineSmall,
+          child: Column(
+            children: [
+              Expanded(
+                // 滚动区域铺满窗口，滚动条才贴在窗口最右边。
+                // 内容仍限制在 440 宽并居中。
+                child: ListView(
+                  children: [
+                    Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: maxWidth),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(24, 32, 24, 16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (avatar != null) ...[
+                                Center(child: avatar!),
+                                const SizedBox(height: 20),
+                              ],
+                              if (title != null)
+                                Text(
+                                  title!,
+                                  textAlign: TextAlign.center,
+                                  style:
+                                      Theme.of(context).textTheme.headlineSmall,
+                                ),
+                              if (subtitle != null) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  subtitle!,
+                                  textAlign: TextAlign.center,
+                                  style:
+                                      Theme.of(context).textTheme.bodyMedium,
+                                ),
+                              ],
+                              const SizedBox(height: 28),
+                              ...body,
+                            ],
                           ),
-                        if (subtitle != null) ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            subtitle!,
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.bodyMedium,
-                          ),
-                        ],
-                        const SizedBox(height: 28),
-                        ...body,
-                      ],
+                        ),
+                      ),
                     ),
-                  ),
-                  if (footer != null)
-                    Padding(
+                  ],
+                ),
+              ),
+              if (footer != null)
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: maxWidth),
+                    child: Padding(
                       padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
                       child: footer,
                     ),
-                ],
-              ),
-            ),
+                  ),
+                ),
+            ],
           ),
         ),
       ),
