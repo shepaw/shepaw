@@ -42,6 +42,9 @@ class _UnlockScreenState extends State<UnlockScreen> {
   final _focus = FocusNode();
   late final GateController _gate;
   UnlockArgs? _args;
+
+  /// 路由带进来的那份参数。用户在页内换过主机之后，重建不能再把它套回去。
+  UnlockArgs? _appliedRouteArgs;
   bool _argsRead = false;
   bool _entered = false;
   bool _userPicked = false;
@@ -75,7 +78,8 @@ class _UnlockScreenState extends State<UnlockScreen> {
     final raw = ModalRoute.of(context)?.settings.arguments;
     final next = raw is UnlockArgs ? raw : widget.args;
     if (next == null) return;
-    if (_argsRead && _args == next) return;
+    if (identical(_appliedRouteArgs, next)) return;
+    _appliedRouteArgs = next;
     _argsRead = true;
     _args = next;
     if (next.awaitingHost) {
@@ -122,11 +126,17 @@ class _UnlockScreenState extends State<UnlockScreen> {
 
   Future<void> _rememberCurrent(String id, String name) async {
     try {
+      final local = _gate.thisComputer;
       final hosts = await KnownHostStore.remember(
         peerId: id,
         name: name,
-        local: _gate.thisComputer,
+        local: local,
       );
+      if (!mounted || _gate.hostPeerId != id) {
+        if (mounted) setState(() => _hosts = hosts);
+        return;
+      }
+      if (!local) await PhoneHostStore.write(id);
       if (!mounted) return;
       setState(() => _hosts = hosts);
     } catch (error) {
@@ -338,6 +348,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
     } catch (error) {
       LoggerService().warning('switch host failed: $error', tag: 'Gate');
     }
+    if (!mounted) return;
     await _gate.load(host.peerId);
   }
 
@@ -353,9 +364,13 @@ class _UnlockScreenState extends State<UnlockScreen> {
     await GateNavigator.go(context);
   }
 
-  /// 粘贴加入链接，连一台还没记过的主机。
+  /// 连一台还没记过的主机。桌面粘贴加入链接；手机去扫码（也可以再粘贴）。
   Future<void> _connectAnother() async {
     _userPicked = true;
+    if (!isDesktopPlatform) {
+      await Navigator.of(context).pushReplacementNamed('/welcome');
+      return;
+    }
     final peer = await Navigator.of(context).push<PairedPeer>(
       MaterialPageRoute<PairedPeer>(
         builder: (_) => const ConnectRemoteView(popOnPaired: true),

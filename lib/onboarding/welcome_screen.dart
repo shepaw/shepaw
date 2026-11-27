@@ -143,9 +143,9 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     }
     switch (outcome) {
       case JoinOutcome.entered:
-        unawaited(_goHome());
+        unawaited(_keepHost(joined, _goHome));
       case JoinOutcome.unlock:
-        unawaited(_goUnlock(joined.id));
+        unawaited(_keepHost(joined, () => _goUnlock(joined.id)));
       case JoinOutcome.waitHost:
         setState(() {
           _joining = null;
@@ -154,6 +154,26 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
       case JoinOutcome.offline:
         showOffline(joined.deviceName);
     }
+  }
+
+  /// 扫码加入成功：先记进主机名单，再离开这个页面。
+  Future<void> _keepHost(
+    PairedPeer peer,
+    Future<void> Function() next,
+  ) async {
+    try {
+      await KnownHostStore.remember(
+        peerId: peer.id,
+        name: peer.deviceName,
+        local: false,
+      );
+      await PhoneHostStore.write(peer.id);
+    } catch (error) {
+      LoggerService()
+          .warning('remember joined host failed: $error', tag: 'Welcome');
+    }
+    if (!mounted) return;
+    await next();
   }
 
   /// 免密进去了：直接去主页。
@@ -404,7 +424,6 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
       _offline = false;
     });
     try {
-      await HostModeStore.write(HostMode.remote);
       PairedPeer peer;
       try {
         peer = await PouchPairing.request(info);
@@ -481,10 +500,12 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
 
   Future<void> _remember(PairedPeer peer) async {
     try {
+      await HostModeStore.write(HostMode.remote);
       await KnownHostStore.remember(
         peerId: peer.id,
         name: peer.deviceName,
         local: false,
+        select: false,
       );
       await PhoneHostStore.write(peer.id);
     } catch (error) {

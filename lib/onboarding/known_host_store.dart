@@ -56,6 +56,9 @@ class KnownHost {
 class KnownHostStore {
   static const key = 'known_hosts';
 
+  /// 串行写。登录页连上和用户点选会叠在一起，并行写会把后写的那台丢掉。
+  static Future<void> _queue = Future<void>.value();
+
   static Future<List<KnownHost>> read() async {
     final prefs = await SharedPreferences.getInstance();
     return decode(prefs.getString(key));
@@ -79,13 +82,36 @@ class KnownHostStore {
     }
   }
 
-  /// 记下或更新一台主机，并把它放到名单最前。空名字不覆盖已有名字。
+  /// 记下或更新一台主机。空名字不覆盖已有名字。
   ///
+  /// [select] 为真才把它当成「当前要登录的那台」，并排到名单最前。
+  /// 只是配对成功、用户还没确定时用 `select: false`，避免返回后冷启动被带去这台。
   /// 一旦标成本机，之后不会被一次远端记录抹掉。
   static Future<List<KnownHost>> remember({
     required String peerId,
     required String name,
     required bool local,
+    bool select = true,
+    int? usedAtMs,
+  }) {
+    final result = _queue.then(
+      (_) => _remember(
+        peerId: peerId,
+        name: name,
+        local: local,
+        select: select,
+        usedAtMs: usedAtMs,
+      ),
+    );
+    _queue = result.then((_) {}, onError: (_) {});
+    return result;
+  }
+
+  static Future<List<KnownHost>> _remember({
+    required String peerId,
+    required String name,
+    required bool local,
+    required bool select,
     int? usedAtMs,
   }) async {
     final prefs = await SharedPreferences.getInstance();
@@ -106,7 +132,7 @@ class KnownHostStore {
         host.copyWith(
           name: trimmed.isEmpty ? host.name : trimmed,
           local: host.local || local,
-          usedAtMs: now,
+          usedAtMs: select ? now : host.usedAtMs,
         ),
       );
     }
@@ -116,7 +142,7 @@ class KnownHostStore {
           peerId: id,
           name: name.trim(),
           local: local,
-          usedAtMs: now,
+          usedAtMs: select ? now : 0,
         ),
       );
     }
@@ -128,10 +154,10 @@ class KnownHostStore {
     return next;
   }
 
-  /// 最近一次选中的主机。没有名单时返回 null。
+  /// 最近一次用户确定要登录的主机。只配对、还没选中的不算。
   static Future<String?> lastSelectedId() async {
     final hosts = await read();
-    if (hosts.isEmpty) return null;
+    if (hosts.isEmpty || hosts.first.usedAtMs <= 0) return null;
     return hosts.first.peerId;
   }
 }

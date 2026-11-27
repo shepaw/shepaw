@@ -231,6 +231,7 @@ class GateController extends ChangeNotifier {
     _pouchName = '';
     _peer = null;
     _clearLock();
+    _emit();
 
     var id = hostPeerId.trim();
     if (id.isEmpty) {

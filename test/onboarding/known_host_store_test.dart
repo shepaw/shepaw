@@ -83,6 +83,43 @@ void main() {
     );
   });
 
+  test('只配对还没选中时，不抢当前主机', () async {
+    await KnownHostStore.remember(
+      peerId: 'a',
+      name: 'Alpha',
+      local: true,
+      usedAtMs: 5,
+    );
+    await KnownHostStore.remember(
+      peerId: 'b',
+      name: 'Beta',
+      local: false,
+      select: false,
+    );
+    final hosts = await KnownHostStore.read();
+    expect(hosts.map((host) => host.peerId), ['a', 'b']);
+    expect(await KnownHostStore.lastSelectedId(), 'a');
+  });
+
+  test('同时记下两台也不会丢', () async {
+    await Future.wait([
+      KnownHostStore.remember(
+        peerId: 'a',
+        name: 'Alpha',
+        local: false,
+        usedAtMs: 1,
+      ),
+      KnownHostStore.remember(
+        peerId: 'b',
+        name: 'Beta',
+        local: false,
+        usedAtMs: 2,
+      ),
+    ]);
+    final hosts = await KnownHostStore.read();
+    expect(hosts.map((host) => host.peerId).toSet(), {'a', 'b'});
+  });
+
   test('写回去的 json 还能读出来', () async {
     await KnownHostStore.remember(
       peerId: 'peer-2',

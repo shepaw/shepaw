@@ -19,11 +19,13 @@ Future<AppLocalizations> pumpUnlock(
   WidgetTester tester, {
   required UnlockArgs args,
   required shared.FakeDeps fake,
+  Brightness brightness = Brightness.light,
 }) async {
   late AppLocalizations l10n;
   await tester.pumpWidget(
     MaterialApp(
       locale: const Locale('zh'),
+      theme: ThemeData(brightness: brightness),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: Builder(
@@ -196,6 +198,26 @@ void main() {
     await tester.pumpAndSettle();
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString(HostModeStore.key), HostMode.remote.name);
+
+    // 主题变了会重建。不能被路由上原来的那台主机拽回去。
+    await pumpUnlock(
+      tester,
+      args: const UnlockArgs(hostPeerId: 'peer-1', localHost: true),
+      fake: Harness(current: shared.session()),
+      brightness: Brightness.dark,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.arrow_drop_down));
+    await tester.pumpAndSettle();
+    final office = tester.widget<MenuItemButton>(
+      find
+          .ancestor(
+            of: find.text('OFFICE-PC'),
+            matching: find.byType(MenuItemButton),
+          )
+          .first,
+    );
+    expect((office.leadingIcon as Icon).icon, Icons.check);
   });
 
   testWidgets('还没选主机时，下拉里可以去连接', (tester) async {
