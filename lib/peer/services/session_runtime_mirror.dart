@@ -2,6 +2,87 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
 
+/// 主机「本会话已经没有在途回合」的权威信号，交给组合根收口本机 DM 任务。
+///
+/// [terminalTurnIds] 是这一批 `session.state` 帧里主机通过
+/// `last_terminal.turn_id` 明确宣告已终态的 request id 集合（可能跨多帧累积）。
+/// 组合根只认领 `ActiveTask.metadata['request_id']` 命中这个集合的任务；
+/// **不**按「信号到达时刻 − 任务创建时刻」猜陈旧，否则 `events_sync` 回放
+/// 6 小时前的旧 idle 会把用户刚发的下一轮误收掉。
+///
+/// [terminalReasons] 是 turnId → 主机 `last_terminal.reason` 的映射
+/// （`end_turn` / `deferred` / `cancelled` / `error` / `timeout_*`）。解挂
+/// send Future 时必须按它分派：deferred 要带 `deferred:true` 才不会写出
+/// 「Task completed」，error/cancelled 要走错误终态而不是假装成功。
+///
+/// [seenTurnIds] 是主机曾在 running / queue 里登记过的 request id，用作
+/// 「主机受理过这一轮」的凭据。复位兜底只认这些 id，把「本地已建任务、
+/// 控制帧还没发出去」的任务排除在外。
+///
+/// [atMs] 取主机 `snapshot()["at"]`（标准 epoch ms，与本机同尺度），只用于
+/// 诊断与「主机时钟快到未来」的整批作废判定，不参与收口判据。
+/// [fromReset] 表示来自换 hub / 全量快照缺会话的直接复位，而不是某条
+/// `session.state` 帧；这种路径没有逐帧终态凭据，才允许按静默期兜底。
+/// 主机 `last_terminal.reason` 是任意透传字符串（`end_reason` 原样透传）。
+/// 只有这一组是**明确失败**；其余（含 `end_turn` / `deferred` /
+/// `reply_settle` / `timeout_explained` / `cursor_notice` / 未来新增的
+/// 带正文 `agent_done`）都必须当成正常终态，不能写成错误系统消息、
+/// 也不能删掉已经流出的正文。
+///
+/// 依据：shepaw-cli/crates/session/src/resume.rs 的 end_reason 全集与
+/// crates/engines/src/stdio.rs 里 `timeout_explained` / `cursor_notice`
+/// 实际是 `TurnEnd::Finished`（带正文）而非失败。
+const Set<String> kHostFailureReasons = <String>{
+  'cancelled',
+  'error',
+  'lost',
+  'node_offline',
+  'hub_restart',
+  'timeout',
+  'timeout_turn',
+  'timeout_hard',
+  'superseded',
+  // 注意：`timeout_idle` **不在**失败集合。同一个字符串在主机有两种含义：
+  // crates/engines/src/stdio.rs:1946-1953 可以是带部分正文的
+  // TurnEnd::Finished，crates/api/src/lib.rs:4572-4602 才是强制错误。
+  // 按正常终态处理可保留已流出的正文并交给 durable message.created 裁决；
+  // 误判成失败会删 partial、写错误系统气泡、让 DispatchService 误判。
+};
+
+/// 主机的终态是不是明确失败（要走错误闭环而非合成成功 done）。
+bool isHostTerminalFailure(String reason) =>
+    kHostFailureReasons.contains(reason.trim());
+
+class HostIdleSignal {
+  final String sessionKey;
+  final Set<String> terminalTurnIds;
+  final Map<String, String> terminalReasons;
+  final Set<String> seenTurnIds;
+  final int atMs;
+  final int revision;
+  final String hubId;
+  final bool fromReset;
+
+  const HostIdleSignal({
+    required this.sessionKey,
+    required this.terminalTurnIds,
+    required this.terminalReasons,
+    required this.seenTurnIds,
+    required this.atMs,
+    required this.revision,
+    required this.hubId,
+    required this.fromReset,
+  });
+}
+
+/// 回放/快照收敛后统一发出的主机 idle 通知。
+///
+/// **不在 `apply()` 里逐帧同步触发**：`events_sync` 按序回放历史
+/// `session.state`，中间那条 idle(revN) 后面可能紧跟 running(revN+1)。逐帧
+/// 发信号会让「旧 idle + 新回合」的窗口误收正在跑的任务。收敛点
+/// （[SessionRuntimeMirror.flushHostIdle]）复核最终态后再发一次。
+typedef HostIdleCallback = void Function(HostIdleSignal signal);
+
 /// 主机 `session.state` 快照在 App 侧的镜像。
 ///
 /// **App 不再自己判断回合是否结束**：气泡的「正在输出」、发送闸门、排队条
@@ -256,7 +337,29 @@ class SessionRuntimeMirror {
   /// 活动只把窗口刷新回完整时长，绝不取消这个上限（A7-4）。
   final Duration flowRetention;
 
+  /// 回放 / 快照收敛后才发出的主机 idle 信号；逐帧 `apply` 只累积，不回调。
+  /// key 是主机会话键，value 表示是否来自全量对账的直接复位。
+  HostIdleCallback? onHostIdle;
+
   final Map<String, ValueNotifier<SessionState>> _notifiers = {};
+
+  /// 本批 `session.state` 帧里主机通过 `last_terminal.turn_id` 宣告终态的
+  /// request id，按会话累积。[flushHostIdle] 用它精确认领，不猜时间。
+  /// 有上限，且在 hub / epoch 换代时清空，避免旧代的 id 认领新代任务。
+  final Map<String, Set<String>> _terminalTurnIds = {};
+
+  /// sessionKey → (turnId → 主机宣告的终态 reason)。与 _terminalTurnIds 同步
+  /// 累积，换代时一并保留（request id 是 App 生成的 UUID，不跨 hub 复用）。
+  final Map<String, Map<String, String>> _terminalReasons = {};
+
+  /// 主机曾经登记过的 request id（running 的 turn_id + queue 里的
+  /// request_id）。复位兜底用它证明「主机受理过这一轮」，把「主机根本没
+  /// 收到、本地还在上传附件」的任务排除在收口之外。
+  final Map<String, Set<String>> _seenTurnIds = {};
+
+  /// 待收敛的 idle 会话：[apply] / [reconcileTo] 只记 key，等
+  /// [flushHostIdle] 复核最终态后统一发信号。
+  final Map<String, bool> _pendingHostIdle = {};
 
   /// running flow key → 最后一次真实活动的墙钟（ms）。
   ///
@@ -521,6 +624,52 @@ class SessionRuntimeMirror {
     if (isFlow) _rememberFlowFrame(next, fromPeer);
     lastChangedKey = incoming.sessionKey;
     changes.value++;
+    // 主机每帧 `session.state` 都带 `last_terminal.turn_id`：那是主机明确
+    // 宣告「这一轮已经结束」的 request id。逐帧累积，等收敛后交给组合根
+    // 精确认领；比按「信号到达时刻 − 任务创建时刻」猜陈旧可靠得多：
+    // events_sync 回放 6 小时前的 idle 时，用户刚发的下一轮 request id
+    // 根本不在这个集合里，不会被误收。
+    if (!next.isFlow) {
+      final ids = _terminalTurnIds.putIfAbsent(
+        incoming.sessionKey,
+        () => <String>{},
+      );
+      final terminal = next.lastTerminal;
+      final terminalId = terminal?.turnId.trim() ?? '';
+      if (terminalId.isNotEmpty) {
+        final reasons = _terminalReasons.putIfAbsent(
+          incoming.sessionKey,
+          () => <String, String>{},
+        );
+        if (!ids.contains(terminalId) && ids.length >= 64) {
+          // 集合有上限（回放长历史不会无限涨）：淘汰最早那一对，保证
+          // terminalTurnIds 与 terminalReasons 始终一一对应。
+          final dropped = ids.first;
+          ids.remove(dropped);
+          reasons.remove(dropped);
+        }
+        ids.add(terminalId);
+        reasons[terminalId] = terminal!.reason;
+      }
+      final seen = _seenTurnIds.putIfAbsent(
+        incoming.sessionKey,
+        () => <String>{},
+      );
+      final runningId = next.turnId.trim();
+      if (runningId.isNotEmpty) seen.add(runningId);
+      for (final item in next.queue) {
+        if (item.requestId.isNotEmpty) seen.add(item.requestId);
+      }
+      if (seen.length > 64) seen.remove(seen.first);
+      if (!next.isRunning && next.queue.isEmpty) {
+        // 只登记，不回调。回放里 idle(revN) 后面可能紧跟 running(revN+1)；
+        // 收敛点（flushHostIdle）会复核最终态再发信号。
+        _pendingHostIdle[incoming.sessionKey] = false;
+      } else {
+        // 主机又开始跑这一会话：撤销待发的 idle 信号。
+        _pendingHostIdle.remove(incoming.sessionKey);
+      }
+    }
     // A7-2：任何被接受的 running flow 帧都必须带 retention 计时器，否则丢了
     // idle 就永远 running。A7-4：只有权威的 idle/终态帧才真正取消计时器。
     if (isFlow && next.isRunning) {
@@ -529,6 +678,94 @@ class SessionRuntimeMirror {
       _cancelFlowRetention(incoming.sessionKey);
     }
     return true;
+  }
+
+  /// 当前镜像里登记过的所有主机会话键（只读）。组合根的孤儿兜底用它判断
+  /// 「主机有没有这个会话的任何状态」，游标跳过全部旧帧 / 主机重启清空
+  /// sessions 时不会出现零信号却永久挂着 ActiveTask 的情况。
+  Iterable<String> get sessionKeys => _notifiers.keys;
+
+  /// 回放 / 全量对账收敛点：复核最终态后，把这一批 idle 信号统一发给组合根。
+  ///
+  /// 由 `HubEventClient` 在 `events_sync` 页结束、`onCaughtUp`、
+  /// `session_snapshot_resp` 对账完成、以及单条 live `session.state` 落地后
+  /// 调用。逐帧调用是错的：回放里 idle(revN) 后面可能紧跟 running(revN+1)，
+  /// 中间那帧不代表主机的最终状态。
+  ///
+  /// 复核条件：`_pendingHostIdle` 里记下的会话，当前镜像必须仍是
+  /// 非 flow + 非 running + 队列空。这样「旧 idle → 新 running」的窗口会被
+  /// 自然撤销，正在跑的回合不会被收口。
+  void flushHostIdle({bool allowResetFallback = true}) {
+    if (_pendingHostIdle.isEmpty) return;
+    final callback = onHostIdle;
+    // 组合根还没绑定（启动早期 / 测试里 getIt reset 后重注册）时**不能**清
+    // pending：这些会话的 idle 是唯一的权威信号，丢了就永远收不回来。留在
+    // 表里等下一次收敛点，绑定后自然会发。
+    if (callback == null) return;
+    // 逐个「先成功后清除」：回调抛异常时该会话的信号必须留在表里等下一次
+    // 收敛点，不能整批先 clear 再吞异常，否则权威终态永久丢失。
+    final pending = Map<String, bool>.from(_pendingHostIdle);
+    for (final entry in pending.entries) {
+      final key = entry.key;
+      final state = _notifiers[key]?.value;
+      if (entry.value && !allowResetFallback) {
+        // 未收敛的早退路径：复位兜底没有权威凭据，留到下一次真正追平再发。
+        continue;
+      }
+      if (entry.value) {
+        // 复位路径：主机换代 / 全量快照里没有该会话，镜像里可能连
+        // notifier 都还没有。用空状态补一条权威信号，别让「游标越过旧
+        // idle」这种场景零信号、ActiveTask 永久挂着。
+        final effective = state ?? SessionState.empty(key);
+        if (effective.isFlow || effective.isRunning) continue;
+        if (effective.queue.isNotEmpty) continue;
+        if (_emitHostIdle(callback, key, effective, entry.value)) {
+          _pendingHostIdle.remove(key);
+        }
+      } else if (state != null &&
+          !state.isFlow &&
+          !state.isRunning &&
+          state.queue.isEmpty) {
+        if (_emitHostIdle(callback, key, state, false)) {
+          _pendingHostIdle.remove(key);
+        }
+      } else if (state != null &&
+          (state.isRunning || state.queue.isNotEmpty || state.isFlow)) {
+        // 主机又跑起来了：这条 pending idle 已被撤销，不用再留。
+        _pendingHostIdle.remove(key);
+      }
+    }
+  }
+
+  /// 返回回调是否成功。失败时信号留在 _pendingHostIdle 里等下一次收敛点，
+  /// 不能打断整批信号的投递，也不能回灌 events_sync 回放。
+  bool _emitHostIdle(
+    HostIdleCallback callback,
+    String key,
+    SessionState state,
+    bool fromReset,
+  ) {
+    try {
+      callback(HostIdleSignal(
+        sessionKey: key,
+        terminalTurnIds: Set<String>.unmodifiable(
+          _terminalTurnIds[key] ?? const <String>{},
+        ),
+        terminalReasons: Map<String, String>.unmodifiable(
+          _terminalReasons[key] ?? const <String, String>{},
+        ),
+        seenTurnIds: Set<String>.unmodifiable(
+          _seenTurnIds[key] ?? const <String>{},
+        ),
+        atMs: state.atMs,
+        revision: state.revision,
+        hubId: state.hubId,
+        fromReset: fromReset,
+      ));
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   /// 「没有身份、revision 明显落后」的 running flow 帧只在当前 key 没有更权威
@@ -722,10 +959,15 @@ class SessionRuntimeMirror {
   /// `session_snapshot_resp` 只含 hub 运行时自己的会话，节点会话的裸
   /// `flow_` key 不在里面 —— 不能因为「快照没提」就把正在跑的回合清掉。
   static bool _isFlowSessionKey(String sessionKey) {
-    final bare = sessionKey.startsWith('agent:')
-        ? sessionKey.substring(sessionKey.lastIndexOf(':') + 1)
-        : sessionKey;
-    return bare.startsWith('flow_');
+    // 与主机 session_queue.rs::split_agent_key 一致：按 agentId 之后的
+    // **第一个**冒号切，sessionId 本身允许带冒号（flow:run:node 之类）。
+    // 用 lastIndexOf 会把 'flow:run:node' 截成 'node' 而误判成非 flow。
+    var bare = sessionKey;
+    if (bare.startsWith('agent:')) {
+      final sep = bare.indexOf(':', 'agent:'.length);
+      bare = sep < 0 ? '' : bare.substring(sep + 1);
+    }
+    return bare.startsWith('flow_') || bare.startsWith('flow:');
   }
 
   /// 启动 / 重连全量对账：快照里的会话强制落地（新 hub 的 revision 可能比
@@ -767,10 +1009,14 @@ class SessionRuntimeMirror {
       _retiredFlowTurns.clear();
       _flowLastActivity.clear();
       _cancelFlowSweep();
+      // 换代循环里 listener 可能插表，先快照再遍历，避免 CME。
+      // 注意：_terminalTurnIds / _terminalReasons / _seenTurnIds **不清空**。request id 是 App
+      // 生成的 UUID，新代次不会复用；复位信号正是靠这些 id 才能认领旧 hub
+      // 残留的任务。清空会让换代后的唯一一条权威信号变成空集，原 bug 复现。
       // 旧进程还在跑的 flow 回合已经死了：把 notifier 复位，否则停止按钮会
       // 一直指向一个永远不会有 idle 帧的 turnId。快照里提到的 key 随后会被
       // force 落地，不在这里丢新状态。
-      for (final entry in _notifiers.entries) {
+      for (final entry in _notifiers.entries.toList()) {
         if (!_isFlowSessionKey(entry.key)) continue;
         final before = entry.value.value;
         if (!before.isRunning && before.queue.isEmpty) continue;
@@ -789,7 +1035,10 @@ class SessionRuntimeMirror {
       _cancelFlowSweep();
       // 新 hub 的 per-key revision 从 1 重来，旧水位一律失效。
       _flowWatermarks.clear();
-      for (final entry in _notifiers.entries) {
+      // 保留终态 / 受理过的 request id（UUID 不跨 hub 复用），供复位信号认领。
+      // 先快照再遍历：复位路径会登记 pending 信号，虽然不直接回调组合根，
+      // 也不该在 _notifiers.entries 上叠加任何可能的重入修改。
+      for (final entry in _notifiers.entries.toList()) {
         // 旧 hub 这些回合已经死了：记下 turn id，之后无身份的旧 running 回放
         // 一律拒绝，不能让它们复活成 running（A7-2）。
         final before = entry.value.value;
@@ -803,6 +1052,15 @@ class SessionRuntimeMirror {
         // running→idle 清理与整页 _notify() 不会执行，气泡会一直挂着。
         lastChangedKey = entry.key;
         changes.value++;
+        // 换 hub 后旧 hub 的回合全部作废，但这条路径不经过 apply()。同样登记
+        // 一条复位信号，等 [flushHostIdle] 在收敛点复核最终态再交给组合根。
+        // 快照里仍带着这个 key 时不能登记：下面 apply(force) 会按新 hub 的
+        // 最终状态决定（running 不发、idle 发），提前收掉会把新 hub 正在跑
+        // 的回合连同排队任务一起误清。
+        if (!seen.contains(entry.key) &&
+            !_isFlowSessionKey(entry.key)) {
+          _pendingHostIdle[entry.key] = true;
+        }
       }
       _hubId = effectiveHub;
     } else if (effectiveHub != null && effectiveHub.isNotEmpty) {
@@ -813,10 +1071,9 @@ class SessionRuntimeMirror {
     for (final snapshot in parsed) {
       apply(snapshot, force: true);
     }
-    for (final entry in _notifiers.entries) {
+    for (final entry in _notifiers.entries.toList()) {
       if (seen.contains(entry.key)) continue;
       final current = entry.value.value;
-      if (!current.isRunning && current.queue.isEmpty) continue;
       // 节点会话不归 hub 运行时会话表管，重连快照里天然缺席。正在跑的
       // flow_ 条目先保留原状态（尤其是 turnId，停止按钮要靠它），但保留
       // 必须有边界：断线期间丢掉的 idle 帧不会再有别的路径补回来。给一个
@@ -825,6 +1082,16 @@ class SessionRuntimeMirror {
         _retainRunningFlow(entry.key);
         continue;
       }
+      // 全量快照里没有这个会话 = 主机明确不再有它的在途回合。登记一条复位
+      // 信号，收敛点复核后再收口；flow 会话与 apply() 的 !isFlow 判据保持
+      // 一致，不交给 DM 收口链。
+      if (!_isFlowSessionKey(entry.key)) {
+        _pendingHostIdle[entry.key] = true;
+      }
+      // 已经是 idle + 队列空时不必再改 notifier（也不该伪造一次状态跃迁，
+      // 否则 ChatController 收到无意义通知会重刷整页），但复位信号必须发：
+      // 主机可能刚重启把 sessions 清空了，这条是唯一的权威终态。
+      if (!current.isRunning && current.queue.isEmpty) continue;
       // 重置到 revision 0：既不伪造递增，也让新 hub 的任何真实快照收敛。
       _cancelFlowRetention(entry.key);
       entry.value.value = SessionState.empty(entry.key);
@@ -838,6 +1105,10 @@ class SessionRuntimeMirror {
     _cancelFlowSweep();
     _flowWatermarks.clear();
     _retiredFlowTurns.clear();
+    _terminalTurnIds.clear();
+    _terminalReasons.clear();
+    _seenTurnIds.clear();
+    _pendingHostIdle.clear();
     _epoch = null;
     for (final notifier in _notifiers.values) {
       notifier.dispose();

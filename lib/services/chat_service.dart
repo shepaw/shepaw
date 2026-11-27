@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 import 'package:uuid/uuid.dart';
+import 'package:get_it/get_it.dart' show GetIt;
 import '../models/message.dart';
 import '../models/channel.dart';
 import '../models/remote_agent.dart';
@@ -28,6 +30,10 @@ import 'group/group_event_perception.dart';
 import 'group/group_background_interrupt.dart';
 import '../storage/group_workspace_service.dart';
 import 'messaging/agent_messaging_service.dart';
+import 'peer_turn_settlement.dart';
+import '../peer/hub_event_apply.dart' show liveTurnPlaceholderId;
+import '../peer/services/session_runtime_mirror.dart'
+    show HostIdleSignal, SessionRuntimeMirror;
 import 'messaging/host_attachment_sync.dart';
 import 'messaging/chat_history_content.dart';
 import '../peer/services/peer_agent_client_service.dart';
@@ -240,8 +246,15 @@ class ChatService {
     saveMessageToChannel: (message, agentId, {String? channelId}) =>
         _saveMessageToChannel(message, agentId, channelId: channelId),
     updateTypingAgentIds: _updateTypingAgentIds,
-    releaseForegroundTask: (agentName) =>
-        ForegroundTaskService().releaseTask(agentName),
+    releaseForegroundTask: (agentName) {
+      // 与 _settleDmTasks 共用同一个测试 seam，让 deferred 收口也能被断言。
+      final override = debugReleaseForegroundTask;
+      if (override != null) {
+        override(agentName);
+      } else {
+        _releaseForegroundTask(agentName);
+      }
+    },
     loadChannelMessages: (channelId, {int limit = 100}) =>
         loadChannelMessages(channelId, limit: limit),
     getMessageById: (id) => getMessageById(id),
@@ -582,6 +595,235 @@ class ChatService {
   /// Release the foreground task lock for [agentName].
   void _releaseForegroundTask(String agentName) {
     ForegroundTaskService().releaseTask(agentName);
+  }
+
+  /// 测试 seam：把一条在途任务放进活跃表并刷新 typing 集合。
+  @visibleForTesting
+  void debugRegisterActiveTask(String channelId, ActiveTask task) {
+    _activeTasks[channelId] = task;
+    _updateTypingAgentIds();
+  }
+
+  /// 测试 seam：清空活跃表与排队表（ChatService 是进程单例，用例要隔离）。
+  @visibleForTesting
+  void debugClearActiveTasks() {
+    _activeTasks.clear();
+    _agentMessagingService.debugClearDeferredTasks();
+    _updateTypingAgentIds();
+  }
+
+  /// 测试 seam：把一条任务放进排队表，验证 deferred 前台计数收口。
+  @visibleForTesting
+  void debugHoldDeferredTask(String channelId, ActiveTask task) =>
+      _agentMessagingService.debugHoldDeferredTask(channelId, task);
+
+  /// 测试 seam：替换前台服务的释放动作，让单测不碰平台通道也能断言。
+  @visibleForTesting
+  void Function(String agentName)? debugReleaseForegroundTask;
+
+  /// 测试 seam：替换本机时钟，便于断言复位兜底的静默期。
+  @visibleForTesting
+  int Function()? debugNowMs;
+
+  int _nowMs() =>
+      debugNowMs?.call() ?? DateTime.now().millisecondsSinceEpoch;
+
+  /// 主机权威 idle 信号收口该会话残留的 1:1 在途任务。
+  ///
+  /// 断线丢了 live 终态帧（`agent_done` / `pouch_turn_event kind=done`）时，
+  /// 等 `sendChat` / `forwardDm` Future 返回的那条 ActiveTask 永远不 complete，
+  /// [typingChannelIds] 与前台服务的引用计数就一直挂着，表现为「回合结束了
+  /// 还显示对方正在输入 + 状态栏图标不消失」。
+  ///
+  /// [signal] 由 mirror 在回放 / 快照收敛点复核最终态后发出。收口判据只认
+  /// 主机宣告的终态 turn_id（见 [hostIdleSettlesDmTask]），不猜时间。
+  /// 同时把该会话里已宣告终态的 request 从 `_pending` / 磁盘 inflight 行解挂，
+  /// 让发送路径自己完成最终落库与 completion（详见
+  /// `PeerAgentClientService.settleInflightTurnsForHostIdle`）。
+  int settleHostIdleTurn(HostIdleSignal signal) {
+    final nowMs = _nowMs();
+    final settled = _settleDmTasks((channelId, task) =>
+        hostIdleSettlesDmTask(
+          channelId: channelId,
+          task: task,
+          signal: signal,
+          nowMs: nowMs,
+        ));
+    // 只对「主机明确宣告终态」的 request 解挂，并把各自的 reason 交给
+    // PeerAgentClientService 分派（deferred / error / cancelled 不能一律当
+    // 成功）。复位兜底命中的任务没有终态凭据，不在这里解挂。
+    if (signal.terminalReasons.isNotEmpty) {
+      // 解挂要先读 durable 终稿（异步），fire-and-forget 并自己吞异常：
+      // 收口是 events_sync 回放回调链上的旁支，绝不能把一次 DB 抖动
+      // 放大成整页 durable 事件应用失败。
+      unawaited(
+        PeerAgentClientService.instance
+            .settleInflightTurnsForHostIdle(signal.terminalReasons)
+            .catchError((Object e) {
+          LoggerService().warning(
+            'settle inflight turns for host idle failed: $e',
+            tag: 'ChatService',
+          );
+          return 0;
+        }),
+      );
+      // 惜宝 relay / forwardDm 的 Future 挂在 PouchTurnRelay 自己的
+      // `_pending` 上，不走 PeerAgentClientService；两套都要解挂，
+      // 否则 relay 主链丢 live done 后 typing / FGS 仍挂到 30 分看门狗。
+      try {
+        PouchTurnRelay.instance
+            .settlePendingForHostIdle(signal.terminalReasons);
+      } catch (e) {
+        LoggerService().warning(
+          'settle relay pending for host idle failed: $e',
+          tag: 'ChatService',
+        );
+      }
+      // 主机已宣告终态的回合若还留着 `hub-live-<turnId>` 的
+      // `status:streaming` 占位行，重进聊天页时 ChatController 的
+      // _adoptHubLiveMirror 会重新把 isProcessing / streamingMessageId 打开
+      // （shouldAdoptHubLivePlaceholder 只认 finalized 标记）。按 turnId
+      // 精确标 finalized + done，不碰别的回合的占位。
+      unawaited(_finalizeHostIdlePlaceholders(signal.terminalTurnIds));
+    }
+    return settled;
+  }
+
+  /// 只处理「主机明确宣告终态」的 turnId 对应的占位行：不存在 / 已 finalized
+  /// 就跳过，绝不整频道扫描误伤正在跑的下一轮。
+  Future<void> _finalizeHostIdlePlaceholders(
+      Iterable<String> terminalTurnIds) async {
+    for (final id in terminalTurnIds) {
+      if (id.isEmpty) continue;
+      final placeholderId = liveTurnPlaceholderId(id);
+      try {
+        final row = await _databaseService.getMessageById(placeholderId);
+        if (row == null) continue;
+        final raw = row['metadata'];
+        Map<String, dynamic> meta = const <String, dynamic>{};
+        if (raw is String && raw.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(raw);
+            if (decoded is Map) meta = Map<String, dynamic>.from(decoded);
+          } catch (_) {}
+        }
+        if (meta['finalized'] == true) continue;
+        if (meta['status'] != 'streaming') continue;
+        await _databaseService.mergeMessageMetadata(
+          placeholderId,
+          const {'finalized': true, 'status': 'done'},
+        );
+      } catch (e) {
+        LoggerService().warning(
+          'finalize host idle placeholder $placeholderId failed: $e',
+          tag: 'ChatService',
+        );
+      }
+    }
+  }
+
+  /// 追平边界的有界孤儿兜底：主机 `session_snapshot_resp` 里完全没有这个
+  /// 会话、事件日志裁掉了旧 idle、mirror 连 notifier 都没有时，上面的
+  /// [settleHostIdleTurn] 不会收到任何信号。此时只清掉 UI / 前台 / partial，
+  /// 收「主机受理过、且已经 [kOrphanDmTaskQuietMs] 没有任何入站帧」的残留
+  /// 任务。
+  ///
+  /// **故意不解挂 send Future**：mirror 无 key 只说明主机这一代没登记该会话，
+  /// 不等于远端没有在跑（主机重启后 sessions 为空、旧连接还开着都可能出现）。
+  /// 用空 content 把 Future 判死会截掉还在流的答案。pending 与磁盘 inflight
+  /// 行留给既有的看门狗 / 恢复票据路径收尾，这里只保证抽屉 typing 和状态栏
+  /// 图标不会永久挂着。
+  ///
+  /// 由 `HubEventClient.onCaughtUp` 调用，不是逐帧判断；静默期远大于附件
+  /// 上传 / 重连等待，所以刚发出的回合不会被误收。
+  int settleOrphanedDmTasks() {
+    final di = GetIt.instance;
+    if (!di.isRegistered<SessionRuntimeMirror>()) return 0;
+    final keys = di<SessionRuntimeMirror>().sessionKeys.toList();
+    final nowMs = _nowMs();
+    return _settleDmTasks((channelId, task) {
+      // mirror 里还有该会话的任何状态 → 交给权威信号链，不在这里猜。
+      if (keys.any((key) => hostSessionMatchesChannel(key, channelId))) {
+        return false;
+      }
+      final requestId = hostRequestIdOf(task);
+      if (requestId.isEmpty) return false;
+      if (nowMs - task.startedAtMs < kOrphanDmTaskQuietMs) return false;
+      if (nowMs - task.lastActivityAtMs < kOrphanDmTaskQuietMs) return false;
+      return true;
+    });
+  }
+
+  /// 恢复票据收口（recovered / failed / cancelled）时把同一轮的任务摘掉。
+  /// 用 [userMessageId] 精确认领，避免误伤同频道里用户刚发的下一轮。
+  int settleRecoveryTurn({
+    required String channelId,
+    required String userMessageId,
+  }) {
+    // 唯一 allowRecovery 的发送路径总带非空 userMessageId（票据构造器
+    // 直接复制 _PendingRequest 的值）；旧库降级行的空串残余由
+    // settleHostIdleTurn 按会话收口，这里不做「按频道 + 年龄」的退化匹配，
+    // 否则会把同频道刚发的下一轮一起收掉。
+    if (channelId.isEmpty || userMessageId.isEmpty) return 0;
+    return _settleDmTasks((key, task) =>
+        hostSessionMatchesChannel(channelId, key) &&
+        task.userMessageId == userMessageId);
+  }
+
+  int _settleDmTasks(
+    bool Function(String channelId, ActiveTask task) shouldSettle,
+  ) {
+    final releaseForeground =
+        debugReleaseForegroundTask ?? _releaseForegroundTask;
+    final settled = settleTrackedDmTasks(
+      activeTasks: _activeTasks,
+      shouldSettle: shouldSettle,
+      release: (channelId, task) {
+        // 异常绝不能冒泡回 events_sync 回放：那会打断整页 durable 事件的
+        // 应用，把一次 UI 回调失败放大成「消息永远补不回来」。
+        // releaseTrackedDmTask 内部已逐步隔离，这里再包一层兜底。
+        try {
+          releaseTrackedDmTask(
+            activeTasks: _activeTasks,
+            channelId: channelId,
+            task: task,
+            updateTypingAgentIds: _updateTypingAgentIds,
+            releaseForegroundTask: releaseForeground,
+          );
+        } catch (e) {
+          LoggerService().warning(
+            'settle stale DM task failed channel=$channelId: $e',
+            tag: 'ChatService',
+          );
+        }
+        // 半成品 streaming 行必须删：durable message.created 落地完整回复后，
+        // 留着它会变成「半成品 + 完整回复」两条气泡。deletePartial 同时 cancel
+        // 掉还在排队的 flush timer 并清空 partialMessageId，只删 DB 行会被写回。
+        final deletePartial = task.deletePartial;
+        task.deletePartial = null;
+        if (deletePartial != null) {
+          unawaited(deletePartial().catchError((Object e) {
+            LoggerService().warning(
+              'delete settled DM partial failed: $e',
+              tag: 'ChatService',
+            );
+          }));
+        }
+      },
+    );
+    // 排队回合也占着前台引用计数，但故意不在 _activeTasks 里；只收活跃表
+    // 会让状态栏图标继续挂着（见 AgentMessagingService 的注释）。
+    try {
+      return settled + _agentMessagingService.settleDeferredForegroundTasks(
+            shouldSettle: shouldSettle,
+          );
+    } catch (e) {
+      LoggerService().warning(
+        'settle deferred DM tasks failed: $e',
+        tag: 'ChatService',
+      );
+      return settled;
+    }
   }
 
   /// Called when the app resumes from background after [backgroundDuration].

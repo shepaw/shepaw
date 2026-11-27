@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
@@ -230,7 +232,7 @@ class PouchTurnRelay {
   }
 
   /// 把本机 LLM 回合交给主机。返回主机流式拼出的正文，以及主机记下的回复 id。
-  Future<({String text, String? agentMessageId})> forwardDm({
+  Future<({String text, String? agentMessageId, bool hostIdle})> forwardDm({
     required String hostPeerId,
     required String agentId,
     required String content,
@@ -254,6 +256,7 @@ class PouchTurnRelay {
       String interactionType,
       Map<String, dynamic> data,
     )? onInteractionRequest,
+    void Function(String requestId)? onRequestStarted,
   }) async {
     final buffer = StringBuffer();
     final refs = await _attachmentRefs(
@@ -268,6 +271,7 @@ class PouchTurnRelay {
     final done = await _forward(
       hostPeerId: hostPeerId,
       channelId: channelId,
+      onRequestStarted: onRequestStarted,
       frame: <String, dynamic>{
         'type': dmRequestType,
         if (pouchId.isNotEmpty) 'pouch_id': pouchId,
@@ -318,6 +322,7 @@ class PouchTurnRelay {
       agentMessageId: agentMessageId == null || agentMessageId.isEmpty
           ? null
           : agentMessageId,
+      hostIdle: done['host_idle'] == true,
     );
   }
 
@@ -788,12 +793,61 @@ class PouchTurnRelay {
   ///
   /// 不在这里发取消帧。调用方先确认主机收下了 `agent_cancel`，再调这个，
   /// 避免帧没送到就把本地等待掐掉、回合后来又跑起来却没人接。
+  /// 主机 `session.state` 明确宣告这些 request 已终态（live `done` 丢了）：
+  /// 解开还在等 relay `_pending` 的 forwardDm / sendDmTurn Future，让发送路径
+  /// 自己完成最终落库与 completion。只认明确宣告的 id，不猜时间。
+  /// [ok] 为 false 时（cancelled / error / lost 等）用错误终态收口。
+  /// `host_idle` 标记告诉 _relayHostTurn：主机已宣告终态，但 live done 丢了，
+  /// 这里没有终稿。不要拿空 content 存一条随机 UUID 的空气泡，正文交给
+  /// durable `message.created`（若连它也丢了，恢复票据会补回）。
+  /// [terminalReasons] 的 reason 只用于诊断与 deferred 标记，不猜成功/失败：
+  /// relay 侧没有「错误终态」的等价 completeError 通道，合成错误同样会写
+  /// 一条错误气泡，不如交给主机 durable 事件与恢复票据裁决。
+  int settlePendingForHostIdle(Map<String, String> terminalReasons) {
+    var settled = 0;
+    for (final entry in terminalReasons.entries) {
+      final rid = entry.key;
+      if (rid.isEmpty) continue;
+      final pending = _pending[rid];
+      if (pending == null || pending.completer.isCompleted) continue;
+      pending.done = <String, dynamic>{
+        'kind': 'done',
+        'request_id': rid,
+        'content': '',
+        'host_idle': true,
+        'host_idle_reason': entry.value,
+        if (entry.value == 'deferred') 'deferred': true,
+      };
+      _pending.remove(rid);
+      pending.completer.complete();
+      settled++;
+    }
+    return settled;
+  }
+
   void discardPending(String requestId) {
     if (requestId.isEmpty) return;
     final pending = _pending[requestId];
     if (pending == null || pending.completer.isCompleted) return;
     pending.done = const {'kind': 'queue_dropped'};
     pending.completer.complete();
+  }
+
+  /// 测试 seam：造一个挂在 relay `_pending` 上的在途回合，验证
+  /// [settlePendingForHostIdle] 真能把等着的 Future 解开。
+  /// 线上不调用；不设 watchdog（单测不跑 30 分钟）。
+  @visibleForTesting
+  Future<void> debugSeedRelayPending({
+    required String requestId,
+    void Function(String requestId)? onRequestStarted,
+  }) {
+    final pending = _PendingTurn(
+      (_) {},
+      channelId: '',
+    );
+    _pending[requestId] = pending;
+    onRequestStarted?.call(requestId);
+    return pending.completer.future;
   }
 
   /// 手机上改了队列：编辑、删除、调顺序、清空。
@@ -920,9 +974,14 @@ class PouchTurnRelay {
     required void Function(Map<String, dynamic> event) onEvent,
     String? requestId,
     String? channelId,
+    void Function(String requestId)? onRequestStarted,
     Set<String> completeOn = const {'done', 'queued', 'queue_ok'},
   }) async {
     final id = requestId ?? _uuid.v4();
+    // request id 在 relay 内部生成；必须在发帧前回填给调用方的 ActiveTask，
+    // 否则主机 idle 精确认领（metadata['request_id']）永远命中不到惜宝
+    // relay / forwardDm 这条主链，抽屉 typing 与前台图标会一直挂着。
+    onRequestStarted?.call(id);
     final pending = _PendingTurn(
       onEvent,
       channelId: channelId ?? '',

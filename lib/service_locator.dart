@@ -89,11 +89,21 @@ void setupServiceLocator() {
   getIt.registerLazySingleton<AppLockService>(() => AppLockService());
   // 会话运行时的唯一镜像：主机写、App 只读。UI 直接订阅对应会话的
   // ValueNotifier，不经过整页 setState 门控。
+  // onHostIdle 在这里直接绑好，getIt.reset 后重新注册也不会丢回调；
+  // AppBootstrap 的同名绑定是幂等重绑，覆盖启动期更早拿到 mirror 的场景。
   getIt.registerLazySingleton<SessionRuntimeMirror>(
-    () => SessionRuntimeMirror(),
+    () => SessionRuntimeMirror()
+      ..onHostIdle = (signal) => ChatService().settleHostIdleTurn(signal),
   );
   getIt.registerLazySingleton<HubEventClient>(() => HubEventClient(
         onCaughtUp: (peerId) {
+          // 追平 = 主机这一代的状态已经全部对账完。孤儿兜底只在这里跑一次，
+          // 静默期 5 分钟，刚发出的回合不会被误收。
+          try {
+            ChatService().settleOrphanedDmTasks();
+          } catch (_) {
+            // 兜底失败不能影响 group 名单刷新与已读状态同步。
+          }
           if (getIt.isRegistered<HubGroupRegistry>()) {
             unawaited(getIt<HubGroupRegistry>().refresh(peerId));
           }

@@ -41,6 +41,8 @@ import 'screens/storage_directory_opener.dart';
 import 'services/composer_draft_service.dart';
 import 'services/task/plan_approval_service.dart';
 import 'service_locator.dart';
+import 'services/peer_turn_settlement.dart';
+import 'peer/services/session_runtime_mirror.dart';
 import 'services/event/setup_event_bus.dart';
 
 /// [AppBootstrap.initialize] 的结果，承载需要被提升为全局引用的服务实例。
@@ -62,6 +64,41 @@ class AppBootstrap {
   AppBootstrap._();
 
   static final LoggerService _log = LoggerService();
+
+  static bool _recoverySettlementSubscribed = false;
+
+  /// 把主机权威终态与恢复票据的收口信号接到 [ChatService]。
+  ///
+  /// 必须在任何 `session.state` / 恢复票据事件到达之前绑好：断线丢了 live
+  /// 终态帧后，等发送 Future 返回的 ActiveTask 永远不 complete，抽屉一直
+  /// 显示「对方正在输入...」、Android 前台服务图标也不消失，只有杀进程才
+  /// 清得掉。两条 durable 信号都在服务层，聊天页没打开时照样生效。
+  ///
+  /// mirror 回调每次都重绑（赋值幂等）：getIt 被 reset 后重新注册 mirror、
+  /// 或这一次进入时 mirror 还没注册，都不能让这个单槽字段永久停在 null。
+  /// 只有 broadcast 流的订阅需要防重。
+  static void _bindPeerTurnSettlement() {
+    if (getIt.isRegistered<SessionRuntimeMirror>()) {
+      getIt<SessionRuntimeMirror>().onHostIdle =
+          (signal) => ChatService().settleHostIdleTurn(signal);
+    }
+    if (_recoverySettlementSubscribed) return;
+    _recoverySettlementSubscribed = true;
+    PeerAgentClientService.instance.recoveryEvents.listen((event) {
+      if (!shouldSettleRecoveryPhase(event.phase)) return;
+      ChatService().settleRecoveryTurn(
+        channelId: event.channelId,
+        userMessageId: event.userMessageId,
+      );
+    });
+  }
+
+  /// 测试 seam：组合根接线，供端到端用例验证 mirror → ChatService 收口链。
+  /// getIt 在测试里被 reset 并重注册 mirror 后也要能重新绑定。
+  @visibleForTesting
+  static void debugBindPeerTurnSettlement() {
+    _bindPeerTurnSettlement();
+  }
 
   /// 执行主窗口的完整初始化序列，返回需要提升为全局引用的服务实例。
   ///
@@ -213,6 +250,7 @@ class AppBootstrap {
   /// 只作为主机的客户端：连上去、收名单、应答存储帧。
   static Future<void> _initializePeerConnection() async {
     try {
+      _bindPeerTurnSettlement();
       await PeerPairingService.instance.ensureDeviceInfo();
       CliHost.installLookup();
       await PeerConnectionManager.instance.start();

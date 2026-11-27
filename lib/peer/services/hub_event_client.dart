@@ -620,6 +620,8 @@ class HubEventClient {
             epoch: _snapshotEpoch(event.data),
             sourcePeerId: event.peerId,
           );
+          // 全量对账是权威收敛点：复位路径登记的信号在这里统一复核发出。
+          _flushHostIdle();
         }
     }
   }
@@ -658,6 +660,20 @@ class HubEventClient {
   @visibleForTesting
   static String? debugSnapshotEpoch(Map<String, dynamic> data) =>
       _snapshotEpoch(data);
+
+  /// 测试 seam：收敛点调用 `mirror.flushHostIdle` 的次数与最近一次是否
+  /// 标成「已收敛」。用来验证回放 / live / 快照 / 早退各条路径都触发了
+  /// 收口，且页超时早退不会误发复位兜底。
+  @visibleForTesting
+  int debugHostIdleFlushCalls = 0;
+
+  /// 是否出现过「已收敛」的 flush。finally 里的早退 flush 会把最后一次标成
+  /// false，所以不能只看最后一次。
+  @visibleForTesting
+  int debugConvergedFlushCalls = 0;
+
+  @visibleForTesting
+  bool? debugLastFlushConverged;
 
   /// 登录成功后立刻要一份所有活跃会话的全量状态快照。
   /// 主机正在跑、但启动那一刻没有状态跃迁的回合，只有这次对账能让 App
@@ -801,15 +817,44 @@ class HubEventClient {
         if (cursor != persisted) {
           await seqStore.write(key, cursor);
         }
-        if (syncCaughtUp(cursor, page.headSeq) || page.events.isEmpty) {
+        // 本页所有事件已按 seq 落地：此刻的 mirror 才是这一页的最终态。
+        // 逐帧发 idle 信号是错的（回放里 idle(revN) 后面常紧跟
+        // running(revN+1)），必须由收敛点统一复核后再收口。
+        // 只有真正追平（syncCaughtUp）才算收敛；中间页仍以 false 调用，
+        // 不发复位兜底，避免半截回放的 idle 按静默期误杀还在跑的回合。
+        final caughtUp =
+            syncCaughtUp(cursor, page.headSeq) || page.events.isEmpty;
+        _flushHostIdle(converged: caughtUp);
+        if (caughtUp) {
           onCaughtUp?.call(peerId);
           unawaited(PouchTurnRelay.instance.flushPendingReads(peerId));
           return;
         }
       }
     } finally {
+      // 页超时 / 游标跳过 head 的早退路径也不能把待收敛信号留在镜像里，
+      // 但只发精确认领；复位兜底留给真正追平后的那一次。
+      _flushHostIdle(converged: false);
       _livePaused = false;
       _drainDeferredLive();
+    }
+  }
+
+  /// 把 mirror 里累积的主机 idle 信号一次性交给组合根。
+  ///
+  /// [converged] 为 false（页超时 / 游标跳 head 等早退路径）时只发「主机
+  /// 明确宣告终态」的精确认领信号，不发复位兜底：半截回放的 idle 不是权威
+  /// 最终态，按静默期收口可能误杀还在跑的回合。
+  void _flushHostIdle({bool converged = true}) {
+    debugHostIdleFlushCalls++;
+    if (converged) debugConvergedFlushCalls++;
+    debugLastFlushConverged = converged;
+    if (!getIt.isRegistered<SessionRuntimeMirror>()) return;
+    try {
+      getIt<SessionRuntimeMirror>()
+          .flushHostIdle(allowResetFallback: converged);
+    } catch (error) {
+      _log.warning('flush host idle signals failed: $error', tag: 'HubEvent');
     }
   }
 
@@ -862,6 +907,10 @@ class HubEventClient {
             cursor = event.seq;
         }
       }
+      // 补拉期间暂存的 live 事件整批落地后再收敛，别在循环中间发信号。
+      // 这批事件是在未追平状态下被 defer 的，不能标成 converged 发复位
+      // 兜底；真正的追平由下一次 _catchUpNow 的页末 flush 负责。
+      _flushHostIdle(converged: false);
     } catch (error) {
       _log.warning(
         'apply deferred live events failed: $error',
@@ -895,6 +944,8 @@ class HubEventClient {
           return;
         }
         await seqStore.write(key, event.seq);
+        // 单条 live 帧落地后就是这一刻的最终态，可以收敛收口信号。
+        _flushHostIdle();
     }
   }
 
@@ -2426,6 +2477,10 @@ class HubEventClient {
     if (getIt.isRegistered<SessionRuntimeMirror>()) {
       // 裸帧不带 hub_id：把连接对端交给 mirror 做换主机回放的身份校验（A7-2）。
       getIt<SessionRuntimeMirror>().apply(snapshot, sourcePeerId: peerId);
+      // 这里**不** flush：裸帧路径只处理 flow 帧（_isFlowRuntimeFrame 守卫），
+      // mirror 也不会为它登记 DM pending；而 flush 是全局的，补拉中途来一帧
+      // flow 裸帧就会提前把别的会话累积的 idle 发出去，误收后续 running 的
+      // 旧轮。DM 收口统一交给 _dispatch 的收敛点。
     }
     // 队列是 durable 的：和 hub_event 的 session.state 一样补给 relay 做
     // 排队豁免（运行中用户插话要等这一轮跑完）。

@@ -27,7 +27,9 @@ class StreamingFlushHelper {
     this.contentThreshold = kDefaultContentThreshold,
     this.enabled = true,
     this.onFlushed,
-  }) : _db = db;
+  }) : _db = db {
+    activeTask.deletePartial = deletePartial;
+  }
 
   factory StreamingFlushHelper.fromAgent({
     required LocalDatabaseService db,

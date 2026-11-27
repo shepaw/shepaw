@@ -1,6 +1,7 @@
 import '../task/acp_task_contract.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:uuid/uuid.dart';
 import '../../models/client_device_info.dart';
 import '../../models/message.dart';
@@ -54,8 +55,12 @@ void releaseDmForegroundOnce(
   void Function(String agentName) releaseForegroundTask,
 ) {
   if (_dmForegroundReleased[task] == true) return;
-  _dmForegroundReleased[task] = true;
+  // 先释放、成功后才置位。原来「先置位再调 release」在 release 同步抛错时
+  // 会留下「标记已置、计数没减」的死状态：任何补偿路径都过不了幂等检查，
+  // Android 前台服务永远停不掉。ForegroundTaskService.releaseTask 的减计数
+  // 在首个 await 之前，同步抛错只可能来自测试注入；置位成功即代表已减。
   releaseForegroundTask(task.agentName);
+  _dmForegroundReleased[task] = true;
 }
 
 /// 收口本次发送自己创建的 ActiveTask。
@@ -128,15 +133,38 @@ void releaseTrackedDmTask({
   if (identical(activeTasks[channelId], task)) {
     activeTasks.remove(channelId);
   }
-  updateTypingAgentIds();
-  releaseDmForegroundOnce(task, releaseForegroundTask);
+  // 每一步单独隔离：ValueNotifier 的 listener 或平台通道偶发抛错时，绝不能
+  // 跳过后面的前台释放 / completer / UI 收尾，留下「任务已摘表但计数没归零」
+  // 的半释放态——那正是本需求要消灭的状态。
+  try {
+    updateTypingAgentIds();
+  } catch (e) {
+    LoggerService().warning('update typing on DM settle failed: $e',
+        tag: 'AgentMessagingService');
+  }
+  try {
+    releaseDmForegroundOnce(task, releaseForegroundTask);
+  } catch (e) {
+    LoggerService().warning('release foreground on DM settle failed: $e',
+        tag: 'AgentMessagingService');
+  }
   if (!task.dbSaveCompleter.isCompleted) {
-    task.dbSaveCompleter.complete();
+    try {
+      task.dbSaveCompleter.complete();
+    } catch (e) {
+      LoggerService().warning('complete dbSave on DM settle failed: $e',
+          tag: 'AgentMessagingService');
+    }
   }
   if (alreadyComplete) return;
   final finished = task.onTaskFinished;
   task.onTaskFinished = null;
-  finished?.call();
+  try {
+    finished?.call();
+  } catch (e) {
+    LoggerService().warning('onTaskFinished on DM settle failed: $e',
+        tag: 'AgentMessagingService');
+  }
 }
 
 /// 单个 1:1 agent 回合的终态。
@@ -200,6 +228,7 @@ class AgentMessagingService {
     RemoteAgent agent,
     StreamContentSplitter splitter,
     StreamingFlushHelper flushHelper,
+    ActiveTask activeTask,
   })> _restoredPeerCtx = {};
 
   /// Channels whose DM task was finalized early by an explicit user stop.
@@ -257,7 +286,9 @@ class AgentMessagingService {
       client.resumeHydratedTurns();
     }
     for (final rec in turns) {
-      if (_activeTasks[rec.channelId]?.taskId != rec.requestId) continue;
+      // 只认 ctx 是否在：_activeTasks 的槽位可能已被主机 idle 收口腾空、
+      // 或被用户下一轮占用，不能用它判断「这条恢复回合还在不在」。
+      if (!_restoredPeerCtx.containsKey(rec.requestId)) continue;
       unawaited(_awaitRestoredPeerTurn(rec));
     }
   }
@@ -276,14 +307,10 @@ class AgentMessagingService {
       return;
     }
 
-    final activeTask = ActiveTask(
-      taskId: rec.requestId,
+    final activeTask = buildRestoredDmTask(
+      rec: rec,
       agentId: agent.id,
       agentName: rec.agentName.isNotEmpty ? rec.agentName : agent.name,
-      channelId: rec.channelId,
-      userMessageId: rec.userMessageId,
-      userId: rec.userId,
-      userName: rec.userName,
     );
     activeTask.accumulatedContent = rec.accumulatedContent;
     var partialMessageId = rec.partialMessageId;
@@ -333,11 +360,16 @@ class AgentMessagingService {
       agent: agent,
       splitter: splitter,
       flushHelper: flushHelper,
+      // 直接持有 task，不要再从 `_activeTasks[rec.channelId]` 重取：主机
+      // idle 收口可能已经把它摘表（随后用户又发了下一轮占同一槽位），重取
+      // 会拿到 null 或别人的任务，导致最终落库 / completion 整条丢掉。
+      activeTask: activeTask,
     );
 
     PeerAgentClientService.instance.attachPendingHandlers(
       rec.requestId,
       onChunk: (chunk) {
+        activeTask.markActivity();
         final answerDelta = splitter.onChunk(chunk);
         if (answerDelta.isNotEmpty) {
           activeTask.accumulatedContent += answerDelta;
@@ -392,8 +424,12 @@ class AgentMessagingService {
 
   Future<void> _awaitRestoredPeerTurn(PeerInflightTurnRecord rec) async {
     final ctx = _restoredPeerCtx.remove(rec.requestId);
-    final activeTask = _activeTasks[rec.channelId];
-    if (ctx == null || activeTask == null) return;
+    if (ctx == null) return;
+    // 即使主机 idle 已经摘表、收口并 complete 了 dbSaveCompleter，也要把
+    // 最终落库与 completion 跑完：durable `message.created` 可能已被游标
+    // 跳过，error / stopped / deferred 回合本来就没有终态消息。UNIQUE
+    // 去重 + `_dedupeAgainstSyncedTranscript` 保证不会写第二条。
+    final activeTask = ctx.activeTask;
     final splitter = ctx.splitter;
     final flushHelper = ctx.flushHelper;
     final agent = ctx.agent;
@@ -401,8 +437,12 @@ class AgentMessagingService {
     try {
       final result = await PeerAgentClientService.instance
           .awaitPendingTurn(rec.requestId);
-      if (activeTask.isComplete) return;
-
+      // 即使已被「主机 idle」提前收口（isComplete=true），也必须把最终消息
+      // 落库与 completion 跑完：settle 只负责摘表 / typing / 前台计数 / 删
+      // partial，`result.content` 里的终稿和 `_emitCompletion` 才是编排闭环。
+      // 早退会让 error / stopped / deferred 这些没有 durable message.created
+      // 的回合整条回复消失（旧实现在这里 deletePartial 后直接 return）。
+      // UNIQUE 去重 + `_dedupeAgainstSyncedTranscript` 保证不会写第二条。
       activeTask.isComplete = true;
       activeTask.onTaskFinished?.call();
 
@@ -413,6 +453,24 @@ class AgentMessagingService {
         resultContent: result.content,
         wasCancelled: result.content.contains('[Stopped]'),
       );
+      // 主机 idle 收口（live done 丢了）且 durable 终稿还没落地：与
+      // _sendViaPeerProtocol 一样不能把空 content 兜底成「Task completed」
+      // 空气泡。删除 streaming 占位后返回，正文交给 durable
+      // message.created / 恢复票据。
+      if (result.metadata?['host_idle'] == true &&
+          content.isEmpty &&
+          activeTask.accumulatedContent.isEmpty) {
+        await flushHelper.deletePartial();
+        return;
+      }
+      // 主机 deferred 终态不带助手行：空正文时不能写「Task completed」，
+      // 与 _sendViaPeerProtocol 的 deferred 早退保持一致。
+      if (result.metadata?['deferred'] == true &&
+          content.isEmpty &&
+          activeTask.accumulatedContent.isEmpty) {
+        await flushHelper.deletePartial();
+        return;
+      }
       final meta = Map<String, dynamic>.from(activeTask.metadata ?? {});
       meta['request_id'] = rec.requestId;
       if (result.metadata != null) meta.addAll(result.metadata!);
@@ -452,14 +510,11 @@ class AgentMessagingService {
       activeTask.onTaskFinished?.call();
     } finally {
       flushHelper.cancel();
-      final removed = _activeTasks.remove(rec.channelId);
-      if (removed != null) {
-        updateTypingAgentIds();
-        releaseForegroundTask(removed.agentName);
-        if (!removed.dbSaveCompleter.isCompleted) {
-          removed.dbSaveCompleter.complete();
-        }
-      }
+      // 恢复出来的回合可能已被「主机 idle」收口腾空槽位，随后用户又发了
+      // 下一轮占用同一个 channelId。ctx 持有的是本回合自己的 activeTask，
+      // finishRestoredDmTurn 用 identical 判断，不会摘掉新任务、也不会
+      // 绕过 Expando 重复释放前台。
+      finishRestoredDmTurn(rec.channelId, activeTask);
     }
   }
 
@@ -484,6 +539,128 @@ class AgentMessagingService {
   void _holdDeferredActiveTask(String channelId, ActiveTask task) {
     if (channelId.isEmpty) return;
     _deferredActiveTasks.putIfAbsent(channelId, () => <ActiveTask>[]).add(task);
+  }
+
+  /// 主机明确 idle / 恢复票据收口时，把排队（deferred）回合的前台占用也放掉。
+  ///
+  /// 这些任务在发送时已经 `acquireTask`，但故意没进 `_activeTasks`（那张表只
+  /// 放「当前正在跑的那一轮」），所以只收活跃表时 Android 前台服务的引用
+  /// 计数仍归不了零、状态栏图标继续挂着。原本只有发送 Future 返回时的
+  /// `_dropHeldTask` 会释放；live 终态帧丢失时那条路径永远不来。
+  int settleDeferredForegroundTasks({
+    required bool Function(String channelId, ActiveTask task) shouldSettle,
+  }) {
+    var settled = 0;
+    for (final entry in _deferredActiveTasks.entries.toList()) {
+      final channelId = entry.key;
+      final kept = <ActiveTask>[];
+      for (final task in entry.value) {
+        if (task.isComplete || !shouldSettle(channelId, task)) {
+          kept.add(task);
+          continue;
+        }
+        task.isComplete = true;
+        task.detachUI();
+        // 逐任务隔离：一条收口失败不能让同队列后面的任务永远留在挂起表。
+        // 不补偿二次 release：releaseDmForegroundOnce 是「成功后才置位」，
+        // 抛错时标记未置；这里再直调一次会让前台计数多减一次。
+        var released = true;
+        try {
+          releaseDmForegroundOnce(task, releaseForegroundTask);
+        } catch (e) {
+          released = false;
+          LoggerService().warning(
+            'settle deferred foreground failed channel=$channelId: $e',
+            tag: 'AgentMessagingService',
+          );
+        }
+        if (!task.dbSaveCompleter.isCompleted) {
+          task.dbSaveCompleter.complete();
+        }
+        // 排队回合也可能已经收过 chunk、flush 出过 `status:streaming` 半成品
+        // 行；不删会和后续 durable message.created 变成两条气泡。
+        // deletePartial 同时 cancel 掉还在排队的 flush timer 并置空 id。
+        final deletePartial = task.deletePartial;
+        task.deletePartial = null;
+        if (deletePartial != null) {
+          unawaited(deletePartial().catchError((Object e) {
+            LoggerService().warning(
+              'delete settled deferred partial failed: $e',
+              tag: 'AgentMessagingService',
+            );
+          }));
+        }
+        // release 失败时**保留**归属表引用：后续正常终态路径
+        // （finishOwnedDmTask）还要靠它重试一次前台释放。成功时才清，
+        // 避免 send Future 永不返回留下残闭包。
+        if (released) {
+          _ownedTasksByUserMessageId.remove(task.userMessageId);
+        }
+        settled++;
+      }
+      if (kept.isEmpty) {
+        _deferredActiveTasks.remove(channelId);
+      } else {
+        _deferredActiveTasks[channelId] = kept;
+      }
+    }
+    return settled;
+  }
+
+  /// 测试 seam：把一条任务放进排队表，供收口链路的集成测试使用。
+  /// 不标 `@visibleForTesting`：组合根 `ChatService` 的测试 seam 会转调它，
+  /// 从生产库调用标了注解的成员会触发 analyzer 的 invalid_use 告警。
+  void debugHoldDeferredTask(String channelId, ActiveTask task) =>
+      _holdDeferredActiveTask(channelId, task);
+
+  /// 测试 seam：恢复回合的 ctx 是否仍持有自己的 ActiveTask。用来验证
+  /// 「主机 idle 收口摘掉 `_activeTasks` 槽位后，最终落库 / completion 不会
+  /// 因为重取表拿到 null 而整条丢掉」。
+  @visibleForTesting
+  ActiveTask? debugRestoredCtxTaskFor(String requestId) =>
+      _restoredPeerCtx[requestId]?.activeTask;
+
+  /// 测试 seam：清空排队表与归属表，用例之间隔离。
+  void debugClearDeferredTasks() {
+    _deferredActiveTasks.clear();
+    _ownedTasksByUserMessageId.clear();
+  }
+
+  /// 构造一条从磁盘 inflight 行恢复出来的任务。
+  ///
+  /// 保留记录里的原发送时刻：否则恢复出的回合会被「任务创建于 idle 信号
+  /// 之前」判据当成重启瞬间刚发的消息，主机 idle 时也收不掉，typing 与前台
+  /// 服务图标在冷启动后被重新点亮。
+  /// 这是 [restorePeerInflightTurns] 的生产路径，不标 `@visibleForTesting`。
+  static ActiveTask buildRestoredDmTask({
+    required PeerInflightTurnRecord rec,
+    required String agentId,
+    required String agentName,
+  }) =>
+      ActiveTask(
+        taskId: rec.requestId,
+        agentId: agentId,
+        agentName: agentName,
+        channelId: rec.channelId,
+        userMessageId: rec.userMessageId,
+        userId: rec.userId,
+        userName: rec.userName,
+        startedAtMs: rec.startedAtMs > 0 ? rec.startedAtMs : null,
+      );
+
+  /// 收口一条恢复出来的回合：只动自己持有的 [task]，绝不摘掉槽位上已被
+  /// 用户下一轮占用的任务，也不绕过 Expando 幂等标记重复释放前台。
+  void finishRestoredDmTurn(String channelId, ActiveTask task) {
+    final current = _activeTasks[channelId];
+    if (identical(current, task)) {
+      _activeTasks.remove(channelId);
+      updateTypingAgentIds();
+    }
+    task.isComplete = true;
+    releaseDmForegroundOnce(task, releaseForegroundTask);
+    if (!task.dbSaveCompleter.isCompleted) {
+      task.dbSaveCompleter.complete();
+    }
   }
 
   /// 排队回合真正开跑（App 收到它的第一个帧）时，把属于该回合的那条提成
@@ -1382,6 +1559,9 @@ class AgentMessagingService {
           });
         },
         onChunk: (chunk) {
+          // 任何入站帧都要刷新活动时刻：主机复位兜底靠它区分「正在收 chunk」
+          // 和「终态帧丢了、任务永久挂着」。
+          activeTask.markActivity();
           final answerDelta = splitter.onChunk(chunk);
           if (answerDelta.isNotEmpty) {
             activeTask.accumulatedContent += answerDelta;
@@ -1490,6 +1670,27 @@ class AgentMessagingService {
         resultContent: result.content,
         wasCancelled: wasCancelled,
       );
+
+      // 主机 idle 收口（live done 丢了）且 durable 终稿还没落地：绝不能
+      // 把空 content 兜底成 "Task completed" 空气泡——之后到达的更短
+      // durable 正文会被长度规则盖不回来。删掉 streaming 占位后直接返回，
+      // 正文交给 durable message.created / 恢复票据。
+      if (result.metadata?['host_idle'] == true &&
+          content.isEmpty &&
+          activeTask.accumulatedContent.isEmpty) {
+        await flushHelper.deletePartial();
+        DiagnosticLogService.instance.record(
+          level: DiagLevel.info,
+          event: 'turn.finished',
+          message: 'host idle settled turn without local final text',
+          requestId: peerRequestId,
+          channelId: effectiveChannelId.isNotEmpty ? effectiveChannelId : null,
+          sessionId: peerSessionId,
+          messageId: userMessage.id,
+          traceId: traceId,
+        );
+        return null;
+      }
 
       // 提问转入回合外等待：这一轮没有任何正文，不能把「用户还没回答」
       // 写成一条 "Task completed"。已经流出去的正文照旧保留。
@@ -1738,9 +1939,17 @@ class AgentMessagingService {
         flush?.schedule();
       }
 
-      final ({String text, String? agentMessageId}) result;
+      final ({String text, String? agentMessageId, bool hostIdle}) result;
       try {
         result = await PouchTurnRelay.instance.forwardDm(
+          onRequestStarted: (requestId) {
+            if (task == null) return;
+            // 主机 idle 精确认领就靠这个 id；relay 内部生成，必须在发帧前
+            // 回填，否则惜宝主链丢 live done 后永远收不掉 typing / FGS。
+            final merged = Map<String, dynamic>.from(task.metadata ?? {});
+            merged['request_id'] = requestId;
+            task.metadata = merged;
+          },
           hostPeerId: route.hostPeerId!,
           agentId: relaysHostSheTurn(agent)
               ? hostSheTurnAgentId(agent)
@@ -1788,6 +1997,12 @@ class AgentMessagingService {
         },
       );
       await flush?.deletePartial();
+      // 主机 idle 收口（live done 丢了）没有终稿：durable message.created
+      // 会落完整回复，恢复票据兜底。这里绝不能拿空 content 存一条随机
+      // UUID 的空气泡，否则和 durable 正文变成两条。
+      if (result.hostIdle) {
+        return null;
+      }
       final progressMeta = splitter.finalProgressMetadata();
       final agentResponse = Message(
         id: result.agentMessageId ?? _uuid.v4(),

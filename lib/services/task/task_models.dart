@@ -32,7 +32,10 @@ class ActiveTask {
   String? errorMessage;
 
   /// Timestamp when this task was created.
-  final int startedAtMs = DateTime.now().millisecondsSinceEpoch;
+  ///
+  /// 冷启动 hydration 会传入磁盘记录里的原始发送时刻：否则恢复出来的回合
+  /// 会被「任务年龄」判据当成刚创建的任务，永远等不到收口。
+  final int startedAtMs;
 
   /// 最近一次收到该任务入站帧的时间（ms）。停滞看门狗用它判定「连接存活但
   /// 回合无输出」，超时后调 `agent.taskResume` 补拉。任何带 task_id 的通知
@@ -119,6 +122,12 @@ class ActiveTask {
   /// Called when the task finishes (complete or error) so the UI can refresh.
   void Function()? onTaskFinished;
 
+  /// 主机权威终态收口时删掉 `status: streaming` 半成品行。由
+  /// `StreamingFlushHelper` 在构造时注入：它会同时 cancel 掉还在排队的 flush
+  /// timer 并清空 [partialMessageId]，只删 DB 行会让 timer 把行写回来。
+  /// 不是 UI 回调，[detachUI] 不清它（聊天页关着也要能收口）。
+  Future<void> Function()? deletePartial;
+
   ActiveTask({
     required this.taskId,
     required this.agentId,
@@ -127,7 +136,8 @@ class ActiveTask {
     required this.userMessageId,
     required this.userId,
     required this.userName,
-  });
+    int? startedAtMs,
+  }) : startedAtMs = startedAtMs ?? DateTime.now().millisecondsSinceEpoch;
 
   /// Determine if streaming content should be flushed based on time/content accumulation.
   ///

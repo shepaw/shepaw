@@ -2043,6 +2043,10 @@ class _PendingRequest {
   /// agent_done payload held until [openApprovals] reaches zero.
   Map<String, dynamic>? bufferedDone;
 
+  /// 主机 idle 收口时合成的 bufferedDone：若终态 reason 是明确失败，答卡
+  /// 归零后必须走 `_onError` 而不是把合成 done 当成成功。
+  String? bufferedDoneFailureReason;
+
   /// 已接收 chunk 内容的累计长度（UTF-16 码元，与 hub 的 accumulated 对齐）。
   /// resume_req 的 known_content_length 即取此值。
   int receivedLength = 0;
@@ -3447,6 +3451,18 @@ class PeerAgentClientService {
     await _finishRecovery(ticket, recovered: recovered);
   }
 
+  /// 测试 seam：直接向广播流投一个恢复票据事件，验证组合根订阅 →
+  /// `ChatService.settleRecoveryTurn` 的完整链路（不必落票据到 DB）。
+  @visibleForTesting
+  void debugEmitRecoveryEvent(PeerTurnRecoveryEvent event) {
+    if (!_recoveryController.isClosed) _recoveryController.add(event);
+  }
+
+  /// 测试 seam：截获 inflight 行的删除调用，让单测能断言磁盘清理路径，
+  /// 而不必起 SharedPreferences / sqflite 平台通道。
+  @visibleForTesting
+  List<String>? debugDeletedInflightIds;
+
   @visibleForTesting
   void debugClearRecoveryForTest() {
     _recoveryTickets.clear();
@@ -3455,6 +3471,48 @@ class PeerAgentClientService {
     _recoveryFinishing.clear();
     _recoveryCancelled.clear();
     _handoffCancelled.clear();
+  }
+
+  /// 测试 seam：给已 seed 的在途回合挂一张「未答审批卡」，并可选缓冲一条
+  /// live done，用来验证主机 idle 收口不会绕过 openApprovals 门。
+  @visibleForTesting
+  void debugSeedApprovalGate(
+    String requestId, {
+    int openApprovals = 1,
+    bool bufferedDone = false,
+  }) {
+    final p = _pending[requestId];
+    if (p == null) return;
+    p.openApprovals = openApprovals;
+    if (bufferedDone) {
+      p.bufferedDone = <String, dynamic>{
+        'request_id': requestId,
+        'content': 'buffered answer',
+      };
+    }
+  }
+
+  @visibleForTesting
+  bool debugPendingExists(String requestId) => _pending.containsKey(requestId);
+
+  /// 测试 seam：模拟最后一张审批卡答完（openApprovals 归零），走真实的
+  /// `_tryCompleteBufferedDone`。用来验证主机 idle 合成的 bufferedDone 在答卡
+  /// 后确实带 host_idle 标记、且失败 reason 走错误终态。
+  @visibleForTesting
+  void debugResolveApprovals(String requestId) {
+    final p = _pending[requestId];
+    if (p == null) return;
+    p.openApprovals = 0;
+    _tryCompleteBufferedDone(requestId);
+  }
+
+  /// 测试 seam：清掉 debugSeedPendingTurn 造的在途回合，避免单例在用例
+  /// 之间串状态。不 complete completer（那条 Future 本来就没人 await 了）。
+  @visibleForTesting
+  void debugClearPendingForTest() {
+    _pending.clear();
+    _requestAgents.clear();
+    debugDeletedInflightIds = null;
   }
 
   /// 单测里替代 sqflite：返回 false 可以验证「落盘失败必须退回普通失败」。
@@ -3555,6 +3613,12 @@ class PeerAgentClientService {
 
   void _clearPersistedTurn(String requestId) {
     _persistTimers.remove(requestId)?.cancel();
+    final recorded = debugDeletedInflightIds;
+    if (recorded != null) {
+      // 单测注入：只需证明「这一轮调用了删除」，不必碰平台通道。
+      recorded.add(requestId);
+      return;
+    }
     unawaited(_storage.deleteInflightTurn(requestId).catchError((Object e) {
       // 与 _persistTurnNow 对齐：持久化清理失败不影响内存态已完成的取消。
       _log.debug('clear persisted inflight $requestId failed: $e', tag: _tag);
@@ -11506,9 +11570,129 @@ class PeerAgentClientService {
     ));
   }
 
+  /// 主机 `session.state` 明确宣告这些 request 已终态（live 的 `agent_done`
+  /// 断线丢了）：把还挂着的 `sendChat` / `awaitPendingTurn` Future 收口。
+  ///
+  /// 这是「会话结束了还显示正在输入」的根因闭环，而不是另造一条落库路径：
+  /// Future 返回后 `_sendViaPeerProtocol` / `_awaitRestoredPeerTurn` 会照常
+  /// 跑 `deletePartial` → `buildPeerFinalContent` → 去重落库 →
+  /// `_emitCompletion`，`DispatchService` 的编排闭环也跟着恢复。
+  ///
+  /// [terminalReasons] 是 turnId → 主机 `last_terminal.reason`。主机 reason
+  /// 是任意透传字符串（实测全集：`end_turn` / `deferred` / `cancelled` /
+  /// `error` / `lost` / `node_offline` / `timeout` / `timeout_hard` /
+  /// `timeout_idle`），只有 `end_turn` 与 `deferred` 是「正常收束」，其余一律
+  /// 按失败终态处理，绝不能合成成功 done 写出「Task completed」：
+  /// - `end_turn`（以及空串 / 老主机缺省）：正常 done；
+  /// - `deferred`：带 `deferred:true`，让发送路径跳过空回复；
+  /// - 其余：走 `_onError` 错误终态，语义与 live `agent_error` 一致。
+  ///
+  /// **审批门**：`p.openApprovals > 0` 时不能碰 pending。`_onDone` 会把 live
+  /// done 缓冲在 `p.bufferedDone` 等用户答卡；这里若直接 `_finishPending` /
+  /// `_onError` 会删 pending、清磁盘行并 `_closeCardsOfRequest` 关掉还没答的
+  /// 卡，用户作答再也回不来。UI 侧（typing / 前台 / partial）已由
+  /// `ChatService._settleDmTasks` 清掉，这一轮的 Future 交给审批卡自己收尾。
+  Future<int> settleInflightTurnsForHostIdle(
+      Map<String, String> terminalReasons) async {
+    var settled = 0;
+    for (final entry in terminalReasons.entries) {
+      final rid = entry.key;
+      if (rid.isEmpty) continue;
+      final p = _pending[rid];
+      if (p == null || p.completer.isCompleted) {
+        // pending 已被 live 终态路径收掉、或根本没在本机登记（冷启动前
+        // 的孤儿行）：磁盘行仍可能残留，幂等清一次。
+        _clearPersistedTurn(rid);
+        continue;
+      }
+      // durable `message.created` 用 request id 当助手消息 id。主机终稿若已
+      // 落地，直接读它作为 content；绝不拿空的 `p.answerContent` 让发送路径
+      // 兜底成「Task completed」空气泡（后续更短的 durable 正文会因长度
+      // 规则盖不回来）。读不到时带 host_idle 标记让发送路径跳过落库，正文
+      // 交给稍后到达的 durable 行 / 恢复票据。
+      var durableContent = '';
+      if (getIt.isRegistered<LocalDatabaseService>()) {
+        try {
+          final row = await _db.getMessageById(peerhistAgentMessageId(rid));
+          final text = row?['content'];
+          if (text is String) durableContent = text;
+        } catch (e) {
+          _log.debug('read durable reply for $rid failed: $e', tag: _tag);
+        }
+      }
+      final content = durableContent.isNotEmpty
+          ? durableContent
+          : p.answerContent;
+      final hasFinalText = content.isNotEmpty;
+      if (p.openApprovals > 0) {
+        // 卡还在等人答，不动 pending / 磁盘行 / 卡。但 live done 丢失时
+        // p.bufferedDone 是空的：答卡归零后 `_tryCompleteBufferedDone` 会直接
+        // 返回，send Future 与派发编排要等 30 分看门狗。这里按主机终态合成
+        // bufferedDone，让审批归零时照常收口（同样不许凭空造正文）。
+        if (p.bufferedDone == null) {
+          final reason = entry.value;
+          // `_finishPending` 只把 `data['metadata']` 透给 PeerChatResult，
+          // 顶层字段会丢；host_idle 必须进 metadata 才能让发送路径跳过
+          // 「Task completed」空气泡。
+          p.bufferedDone = <String, dynamic>{
+            'request_id': rid,
+            'content': content,
+            if (reason == 'deferred') 'deferred': true,
+            'metadata': <String, dynamic>{
+              if (!hasFinalText) 'host_idle': true,
+            },
+          };
+          if (isHostTerminalFailure(reason)) {
+            p.bufferedDoneFailureReason = reason;
+          }
+        }
+        _log.info(
+          'host idle: keep pending turn $rid (openApprovals='
+          '${p.openApprovals}, bufferedDone synthesized)',
+          tag: _tag,
+        );
+        continue;
+      }
+      final reason = entry.value;
+      _log.info('host idle: finishing inflight turn $rid reason=$reason '
+          'hasFinalText=$hasFinalText', tag: _tag);
+      if (isHostTerminalFailure(reason)) {
+        // 明确失败集合：cancelled / error / lost / node_offline /
+        // hub_restart / superseded / timeout*。与 live `agent_error` 走同一错误闭环。
+        _onError({
+          'request_id': rid,
+          'message': reason == 'cancelled' ? '回合已取消' : '主机回合结束：$reason',
+        });
+      } else {
+        // 其余一律正常终态：end_turn / deferred / reply_settle /
+        // timeout_explained / cursor_notice / timeout_idle / 未来新增带正文的
+        // agent_done。不能因为「不在白名单」就把成功回合写成错误系统消息。
+        // 没有终稿时 host_idle:true 让发送路径跳过落库，不写空气泡。
+        _finishPending(rid, {
+          'content': content,
+          if (reason == 'deferred') 'deferred': true,
+          if (!hasFinalText) 'metadata': <String, dynamic>{'host_idle': true},
+        });
+      }
+      settled++;
+    }
+    return settled;
+  }
+
   void _tryCompleteBufferedDone(String requestId) {
     final p = _pending[requestId];
     if (p == null || p.openApprovals > 0 || p.bufferedDone == null) return;
+    final failure = p.bufferedDoneFailureReason;
+    p.bufferedDoneFailureReason = null;
+    if (failure != null) {
+      // 主机 idle 宣告的失败终态：答卡归零后仍走错误闭环，不能因为
+      // bufferedDone 是合成 done 就把 error / cancelled 当成功。
+      _onError({
+        'request_id': requestId,
+        'message': failure == 'cancelled' ? '回合已取消' : '主机回合结束：$failure',
+      });
+      return;
+    }
     _finishPending(requestId, p.bufferedDone!);
   }
 
