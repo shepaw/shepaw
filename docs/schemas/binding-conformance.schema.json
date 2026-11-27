@@ -74,6 +74,16 @@
           "required": ["expectError"],
           "not": { "required": ["expect"] }
         }
+      ],
+      "allOf": [
+        {
+          "description": "template: true 是字符串类型属性的模板，expect（若有）必须是字符串；非 template 是作为值使用的单个 ${...} 表达式。",
+          "if": { "required": ["template"] },
+          "then": { "properties": { "expect": { "type": "string" } } },
+          "else": {
+            "properties": { "expr": { "pattern": "^\\$\\{[\\s\\S]*\\}$" } }
+          }
+        }
       ]
     },
     "limits": {
