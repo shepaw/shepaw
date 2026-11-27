@@ -10,6 +10,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/services/miniapp/miniapp_binding_eval.dart';
+import 'package:shepaw/services/miniapp/miniapp_runtime_types.dart';
 
 void main() {
   test('binding-conformance 全部用例与槽位分类', () {
@@ -53,7 +54,7 @@ void main() {
           failures.add('$name: 期望 $expectedError，得到 ${jsonEncode(result)}');
           continue;
         }
-        if (!miniAppJsonEqualsForTest(result, testCase['expect'])) {
+        if (!miniAppJsonEquals(result, testCase['expect'])) {
           failures.add(
             '$name: 期望 ${jsonEncode(testCase['expect'])}，'
             '得到 ${jsonEncode(result)}',
@@ -101,27 +102,4 @@ int? _intValue(Object? value) {
   if (value is int) return value;
   if (value is num) return value.toInt();
   return null;
-}
-
-/// 对象键无关、数字按 double 比较的深比较。
-bool miniAppJsonEqualsForTest(Object? left, Object? right) {
-  if (left is num && right is num) {
-    return left.toDouble() == right.toDouble();
-  }
-  if (left is List && right is List) {
-    if (left.length != right.length) return false;
-    for (var i = 0; i < left.length; i += 1) {
-      if (!miniAppJsonEqualsForTest(left[i], right[i])) return false;
-    }
-    return true;
-  }
-  if (left is Map && right is Map) {
-    if (left.length != right.length) return false;
-    for (final entry in left.entries) {
-      if (!right.containsKey(entry.key)) return false;
-      if (!miniAppJsonEqualsForTest(entry.value, right[entry.key])) return false;
-    }
-    return true;
-  }
-  return left == right;
 }

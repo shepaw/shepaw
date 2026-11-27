@@ -61,6 +61,17 @@ void main() {
       );
     });
 
+    test('缺失路径与 JSON null 严格不相等', () {
+      final result = evalMiniAppBinding(
+        r'${state.missing == state.value}',
+        const <String, Object?>{
+          'state': <String, Object?>{'value': null},
+        },
+        scope: MiniAppBindingScope.local,
+      );
+      expect(result, isFalse);
+    });
+
     test('槽位分类 path / local / host', () {
       expect(
         classifyMiniAppBinding(r'${state.a}'),
@@ -218,6 +229,64 @@ void main() {
       expect(second.replayed, isTrue);
       expect(second.effects, isEmpty);
       expect(second.committed, isFalse);
+    });
+
+    test('renderPatch 可以把节点替换成标量', () {
+      final runtime = MiniAppRuntime(
+        config: const MiniAppRuntimeConfig(
+          rootPage: 'home',
+          pages: <String, MiniAppPageDef>{
+            'home': MiniAppPageDef(
+              tree: <String, Object?>{
+                'type': 'column',
+                'children': <Object?>[
+                  <String, Object?>{'type': 'text', 'id': 'n2'},
+                ],
+              },
+            ),
+          },
+        ),
+        executor: MockMiniAppHostExecutor(<String, MiniAppHostOutcome>{
+          'r1': const MiniAppHostOutcome(
+            statePatch: <String, Object?>{'x': 1},
+            renderPatch: MiniAppRenderPatch(
+              baseRevision: 0,
+              nodes: <String, Object?>{'n2': 42},
+            ),
+          ),
+        }),
+      );
+      final output = runtime.applyEvent(
+        const MiniAppInvokeEvent(action: 'x', requestId: 'r1'),
+      );
+      final tree = output.snapshot.tree! as Map;
+      expect((tree['children']! as List).first, 42);
+    });
+
+    test('根节点被替换成 null 时 tree 是 null 而不是空对象', () {
+      final runtime = MiniAppRuntime(
+        config: const MiniAppRuntimeConfig(
+          rootPage: 'home',
+          pages: <String, MiniAppPageDef>{
+            'home': MiniAppPageDef(
+              tree: <String, Object?>{'id': 'n1', 'type': 'text'},
+            ),
+          },
+        ),
+        executor: MockMiniAppHostExecutor(<String, MiniAppHostOutcome>{
+          'r1': const MiniAppHostOutcome(
+            statePatch: <String, Object?>{'x': 1},
+            renderPatch: MiniAppRenderPatch(
+              baseRevision: 0,
+              nodes: <String, Object?>{'n1': null},
+            ),
+          ),
+        }),
+      );
+      final output = runtime.applyEvent(
+        const MiniAppInvokeEvent(action: 'x', requestId: 'r1'),
+      );
+      expect(output.snapshot.tree, isNull);
     });
   });
 }

@@ -27,6 +27,7 @@ class _PageInstance {
     required this.state,
     required this.derived,
     required this.tree,
+    required this.hasTree,
     required this.bindings,
     required this.list,
     required this.revision,
@@ -36,7 +37,11 @@ class _PageInstance {
   final String pageId;
   Map<String, Object?> state;
   Map<String, Object?> derived;
-  final Object? tree;
+
+  /// 编译树。`renderPatch` 可能把节点（包括根）替换成任意 JSON 值，
+  /// 所以这里可写；`null` 只有在 [hasTree] 为 false 时才表示「页面没有树」。
+  Object? tree;
+  final bool hasTree;
   final Map<String, MiniAppBinding> bindings;
   final MiniAppListSpec? list;
   int revision;
@@ -385,11 +390,8 @@ class MiniAppRuntime {
         }
       }
       final renderPatch = outcome.renderPatch;
-      if (renderPatch != null) {
-        final tree = _stack[top].tree;
-        if (tree != null) {
-          _replaceNodes(tree, renderPatch.nodes);
-        }
+      if (renderPatch != null && _stack[top].hasTree) {
+        _stack[top].tree = _replaceNodes(_stack[top].tree, renderPatch.nodes);
       }
     }
     if (keys.isNotEmpty && !_resyncList(top)) {
@@ -603,6 +605,7 @@ class MiniAppRuntime {
       state: state,
       derived: Map<String, Object?>.of(def.derived),
       tree: def.tree == null ? null : _deepCopy(def.tree),
+      hasTree: def.tree != null,
       bindings: def.bindings,
       list: def.list,
       revision: revision,
@@ -745,9 +748,13 @@ class _Mounted {
 // ---------------------------------------------------------------------------
 
 Object? _resolvedTree(_PageInstance instance) {
-  final tree = instance.tree;
-  if (tree == null) return <String, Object?>{};
-  return _resolveTree(tree, instance.bindings, instance.state, instance.derived);
+  if (!instance.hasTree) return <String, Object?>{};
+  return _resolveTree(
+    instance.tree,
+    instance.bindings,
+    instance.state,
+    instance.derived,
+  );
 }
 
 Object? _resolveTree(
@@ -803,29 +810,35 @@ Object? _evalSlot(
   }
 }
 
-void _replaceNodes(Object? tree, Map<String, Object?> nodes) {
-  nodes.forEach((key, replacement) {
-    _replaceNode(tree, key, replacement);
-  });
+/// 按节点 id / `$slot` 定位并替换子树。替换值可以是任意 JSON 值，
+/// 包括标量与 `null`（与 Rust `replace_node` 的 `*node = replacement` 一致）。
+/// 主机侧 `serde_json::Map` 未启用 `preserve_order`，键按字典序应用。
+Object? _replaceNodes(Object? tree, Map<String, Object?> nodes) {
+  var out = tree;
+  final keys = nodes.keys.toList()..sort();
+  for (final key in keys) {
+    out = _replaceNode(out, key, nodes[key]);
+  }
+  return out;
 }
 
-void _replaceNode(Object? node, String key, Object? replacement) {
+Object? _replaceNode(Object? node, String key, Object? replacement) {
   if (_nodeMatches(node, key)) {
-    if (node is Map) {
-      node.clear();
-      node.addAll(replacement is Map ? replacement : const <String, Object?>{});
-    }
-    return;
+    return replacement;
   }
   if (node is Map) {
-    for (final key in node.keys.toList()) {
-      _replaceNode(node[key], key, replacement);
-    }
-  } else if (node is List) {
-    for (final child in node) {
-      _replaceNode(child, key, replacement);
-    }
+    final out = <String, Object?>{};
+    node.forEach((childKey, child) {
+      out[childKey.toString()] = _replaceNode(child, key, replacement);
+    });
+    return out;
   }
+  if (node is List) {
+    return node
+        .map<Object?>((child) => _replaceNode(child, key, replacement))
+        .toList();
+  }
+  return node;
 }
 
 bool _nodeMatches(Object? node, String key) {

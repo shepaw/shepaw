@@ -361,7 +361,8 @@ Object? _numJson(double number) {
   if (!number.isFinite) return null;
   if (number == 0.0) return 0;
   if (number == number.truncateToDouble()) {
-    if (number > 0 && number < 18446744073709551616.0) return number.toInt();
+    // Dart int 是有符号 64 位；超出范围时留在 double，避免 toInt 截断。
+    if (number > 0 && number < 9223372036854775808.0) return number.toInt();
     if (number < 0 && number >= -9223372036854775808.0) return number.toInt();
   }
   return number;
@@ -453,6 +454,10 @@ bool _isInt(double number) {
 }
 
 /// 标量严格相等。对象 / 数组返回类型错误，不做深比较。
+///
+/// 缺失路径（`Undef`）与 JSON `null` 是**不同**的值：`state.missing ==
+/// state.null` 为 `false`（与 Rust `strict_eq` 一致）。`??` / `coalesce`
+/// 才把两者都当作空。
 bool _strictEquals(_Val left, _Val right) {
   if (left.kind == _ValKind.array ||
       left.kind == _ValKind.object ||
@@ -460,9 +465,19 @@ bool _strictEquals(_Val left, _Val right) {
       right.kind == _ValKind.object) {
     throw _ty('对象或数组不能比较');
   }
-  if (left.isNullish && right.isNullish) return true;
   if (left.kind != right.kind) return false;
-  return left.value == right.value;
+  switch (left.kind) {
+    case _ValKind.undef:
+    case _ValKind.nul:
+      return true;
+    case _ValKind.boolean:
+    case _ValKind.number:
+    case _ValKind.string:
+      return left.value == right.value;
+    case _ValKind.array:
+    case _ValKind.object:
+      throw _ty('对象或数组不能比较');
+  }
 }
 
 double _expectNumber(_Val value, String what) {
@@ -813,8 +828,6 @@ class _Source {
 }
 
 class _Parser {
-  _Parser(this._tokens) : _maxNodes = 0;
-
   _Parser._(this._tokens, this._maxNodes);
 
   static ({_Expr expr, int usedNodes}) parse(String source, int maxNodes) {
