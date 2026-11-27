@@ -544,6 +544,11 @@ class InstructionSetService {
     }
   }
 
+  void resetForPouchSwitch() {
+    debugResetLegacyMigration();
+    _revision++;
+  }
+
   /// 测试用：新的内存袋子要重新走一次旧数据迁移与内置指令播种。
   @visibleForTesting
   void debugResetLegacyMigration() {

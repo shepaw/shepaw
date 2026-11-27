@@ -12,6 +12,7 @@ import '../storage/pouch_catalog.dart';
 import '../storage/pouch_credential_store.dart';
 import '../storage/pouch_session.dart';
 import '../storage/pouch_grant.dart';
+import '../storage/pouch_context_switcher.dart';
 import '../storage/pouch_login.dart';
 import '../storage/pouch_login_client.dart';
 import '../storage/pouch_login_keeper.dart';
@@ -58,7 +59,7 @@ class GateDeps {
   })? inviteLogin;
 
   final Future<void> Function(PouchSession session) persist;
-  final void Function(PouchSession session) installChannel;
+  final PouchSessionInstall installChannel;
 
   /// `redial` 为真时先断开再连，用来清掉息屏留下的半开连接。
   final Future<void> Function(PairedPeer peer, {required bool redial}) connect;
@@ -110,7 +111,7 @@ class GateDeps {
           await PouchSessionStore(await PouchSessionStore.appFile())
               .save(session);
         },
-        installChannel: PouchChannel.install,
+        installChannel: PouchContextSwitcher.install,
         connect: (peer, {required bool redial}) async {
           // 本机主机走 attach：顺手把地址收回环，旧端口一起修好。
           final cli = await CliHost.detect();

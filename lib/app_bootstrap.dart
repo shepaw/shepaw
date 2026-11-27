@@ -28,6 +28,8 @@ import 'peer/services/hub_event_client.dart';
 import 'peer/services/hub_group_registry.dart';
 import 'peer/services/peer_agent_client_service.dart';
 import 'peer/pouch_duties.dart';
+import 'storage/pouch_isolation_migration.dart';
+import 'storage/pouch_context_switcher.dart';
 import 'storage/pouch_login.dart';
 import 'storage/pouch_login_keeper.dart';
 import 'storage/pouch_role.dart';
@@ -114,6 +116,7 @@ class AppBootstrap {
     // App 不是储物袋主机。身份在登录的那只袋子里。
     // 登录态还在时先装上通道密钥，后面的重连才会用 token 密封业务帧。
     PouchDutyState.bind(const PouchRole.absent());
+    await PouchIsolationMigration.copyDevicePeers();
     await _restorePouchLogin();
     await _initializeLocalStorage();
     // 进程被杀后恢复在途回合时，[AgentMessagingService] 会 acquireTask 拉起
@@ -219,9 +222,10 @@ class AppBootstrap {
       final session = await PouchSessionStore.readActive();
       if (session != null &&
           session.isLoggedIn(DateTime.now().millisecondsSinceEpoch)) {
-        PouchChannel.install(session);
+        await PouchContextSwitcher.install(session);
         _log.info('Pouch login restored for ${session.pouchId}', tag: 'App');
       } else {
+        await PouchContextSwitcher.release();
         PouchChannel.clear();
       }
     } catch (e) {
@@ -277,6 +281,7 @@ class AppBootstrap {
         getIt<HubGroupRegistry>().start();
       }
       await StoreService.instance.start();
+      PouchContextSwitcher.markRuntimeReady();
       _log.info('P2P client started', tag: 'App');
     } catch (e) {
       _log.error('P2P connection manager start failed', tag: 'App', error: e);

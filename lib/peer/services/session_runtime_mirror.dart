@@ -1100,6 +1100,24 @@ class SessionRuntimeMirror {
     }
   }
 
+  /// 换袋子时清掉上一只主机的会话快照，但不拆掉 [changes]（界面还拿着它）。
+  void resetForPouchSwitch() {
+    _flowLastActivity.clear();
+    _cancelFlowSweep();
+    _flowWatermarks.clear();
+    _retiredFlowTurns.clear();
+    _terminalTurnIds.clear();
+    _terminalReasons.clear();
+    _seenTurnIds.clear();
+    _pendingHostIdle.clear();
+    _epoch = null;
+    for (final entry in _notifiers.entries) {
+      entry.value.value = SessionState.empty(entry.key);
+    }
+    _notifiers.clear();
+    changes.value++;
+  }
+
   void dispose() {
     _flowLastActivity.clear();
     _cancelFlowSweep();

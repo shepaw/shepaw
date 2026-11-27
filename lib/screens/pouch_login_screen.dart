@@ -17,6 +17,7 @@ import '../services/cli_host.dart';
 import '../services/local_user_identity.dart';
 import '../services/logger_service.dart';
 import '../storage/pouch_catalog.dart';
+import '../storage/pouch_context_switcher.dart';
 import '../storage/pouch_login.dart';
 import '../storage/pouch_login_client.dart';
 import '../storage/pouch_login_keeper.dart';
@@ -411,7 +412,7 @@ class _PouchLoginScreenState extends State<PouchLoginScreen> {
         expiresAtMs: grant.expiresAtMs,
       );
       await PouchSessionStore(await PouchSessionStore.appFile()).save(session);
-      PouchChannel.install(session);
+      await PouchContextSwitcher.install(session);
       // 手动登录不走 keeper 的重登成功分支，提示条要在这里收起来。
       PouchLoginKeeper.instance.clearPasswordRequired();
       if (!mounted) return;

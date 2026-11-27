@@ -1,0 +1,146 @@
+import 'dart:async';
+
+import '../peer/pouch_turn_relay.dart';
+import '../peer/services/hub_event_client.dart';
+import '../peer/services/peer_agent_client_service.dart';
+import '../peer/services/peer_connection_manager.dart';
+import '../peer/services/peer_storage_service.dart';
+import '../peer/services/session_runtime_mirror.dart';
+import '../service_locator.dart';
+import '../services/agent_memory_db_service.dart';
+import '../services/agent_memory_store_service.dart';
+import '../services/approval/pending_approval_hub.dart';
+import '../services/chat_service.dart';
+import '../services/composer_draft_service.dart';
+import '../services/contacts_directory.dart';
+import '../services/instruction_set_service.dart';
+import '../services/jade_slip_service.dart';
+import '../services/local_database_service.dart';
+import '../services/minds_database_service.dart';
+import '../services/session/last_activated_session_store.dart';
+import '../services/she_memory_db_service.dart';
+import '../services/she_profile_database_service.dart';
+import '../services/tool_result_database_service.dart';
+import '../services/trace_database_service.dart';
+import 'pouch_isolation_migration.dart';
+import 'pouch_login.dart';
+import 'pouch_session.dart';
+import 'pouch_sqlite.dart';
+import 'store_service.dart';
+
+/// 登录、切主机、退出时把业务库、内存态和自动重连收口到当前这只袋子。
+class PouchContextSwitcher {
+  PouchContextSwitcher._();
+
+  static bool _runtimeReady = false;
+  static String? _boundPouch;
+  static Future<void>? _tail;
+
+  /// 启动流程把数据库和 P2P 服务拉起来之后调用。
+  /// 在这之前的 [adopt] 只切目录，不重启还没启动的服务。
+  static void markRuntimeReady() {
+    _runtimeReady = true;
+  }
+
+  /// 切到 [session] 的袋子，再装上通道密钥。
+  static Future<void> install(PouchSession session) async {
+    await adopt(session);
+    PouchChannel.install(session);
+  }
+
+  static Future<void> adopt(PouchSession session) =>
+      _chain(() => _adopt(session));
+
+  static Future<void> release() => _chain(_release);
+
+  static Future<void> _chain(Future<void> Function() action) {
+    final previous = _tail ?? Future<void>.value();
+    final next = previous.catchError((Object _) {}).then((_) => action());
+    _tail = next.catchError((Object _) {});
+    return next;
+  }
+
+  static Future<void> _adopt(PouchSession session) async {
+    final pouch = session.pouchId.trim();
+    final host = session.hostPeerId.trim();
+    if (pouch.isEmpty || host.isEmpty) return;
+    final changed = _boundPouch != pouch || PouchSqlite.activePouchId != pouch;
+    if (changed && _runtimeReady) {
+      await _suspend();
+      await _closeDatabases();
+    }
+    if (PouchSqlite.activePouchId != pouch) {
+      PouchSqlite.setActivePouchId(pouch);
+    }
+    if (changed) {
+      await PouchIsolationMigration.adopt(pouchId: pouch, hostPeerId: host);
+    }
+    _boundPouch = pouch;
+    await PeerConnectionManager.instance.setActiveHostPeerId(host);
+    if (changed && _runtimeReady) await _resume();
+  }
+
+  static Future<void> _release() async {
+    if (_runtimeReady) await _suspend();
+    await _closeDatabases();
+    PouchSqlite.setActivePouchId(null);
+    _boundPouch = null;
+    await PeerConnectionManager.instance.setActiveHostPeerId(null);
+  }
+
+  static Future<void> _suspend() async {
+    final drafts = getIt.isRegistered<ComposerDraftService>()
+        ? getIt<ComposerDraftService>()
+        : null;
+    if (drafts != null) {
+      try {
+        await drafts.flush();
+      } catch (_) {}
+    }
+    PeerAgentClientService.instance.stop();
+    if (getIt.isRegistered<HubEventClient>()) {
+      await getIt<HubEventClient>().dispose();
+    }
+    ChatService().resetForPouchSwitch();
+    PendingApprovalHub.instance.resetForPouchSwitch();
+    if (getIt.isRegistered<ContactsDirectory>()) {
+      getIt<ContactsDirectory>().resetForPouchSwitch();
+    }
+    JadeSlipService.instance.resetForPouchSwitch();
+    InstructionSetService.instance.resetForPouchSwitch();
+    StoreService.instance.resetScopeCache();
+    if (getIt.isRegistered<SessionRuntimeMirror>()) {
+      getIt<SessionRuntimeMirror>().resetForPouchSwitch();
+    }
+    PouchTurnRelay.instance.resetForPouchSwitch();
+    if (getIt.isRegistered<LastActivatedSessionStore>()) {
+      getIt<LastActivatedSessionStore>().resetVolatile();
+    }
+    PeerStorageService().resetPouchTables();
+  }
+
+  static Future<void> _resume() async {
+    await PeerAgentClientService.instance.start();
+    if (getIt.isRegistered<HubEventClient>()) {
+      getIt<HubEventClient>().start();
+    }
+    if (getIt.isRegistered<ComposerDraftService>()) {
+      await getIt<ComposerDraftService>().reloadForActivePouch();
+    }
+    if (getIt.isRegistered<ContactsDirectory>()) {
+      unawaited(getIt<ContactsDirectory>().refresh());
+    }
+  }
+
+  static Future<void> _closeDatabases() async {
+    await LocalDatabaseService().close();
+    await SheProfileDatabaseService().close();
+    await SheMemoryDbService.instance.close();
+    await MindsDatabaseService().close();
+    await ToolResultDatabaseService().close();
+    await TraceDatabaseService().close();
+    await AgentMemoryDbService.closeAll();
+    await AgentMemoryStoreService.closeAll();
+    PeerStorageService().resetPouchTables();
+  }
+}

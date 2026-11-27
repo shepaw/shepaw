@@ -302,6 +302,12 @@ class ContactsDirectory {
     }
   }
 
+  void resetForPouchSwitch() {
+    _rosterCache = null;
+    _agentCache = const [];
+    _emit(ContactsView.empty);
+  }
+
   Future<void> refresh() async {
     if (_refreshing) {
       _again = true;

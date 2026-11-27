@@ -155,6 +155,8 @@ class PendingApprovalHub {
     }
   }
 
+  void resetForPouchSwitch() => resetForTest();
+
   /// Test helper: clear in-memory state.
   void resetForTest() {
     _items.clear();

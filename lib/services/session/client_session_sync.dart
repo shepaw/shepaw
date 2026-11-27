@@ -1,5 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../storage/pouch_sqlite.dart';
+
 /// 主机会话列表里 ShePaw 自己的会话。这类会话权威在远端，始终同步。
 const String kSessionOriginShepaw = 'shepaw';
 
@@ -116,9 +118,11 @@ Future<bool> isClientSessionSyncEnabled(
   String? remoteAgentId,
 }) async {
   final prefs = await SharedPreferences.getInstance();
+  final pouch = PouchSqlite.activePouchId;
+  final scope = (pouch == null || pouch.isEmpty) ? '' : '$pouch:';
   for (final id in [agentId, if (remoteAgentId != null) remoteAgentId]) {
     if (id.isEmpty) continue;
-    final key = '$kClientSessionSyncDisabledPrefsPrefix$id';
+    final key = '$kClientSessionSyncDisabledPrefsPrefix$scope$id';
     if (prefs.containsKey(key)) return prefs.getBool(key) != true;
   }
   return true;
@@ -131,9 +135,14 @@ Future<void> rememberClientSessionSync({
   required bool enabled,
 }) async {
   final prefs = await SharedPreferences.getInstance();
+  final pouch = PouchSqlite.activePouchId;
+  final scope = (pouch == null || pouch.isEmpty) ? '' : '$pouch:';
   for (final id in {localAgentId, remoteAgentId}) {
     if (id.isEmpty) continue;
-    await prefs.setBool('$kClientSessionSyncDisabledPrefsPrefix$id', !enabled);
+    await prefs.setBool(
+      '$kClientSessionSyncDisabledPrefsPrefix$scope$id',
+      !enabled,
+    );
   }
 }
 

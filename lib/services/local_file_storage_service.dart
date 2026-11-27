@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'app_paths.dart';
 import 'package:path/path.dart' as path;
+
+import '../storage/pouch_sqlite.dart';
 import 'package:uuid/uuid.dart';
 import 'dart:typed_data';
 import 'logger_service.dart';
@@ -16,7 +18,10 @@ class LocalFileStorageService {
   /// 获取应用数据目录
   Future<Directory> get _appDataDir async {
     final directory = await AppPaths.documents();
-    final appDir = Directory(path.join(directory.path, 'shepaw'));
+    final pouch = PouchSqlite.activePouchId;
+    final appDir = pouch == null
+        ? Directory(path.join(directory.path, 'shepaw'))
+        : Directory(path.join(directory.path, 'shepaw', 'pouches', pouch, 'files'));
     if (!await appDir.exists()) {
       await appDir.create(recursive: true);
     }

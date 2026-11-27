@@ -5,6 +5,7 @@ import '../models/peer_store_share.dart';
 import '../../services/local_storage_service.dart';
 import '../../services/logger_service.dart';
 import '../../storage/store_protocol.dart' show StoreSpace, TrustLevel;
+import 'device_peers_database.dart';
 import 'peer_inflight_turn.dart';
 import 'peer_turn_recovery.dart';
 
@@ -18,19 +19,25 @@ class PeerStorageService {
   final _log = LoggerService();
   final _localStorage = LocalStorageService();
 
-  /// 是否已初始化表
+  /// 袋子库里的回合表是否已建。切袋子后要清掉，下一只袋子重新建。
   bool _tablesReady = false;
 
-  /// 获取数据库（确保表已创建）
-  Future<Database> get _db async {
-    if (!_tablesReady) {
-      await ensureTables();
-    }
+  /// 配对、设备消息、分享。跟袋子无关。
+  Future<Database> get _db async => DevicePeersDatabase.instance.database;
+
+  /// 在途回合和恢复票据跟频道走，留在当前袋子的业务库。
+  Future<Database> get _pouchDb async {
+    if (!_tablesReady) await ensureTables();
     return _localStorage.database;
+  }
+
+  void resetPouchTables() {
+    _tablesReady = false;
   }
 
   /// 确保 P2P 表已创建（首次访问时自动调用）
   Future<void> ensureTables() async {
+    await DevicePeersDatabase.instance.database;
     if (_tablesReady) return;
     final db = await _localStorage.database;
     await db.execute('''
@@ -844,7 +851,7 @@ class PeerStorageService {
 
   Future<void> upsertInflightTurn(PeerInflightTurnRecord record) async {
     await _ensurePeerTables();
-    final db = await _db;
+    final db = await _pouchDb;
     await db.insert(
       'peer_inflight_turns',
       record.toMap(),
@@ -855,7 +862,7 @@ class PeerStorageService {
   Future<void> deleteInflightTurn(String requestId) async {
     if (requestId.isEmpty) return;
     await _ensurePeerTables();
-    final db = await _db;
+    final db = await _pouchDb;
     await db.delete(
       'peer_inflight_turns',
       where: 'request_id = ?',
@@ -865,7 +872,7 @@ class PeerStorageService {
 
   Future<List<PeerInflightTurnRecord>> loadAllInflightTurns() async {
     await _ensurePeerTables();
-    final db = await _db;
+    final db = await _pouchDb;
     final rows = await db.query(
       'peer_inflight_turns',
       orderBy: 'updated_at ASC',
@@ -891,7 +898,7 @@ class PeerStorageService {
   }
 
   Future<void> _ensurePeerTablesNow() async {
-    final db = await _db;
+    final db = await _pouchDb;
     final exists = await db.rawQuery(
       "SELECT name FROM sqlite_master WHERE type='table' "
       "AND name='peer_turn_recovery'",
@@ -935,7 +942,7 @@ class PeerStorageService {
 
   Future<void> upsertRecoveryTicket(PeerRecoveryTicket ticket) async {
     await _ensurePeerTables();
-    final db = await _db;
+    final db = await _pouchDb;
     await db.insert(
       'peer_turn_recovery',
       ticket.toMap(),
@@ -946,7 +953,7 @@ class PeerStorageService {
   Future<void> deleteRecoveryTicket(String requestId) async {
     if (requestId.isEmpty) return;
     await _ensurePeerTables();
-    final db = await _db;
+    final db = await _pouchDb;
     await db.delete(
       'peer_turn_recovery',
       where: 'request_id = ?',
@@ -956,7 +963,7 @@ class PeerStorageService {
 
   Future<List<PeerRecoveryTicket>> loadAllRecoveryTickets() async {
     await _ensurePeerTables();
-    final db = await _db;
+    final db = await _pouchDb;
     final rows = await db.query(
       'peer_turn_recovery',
       orderBy: 'created_at ASC',

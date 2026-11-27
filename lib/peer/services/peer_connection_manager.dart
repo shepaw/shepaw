@@ -85,6 +85,51 @@ class PeerConnectionManager {
   /// 与 manager 互踢）。默认行为完全不变，只有显式调用暂停才生效。
   final Set<String> _pausedAutoReconnect = {};
 
+  /// 登录过之后只自动重连当前这台主机。未启用时保持「全部已配对设备」的旧行为，
+  /// 单测不调用 [setActiveHostPeerId] 就不受影响。
+  bool _hostScopeEnabled = false;
+  String? _activeHostPeerId;
+
+  bool get hostScopeEnabled => _hostScopeEnabled;
+  String? get activeHostPeerId => _activeHostPeerId;
+
+  /// 业务帧只收当前主机的。还没启用范围（单测、登录前）时照单全收。
+  bool acceptsBusinessFrom(String peerId) {
+    if (!_hostScopeEnabled) return true;
+    final active = _activeHostPeerId;
+    if (active == null || active.isEmpty) return false;
+    return peerId == active;
+  }
+
+  bool _autoReconnectAllowed(String peerId) {
+    if (!_hostScopeEnabled) return true;
+    final active = _activeHostPeerId;
+    return active != null && active.isNotEmpty && peerId == active;
+  }
+
+  /// 当前登录的主机。传 null 表示已退出：不再自动重连任何主机，并断开现有连接。
+  Future<void> setActiveHostPeerId(String? peerId) async {
+    _hostScopeEnabled = true;
+    final next = peerId?.trim() ?? '';
+    _activeHostPeerId = next.isEmpty ? null : next;
+    final keep = _activeHostPeerId;
+    for (final id in _connections.keys.toList()) {
+      if (keep != null && id == keep) continue;
+      _reconnectTimers[id]?.cancel();
+      _reconnectTimers.remove(id);
+      _fallbackTimers[id]?.cancel();
+      _fallbackTimers.remove(id);
+      await disconnectPeer(id);
+    }
+    if (keep == null || !_running) return;
+    final peer = _supervisorPeers[keep] ?? await _storage.getPeerById(keep);
+    if (peer == null || peer.isBlocked) return;
+    _supervisorPeers[keep] = peer;
+    final conn = _connections[keep];
+    if (conn != null && conn.state == PeerConnectionState.connected) return;
+    _scheduleReconnect(peer, delay: Duration.zero);
+  }
+
   /// 被主机以 4403 明确拒绝过的设备。
   ///
   /// 两边存的静态公钥对不上，重连多少次都不会成功；继续每 8 秒重试一次
@@ -329,7 +374,7 @@ class PeerConnectionManager {
       final peers = await _storage.loadAllPeers();
       for (final peer in peers) {
         _supervisorPeers[peer.id] = peer;
-        if (!peer.isBlocked) {
+        if (!peer.isBlocked && _autoReconnectAllowed(peer.id)) {
           _scheduleReconnect(peer, delay: Duration.zero);
         }
       }
@@ -496,7 +541,7 @@ class PeerConnectionManager {
     }
 
     for (final peer in peers) {
-      if (peer.isBlocked) continue;
+      if (peer.isBlocked || !_autoReconnectAllowed(peer.id)) continue;
       final conn = _connections[peer.id];
       final isConnected =
           conn != null && conn.state == PeerConnectionState.connected;
@@ -913,6 +958,7 @@ class PeerConnectionManager {
     final peers = debugSupervisorPeers ?? _supervisorPeers.values.toList();
     for (final peer in peers) {
       if (peer.isBlocked || _pausedAutoReconnect.contains(peer.id)) continue;
+      if (!_autoReconnectAllowed(peer.id)) continue;
       _ensureReconnectChain(peer);
     }
   }
@@ -2148,6 +2194,7 @@ class PeerConnectionManager {
 
   /// 调度重连
   void _scheduleReconnect(PairedPeer peer, {Duration? delay}) {
+    if (!_autoReconnectAllowed(peer.id)) return;
     if (_pausedAutoReconnect.contains(peer.id)) return;
     _reconnectTimers[peer.id]?.cancel();
     _reconnectTimers.remove(peer.id);

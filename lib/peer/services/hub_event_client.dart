@@ -17,7 +17,9 @@ import '../../services/serial_task_queue.dart';
 import '../../services/logger_service.dart';
 import '../../services/messaging/host_attachment_sync.dart';
 import '../../services/session/host_session_switch_card.dart';
+import '../../storage/pouch_context_switcher.dart';
 import '../../storage/pouch_login.dart';
+import '../../storage/pouch_sqlite.dart';
 import '../../storage/pouch_login_keeper.dart';
 import '../../storage/pouch_session.dart';
 import '../hub_event_apply.dart';
@@ -535,6 +537,9 @@ class HubEventClient {
   }
 
   Future<void> _onControl(PeerControlEvent event) async {
+    if (!PeerConnectionManager.instance.acceptsBusinessFrom(event.peerId)) {
+      return;
+    }
     switch (event.type) {
       case 'pouch_login_resp':
         if (event.data['accepted'] == true) {
@@ -2733,7 +2738,7 @@ class HubEventClient {
     if (session != null &&
         session.hostPeerId == id &&
         session.isLoggedIn(nowMs)) {
-      PouchChannel.install(session);
+      await PouchContextSwitcher.install(session);
       await catchUp(id);
     }
   }
@@ -2756,7 +2761,10 @@ class HubEventClient {
     if (lookup != null) return lookup(peerId);
     final peer = await PeerStorageService().getPeerById(peerId);
     final fingerprint = peer?.fingerprint.trim() ?? '';
-    return fingerprint.isEmpty ? peerId : fingerprint;
+    final base = fingerprint.isEmpty ? peerId : fingerprint;
+    final pouch = PouchSqlite.activePouchId;
+    if (pouch == null || pouch.isEmpty) return base;
+    return '$pouch|$base';
   }
 }
 

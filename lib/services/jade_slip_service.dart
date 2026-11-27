@@ -61,6 +61,9 @@ class JadeSlipService {
 
   void _onControlEvent(PeerControlEvent event) {
     if (event.type != 'slip.changed') return;
+    if (!PeerConnectionManager.instance.acceptsBusinessFrom(event.peerId)) {
+      return;
+    }
     final slipId = (event.data['slip_id'] as String? ?? '').trim();
     if (slipId.isEmpty) return;
     unawaited(refreshFromHost(slipId));
@@ -200,6 +203,15 @@ class JadeSlipService {
       }).toList();
     }
     return out;
+  }
+
+  void resetForPouchSwitch() {
+    _snapshotDeviceId = null;
+    _snapshotById.clear();
+    _deletedIds.clear();
+    _snapshotComplete = false;
+    _mutationEpoch++;
+    _notify();
   }
 
   void _syncDeviceSnapshot(String deviceId) {

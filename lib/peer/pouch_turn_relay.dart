@@ -10,7 +10,9 @@ import '../../models/attachment_data.dart';
 import '../../models/client_device_info.dart';
 import '../../models/message.dart';
 import '../../services/local_database_service.dart';
+import '../../storage/pouch_context_switcher.dart';
 import '../../storage/pouch_login.dart';
+import '../../storage/pouch_sqlite.dart';
 import '../../storage/pouch_role.dart';
 import '../../storage/pouch_session.dart';
 import 'pouch_attachment.dart';
@@ -54,6 +56,20 @@ class PouchTurnRelay {
   static const _pendingReadAllAgentsPrefsKey =
       'pouch_pending_read_all_agents_v1';
 
+  String _scopedPref(String base) {
+    final pouch = PouchSqlite.activePouchId;
+    if (pouch == null || pouch.isEmpty) return base;
+    return '$base:$pouch';
+  }
+
+  void resetForPouchSwitch() {
+    _markReadDebounceTimer?.cancel();
+    _markReadDebounceTimer = null;
+    _pendingReadChannelIds.clear();
+    _pendingReadAgentByChannel.clear();
+    _pendingReadAllAgentIds.clear();
+  }
+
   final _uuid = const Uuid();
   final _pending = <String, _PendingTurn>{};
   final _lanes = <String, Future<void>>{};
@@ -76,7 +92,7 @@ class PouchTurnRelay {
       throw StateError('请先登录储物袋');
     }
     if (session.isLoggedIn(DateTime.now().millisecondsSinceEpoch)) {
-      PouchChannel.install(session);
+      await PouchContextSwitcher.install(session);
     }
     return PouchTurnRoute.decide(PouchRole.client(session.hostPeerId));
   }
@@ -390,11 +406,12 @@ class PouchTurnRelay {
     try {
       try {
         final prefs = await SharedPreferences.getInstance();
-        final saved = prefs.getStringList(_pendingReadPrefsKey);
+        final saved = prefs.getStringList(_scopedPref(_pendingReadPrefsKey));
         if (saved != null && saved.isNotEmpty) {
           _pendingReadChannelIds.addAll(saved.where((s) => s.isNotEmpty));
         }
-        final savedAgents = prefs.getStringList(_pendingReadAllAgentsPrefsKey);
+        final savedAgents =
+            prefs.getStringList(_scopedPref(_pendingReadAllAgentsPrefsKey));
         if (savedAgents != null && savedAgents.isNotEmpty) {
           _pendingReadAllAgentIds.addAll(
             savedAgents.where((s) => s.isNotEmpty),
@@ -533,14 +550,17 @@ class PouchTurnRelay {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (list.isEmpty) {
-        await prefs.remove(_pendingReadPrefsKey);
+        await prefs.remove(_scopedPref(_pendingReadPrefsKey));
       } else {
-        await prefs.setStringList(_pendingReadPrefsKey, list);
+        await prefs.setStringList(_scopedPref(_pendingReadPrefsKey), list);
       }
       if (agentList.isEmpty) {
-        await prefs.remove(_pendingReadAllAgentsPrefsKey);
+        await prefs.remove(_scopedPref(_pendingReadAllAgentsPrefsKey));
       } else {
-        await prefs.setStringList(_pendingReadAllAgentsPrefsKey, agentList);
+        await prefs.setStringList(
+          _scopedPref(_pendingReadAllAgentsPrefsKey),
+          agentList,
+        );
       }
     } catch (_) {}
     try {

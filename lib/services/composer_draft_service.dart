@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../storage/pouch_sqlite.dart';
+
 /// In-memory composer drafts keyed by conversation, persisted to disk so drafts
 /// survive leaving a chat or restarting the app within the same install.
 ///
@@ -14,6 +16,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// conversation list can refresh WeChat-style `[Draft]` previews and sorting.
 class ComposerDraftService extends ChangeNotifier {
   static const _storageKey = 'composer_drafts_v1';
+
+  String get _scopedStorageKey {
+    final pouch = PouchSqlite.activePouchId;
+    if (pouch == null || pouch.isEmpty) return _storageKey;
+    return '$_storageKey:$pouch';
+  }
 
   final Map<String, String> _drafts = {};
   final Map<String, DateTime> _updatedAt = {};
@@ -48,13 +56,26 @@ class ComposerDraftService extends ChangeNotifier {
 
   bool hasDraft(String key) => getDraft(key).isNotEmpty;
 
+  /// 换袋子后丢掉内存草稿，再读这一只袋子自己的那份。
+  Future<void> reloadForActivePouch() async {
+    _persistTimer?.cancel();
+    _persistTimer = null;
+    _persistPending = false;
+    _drafts.clear();
+    _updatedAt.clear();
+    _draftInstruction.clear();
+    _restoredFromDisk = false;
+    await restoreFromDisk();
+    notifyListeners();
+  }
+
   /// Loads drafts saved in a previous app session.
   Future<void> restoreFromDisk() async {
     if (_restoredFromDisk) return;
     _restoredFromDisk = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_storageKey);
+      final raw = prefs.getString(_scopedStorageKey);
       if (raw == null || raw.isEmpty) return;
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return;
@@ -285,7 +306,7 @@ class ComposerDraftService extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(
-        _storageKey,
+        _scopedStorageKey,
         jsonEncode({
           'drafts': _drafts,
           'instructions': _draftInstruction,

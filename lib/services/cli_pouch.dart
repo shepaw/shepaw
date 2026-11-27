@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../onboarding/host_entry.dart';
 import '../peer/services/peer_connection_manager.dart';
 import '../storage/pouch_credential_store.dart';
+import '../storage/pouch_context_switcher.dart';
 import '../storage/pouch_login.dart';
 import '../storage/pouch_login_keeper.dart';
 import '../storage/pouch_session.dart';
@@ -402,8 +403,8 @@ class CliPouch {
       expiresAtMs: grant.expiresAtMs,
     );
     await PouchSessionStore(await PouchSessionStore.appFile()).save(session);
+    await PouchContextSwitcher.install(session);
     await PouchLoginMemory.write(id: grant.id, name: grant.name);
-    PouchChannel.install(session);
     PouchLoginKeeper.instance.clearPasswordRequired();
     final credential = grant.credential ?? '';
     if (credential.isNotEmpty) {

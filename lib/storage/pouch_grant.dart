@@ -1,6 +1,8 @@
 import 'pouch_login_client.dart';
 import 'pouch_session.dart';
 
+typedef PouchSessionInstall = Future<void> Function(PouchSession session);
+
 /// 把一次成功的登录态装到本进程。
 ///
 /// keeper 收到 `pouch_login_required` 时的重新登录、和冷启动的静默续期，
@@ -10,7 +12,7 @@ Future<PouchSession> applyLoginGrant({
   required PouchSession session,
   required PouchLoginGrant grant,
   required Future<void> Function(PouchSession session) persist,
-  required void Function(PouchSession session) install,
+  required PouchSessionInstall install,
   required Future<void> Function({
     required String hostPeerId,
     required String pouchId,
@@ -28,7 +30,7 @@ Future<PouchSession> applyLoginGrant({
     expiresAtMs: grant.expiresAtMs,
   );
   await persist(next);
-  install(next);
+  await install(next);
   // 密码登录会换发新凭据；凭据登录不轮换，这里就没有新值。
   final issued = grant.credential?.trim() ?? '';
   if (issued.isNotEmpty) {

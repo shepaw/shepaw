@@ -16,6 +16,30 @@ class PouchSqlite {
   static const toolResultsDb = 'tool_results.db';
   static const sqliteDir = 'sqlite';
 
+  /// 当前业务库所属的袋子。空表示还没登录，沿用升级前的单库路径。
+  static String? _activePouchId;
+
+  static String? get activePouchId => _activePouchId;
+
+  /// 切换业务库目录。非法 id（含路径分隔符）直接拒绝。
+  static void setActivePouchId(String? pouchId) {
+    final next = _sanitizePouchId(pouchId);
+    if (next == _activePouchId) return;
+    _activePouchId = next;
+  }
+
+  static String? _sanitizePouchId(String? raw) {
+    final id = raw?.trim() ?? '';
+    if (id.isEmpty) return null;
+    if (id.contains('..') ||
+        id.contains('/') ||
+        id.contains('\\') ||
+        id.contains('\x00')) {
+      throw ArgumentError('invalid pouch id');
+    }
+    return id;
+  }
+
   static String uri(String rel) =>
       'pouch://${StoreSpace.app}/$rel';
 
@@ -26,15 +50,36 @@ class PouchSqlite {
     return marker.parent;
   }
 
-  static Future<File> file(String rel) async {
+  /// 升级前所有袋子共用的库目录。迁移只读这一处。
+  static Future<Directory> legacySqliteDirectory() async {
     final docs = await AppPaths.documents();
-    final dir = Directory(p.join(
+    return Directory(p.join(
       docs.path,
       'shepaw',
       'pouch',
       StoreSpace.appDevice,
       StoreSpace.app,
+      sqliteDir,
     ));
+  }
+
+  static Future<Directory> _root() async {
+    final docs = await AppPaths.documents();
+    final pouch = _activePouchId;
+    if (pouch == null) {
+      return Directory(p.join(
+        docs.path,
+        'shepaw',
+        'pouch',
+        StoreSpace.appDevice,
+        StoreSpace.app,
+      ));
+    }
+    return Directory(p.join(docs.path, 'shepaw', 'pouches', pouch));
+  }
+
+  static Future<File> file(String rel) async {
+    final dir = await _root();
     final target = File(p.join(dir.path, rel));
     if (!target.parent.existsSync()) {
       target.parent.createSync(recursive: true);

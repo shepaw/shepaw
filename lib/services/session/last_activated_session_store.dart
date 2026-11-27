@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../storage/pouch_sqlite.dart';
+
 /// 「对话入口」要回到用户最近一次亲手点开的那条会话。
 ///
 /// 刻意不复用 `channels.updated_at`：那是会话活跃时间，主机同步会用真实活跃
@@ -40,7 +42,13 @@ class LastActivatedSessionStore {
     }
   }
 
-  String _storageKey(String conversationKey) => '$_keyPrefix$conversationKey';
+  void resetVolatile() => _volatile.clear();
+
+  String _storageKey(String conversationKey) {
+    final pouch = PouchSqlite.activePouchId;
+    if (pouch == null || pouch.isEmpty) return '$_keyPrefix$conversationKey';
+    return '$_keyPrefix$pouch:$conversationKey';
+  }
 
   /// 批量读，避免列表刷新时为每个 agent 单独等一次平台通道。
   Future<Map<String, String>> readAll(Iterable<String> conversationKeys) async {

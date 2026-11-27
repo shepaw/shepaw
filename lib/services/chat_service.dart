@@ -468,6 +468,16 @@ class ChatService {
     _deferredEventPerception.clear();
   }
 
+  /// 换了一只袋子：内存里的在途回合、输入中状态都属于上一只。
+  void resetForPouchSwitch() {
+    _activeTasks.clear();
+    _activeGroupTasks.clear();
+    _freshLocalChannels.clearAll();
+    clearDeferredEventPerception();
+    typingAgentIds.value = {};
+    typingChannelIds.value = {};
+  }
+
   void _scheduleDeferredEventPerceptionRetry(String channelId) {
     final entry = _deferredEventPerception[channelId];
     if (entry == null) return;

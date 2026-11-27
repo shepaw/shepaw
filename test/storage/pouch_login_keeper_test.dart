@@ -46,7 +46,9 @@ void main() {
         );
       },
       persist: (next) async => saved = next,
-      install: (next) => installed = next,
+      install: (next) async {
+        installed = next;
+      },
       forgetSession: () async => fail('should keep the session'),
       clearChannel: () => fail('should keep the channel'),
       openChooser: () => fail('should stay on the home page'),
@@ -83,7 +85,9 @@ void main() {
         throw StateError('没有这只袋子');
       },
       persist: (_) async => fail('should not save'),
-      install: (_) => fail('should not install'),
+      install: (_) async {
+        fail('should not install');
+      },
       forgetSession: () async => forgotten = true,
       clearChannel: () => cleared = true,
       openChooser: () => opened = true,
@@ -119,7 +123,7 @@ void main() {
         );
       },
       persist: (_) async {},
-      install: (_) {},
+      install: (_) async {},
       forgetSession: () async {},
       clearChannel: () {},
       openChooser: () {},
@@ -159,7 +163,9 @@ void main() {
         throw const PouchPasswordRequired('密码不对');
       },
       persist: (_) async => fail('should not save'),
-      install: (_) => fail('should not keep the dead session'),
+      install: (_) async {
+        fail('should not keep the dead session');
+      },
       forgetSession: () async => fail('session file stays until they log in'),
       clearChannel: () => cleared = true,
       openChooser: () => opened += 1,
@@ -199,7 +205,9 @@ void main() {
         throw const PouchPasswordRequired('密码不对');
       },
       persist: (_) async => fail('should not save'),
-      install: (_) => fail('should not keep the dead session'),
+      install: (_) async {
+        fail('should not keep the dead session');
+      },
       forgetSession: () async => fail('session file stays until they log in'),
       clearChannel: () => cleared = true,
       openChooser: () => opened = true,
@@ -241,7 +249,9 @@ void main() {
         throw StateError('没有这只袋子');
       },
       persist: (_) async => fail('should not save'),
-      install: (_) => fail('should not keep the dead session'),
+      install: (_) async {
+        fail('should not keep the dead session');
+      },
       forgetSession: () async => forgotten = true,
       clearChannel: () => cleared = true,
       openChooser: () => opened = true,
@@ -281,7 +291,9 @@ void main() {
         throw StateError('还没连上 shepaw');
       },
       persist: (_) async => fail('should not save'),
-      install: (next) => installed = next,
+      install: (next) async {
+        installed = next;
+      },
       forgetSession: () async => fail('should keep the session'),
       clearChannel: () => fail('should keep the channel'),
       openChooser: () => fail('should stay'),
@@ -337,7 +349,9 @@ void main() {
         );
       },
       persist: (_) async {},
-      install: (next) => installed = next,
+      install: (next) async {
+        installed = next;
+      },
       forgetSession: () async => fail('should keep the session'),
       clearChannel: () => fail('should keep the channel'),
       openChooser: () => fail('should not open the gate'),
@@ -380,7 +394,7 @@ void main() {
         );
       },
       persist: (_) async {},
-      install: (_) {},
+      install: (_) async {},
       forgetSession: () async => fail('should keep the session'),
       clearChannel: () => fail('should keep the channel'),
       openChooser: () => fail('should not open the gate'),
@@ -415,7 +429,9 @@ void main() {
         throw const PouchPasswordRequired('密码不对');
       },
       persist: (_) async => fail('should not save'),
-      install: (_) => fail('should not install'),
+      install: (_) async {
+        fail('should not install');
+      },
       forgetSession: () async => fail('session file stays until they log in'),
       clearChannel: () => cleared = true,
       openChooser: () => opened = true,
@@ -453,7 +469,7 @@ void main() {
         );
       },
       persist: (_) async {},
-      install: (_) {},
+      install: (_) async {},
       forgetSession: () async {},
       clearChannel: () {},
       openChooser: () => fail('already on the gate'),
@@ -499,7 +515,9 @@ void main() {
         throw const PouchPasswordRequired('密码不对');
       },
       persist: (_) async => fail('should not save'),
-      install: (_) => fail('should not install'),
+      install: (_) async {
+        fail('should not install');
+      },
       forgetSession: () async => fail('should keep the session'),
       clearChannel: () {},
       openChooser: () => opened += 1,
@@ -535,7 +553,9 @@ void main() {
         throw TimeoutException('login');
       },
       persist: (_) async => fail('should not save'),
-      install: (_) => fail('should not install'),
+      install: (_) async {
+        fail('should not install');
+      },
       forgetSession: () async => fail('should keep the session'),
       clearChannel: () => fail('should not clear'),
       openChooser: () => fail('should not leave'),
@@ -564,7 +584,9 @@ void main() {
         throw TimeoutException('login');
       },
       persist: (_) async => fail('should not save'),
-      install: (_) => fail('should not install'),
+      install: (_) async {
+        fail('should not install');
+      },
       forgetSession: () async => fail('should keep the session'),
       clearChannel: () => fail('should not clear'),
       openChooser: () => fail('should not leave'),
@@ -596,7 +618,9 @@ void main() {
         throw const PouchPasswordRequired('密码不对');
       },
       persist: (_) async => fail('should not save'),
-      install: (_) => fail('should not install'),
+      install: (_) async {
+        fail('should not install');
+      },
       forgetSession: () async {},
       clearChannel: () {},
       openChooser: () {},
@@ -625,7 +649,9 @@ void main() {
         throw TimeoutException('login');
       },
       persist: (_) async => fail('should not save'),
-      install: (_) => fail('should not install'),
+      install: (_) async {
+        fail('should not install');
+      },
       forgetSession: () async => forgotten = true,
       clearChannel: () => fail('should not clear'),
       openChooser: () => fail('should not leave'),

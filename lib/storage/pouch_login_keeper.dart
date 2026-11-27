@@ -12,6 +12,7 @@ import 'pouch_credential_store.dart';
 import 'pouch_grant.dart';
 import 'pouch_login.dart';
 import 'pouch_login_client.dart';
+import 'pouch_context_switcher.dart';
 import 'pouch_session.dart';
 
 typedef PouchRelogin = Future<PouchLoginGrant> Function({
@@ -54,7 +55,7 @@ class PouchLoginKeeper {
         await PouchSessionStore(await PouchSessionStore.appFile())
             .save(session);
       },
-      install: PouchChannel.install,
+      install: PouchContextSwitcher.install,
       forgetSession: () async {
         await PouchSessionStore(await PouchSessionStore.appFile()).forget();
       },
@@ -81,7 +82,7 @@ class PouchLoginKeeper {
   final Future<PouchSession?> Function() readSession;
   final PouchRelogin login;
   final Future<void> Function(PouchSession session) persist;
-  final void Function(PouchSession session) install;
+  final PouchSessionInstall install;
   final Future<void> Function() forgetSession;
   final void Function() clearChannel;
   final void Function() openChooser;
@@ -265,6 +266,7 @@ class PouchLoginKeeper {
       await forgetSession();
       await _dropCredential(session);
       clearChannel();
+      await PouchContextSwitcher.release();
       _needsUserPassword = false;
       _failureCount = 0;
       _retryNotBefore = null;

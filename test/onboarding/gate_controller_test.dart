@@ -92,7 +92,9 @@ class FakeDeps {
         );
       },
       persist: (next) async => persisted.add(next),
-      installChannel: installed.add,
+      installChannel: (session) async {
+        installed.add(session);
+      },
       connect: (p, {required bool redial}) async {
         connectCalls++;
         final error = connectError;

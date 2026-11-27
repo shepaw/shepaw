@@ -14,6 +14,7 @@ import '../../services/cli_host.dart';
 import '../../services/cli_pouch.dart';
 import '../../services/location_service.dart';
 import '../../storage/pouch_credential_store.dart';
+import '../../storage/pouch_context_switcher.dart';
 import '../../storage/pouch_login.dart';
 import '../../storage/pouch_login_client.dart';
 import '../../storage/pouch_session.dart';
@@ -214,6 +215,7 @@ class SettingsModel extends ChangeNotifier {
     if (session != null) {
       await PouchCredentialStore.instance.delete(session.hostPeerId);
     }
+    await PouchContextSwitcher.release();
     await PouchSessionStore(await PouchSessionStore.appFile()).forget();
     PouchChannel.clear();
     if (!context.mounted) return;
@@ -235,6 +237,7 @@ class SettingsModel extends ChangeNotifier {
     if (session != null) {
       await PouchCredentialStore.instance.delete(session.hostPeerId);
     }
+    await PouchContextSwitcher.release();
     await PouchSessionStore(await PouchSessionStore.appFile()).forget();
     PouchChannel.clear();
     final nav = navigatorKey.currentState;

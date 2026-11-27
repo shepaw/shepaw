@@ -98,7 +98,7 @@ class Harness {
       persist: (next) async {
         persisted.add(next);
       },
-      install: (next) {
+      install: (next) async {
         installed.add(next);
       },
       saveCredential: ({

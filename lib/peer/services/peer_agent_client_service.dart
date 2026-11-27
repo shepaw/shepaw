@@ -53,6 +53,7 @@ import '../../utils/session_utils.dart';
 import '../../services/messaging/chat_history_content.dart';
 import '../../storage/agent_roster.dart';
 import '../../storage/pouch_login.dart';
+import '../../storage/pouch_sqlite.dart';
 import '../../storage/pouch_login_keeper.dart';
 import '../../storage/pouch_role.dart';
 import '../../storage/store_service.dart';
@@ -97,13 +98,19 @@ const String peerHistoryLastSyncPrefsPrefix = 'peer_history_last_sync_';
 const String peerHistoryUnstampedPrefsPrefix = 'peer_history_unstamped_';
 
 /// SharedPreferences key for the agent-level history sync watermark.
+String peerHistoryScopeSegment() {
+  final pouch = PouchSqlite.activePouchId;
+  if (pouch == null || pouch.isEmpty) return '';
+  return '${pouch}_';
+}
+
 String peerHistoryLastSyncPrefsKey(String localAgentId) =>
-    '$peerHistoryLastSyncPrefsPrefix$localAgentId';
+    '$peerHistoryLastSyncPrefsPrefix${peerHistoryScopeSegment()}$localAgentId';
 
 /// SharedPreferences key for remote session ids already mirrored with no
 /// `updatedAt`. See [selectDirtySessions].
 String peerHistoryUnstampedPrefsKey(String localAgentId) =>
-    '$peerHistoryUnstampedPrefsPrefix$localAgentId';
+    '$peerHistoryUnstampedPrefsPrefix${peerHistoryScopeSegment()}$localAgentId';
 
 /// 由远端 sessionId 生成本地已同步会话的 channel id。
 String syncedPeerChannelId(String remoteSessionId) =>
@@ -4676,6 +4683,10 @@ class PeerAgentClientService {
   }
 
   void _onControl(PeerControlEvent event) {
+    if (!_loginFrame(event.type) &&
+        !PeerConnectionManager.instance.acceptsBusinessFrom(event.peerId)) {
+      return;
+    }
     // 主机对某个在途 turn 发出的任何业务帧，都说明它收到了 agent_chat。
     // resume 应答本身就是投递确认的答案，交给 _onTurnResumeResp 处理。
     if (event.type != 'agent_turn_resume_resp') {
@@ -8269,11 +8280,17 @@ class PeerAgentClientService {
   Future<void> invalidateHistorySync() async {
     await _db.clearAllPeerHistoryCursors();
     final prefs = await SharedPreferences.getInstance();
-    final stale = prefs.getKeys().where(
-          (key) =>
-              key.startsWith(peerHistoryLastSyncPrefsPrefix) ||
-              key.startsWith(peerHistoryUnstampedPrefsPrefix),
-        );
+    final segment = peerHistoryScopeSegment();
+    final stale = prefs.getKeys().where((key) {
+      final last = key.startsWith(peerHistoryLastSyncPrefsPrefix);
+      final unstamped = key.startsWith(peerHistoryUnstampedPrefsPrefix);
+      if (!last && !unstamped) return false;
+      if (segment.isEmpty) return true;
+      final prefix = last
+          ? peerHistoryLastSyncPrefsPrefix
+          : peerHistoryUnstampedPrefsPrefix;
+      return key.startsWith('$prefix$segment');
+    });
     for (final key in stale.toList()) {
       await prefs.remove(key);
     }
@@ -12503,6 +12520,21 @@ class PeerAgentClientService {
     final id = peerId.trim();
     if (id.isEmpty || !_peerIsConnected(id)) return;
     _greetHost(id);
+  }
+
+  bool _loginFrame(String type) {
+    switch (type) {
+      case 'pouch_login_resp':
+      case 'pouch_list_resp':
+      case 'pouch_create_resp':
+      case 'pouch_password_status_resp':
+      case 'pouch_password_set_resp':
+      case 'pouch_login_required':
+      case 'pouch_rename_resp':
+        return true;
+      default:
+        return false;
+    }
   }
 
   bool _peerIsConnected(String peerId) {

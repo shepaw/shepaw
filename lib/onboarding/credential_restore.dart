@@ -7,6 +7,7 @@ import '../peer/services/peer_storage_service.dart';
 import '../services/cli_host.dart';
 import '../services/logger_service.dart';
 import '../storage/pouch_credential_store.dart';
+import '../storage/pouch_context_switcher.dart';
 import '../storage/pouch_grant.dart';
 import '../storage/pouch_login_client.dart';
 import '../storage/pouch_session.dart';
@@ -85,7 +86,7 @@ class CredentialRestore {
 
   /// 这些和 [applyLoginGrant] 用的是同一组回调。
   final Future<void> Function(PouchSession session) persist;
-  final void Function(PouchSession session) install;
+  final PouchSessionInstall install;
   final Future<void> Function({
     required String hostPeerId,
     required String pouchId,
@@ -245,7 +246,7 @@ CredentialRestore productionCredentialRestore({CliHostEndpoint? cli}) {
     persist: (next) async {
       await PouchSessionStore(await PouchSessionStore.appFile()).save(next);
     },
-    install: PouchChannel.install,
+    install: PouchContextSwitcher.install,
     saveCredential: ({
       required String hostPeerId,
       required String pouchId,

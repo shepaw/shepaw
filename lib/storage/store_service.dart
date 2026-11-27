@@ -143,6 +143,12 @@ class StoreService {
   PouchScopeStore? _cachedScopeStore;
   String? _cachedScopeKey;
 
+  /// 换袋子后丢掉上一只的 scope 通道，下次按新的登录态再建。
+  void resetScopeCache() {
+    _cachedScopeStore = null;
+    _cachedScopeKey = null;
+  }
+
   /// 当前袋子的 id：登录过就是登录的那只；本机 hub 有 `pouch.sock` 时是
   /// `hub.json` 的活跃袋子；都没有返回 null。
   Future<String?> currentPouchId() async {

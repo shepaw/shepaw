@@ -49,6 +49,8 @@ class FreshLocalChannelRegistry {
     _markedAt.remove(channelId);
   }
 
+  void clearAll() => _markedAt.clear();
+
   void _evict(DateTime now) {
     _markedAt.removeWhere((_, at) => now.difference(at) >= ttl);
     while (_markedAt.length > maxEntries) {
