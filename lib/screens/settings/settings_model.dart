@@ -10,6 +10,7 @@ import '../../onboarding/phone_host_store.dart';
 import '../../onboarding/phone_pouch_memory.dart';
 import '../../peer/services/peer_storage_service.dart';
 import '../../services/biometric_service.dart';
+import '../../services/logger_service.dart';
 import '../../services/cli_host.dart';
 import '../../services/cli_pouch.dart';
 import '../../services/location_service.dart';
@@ -236,7 +237,17 @@ class SettingsModel extends ChangeNotifier {
     if (session != null) {
       await PouchCredentialStore.instance.delete(session.hostPeerId);
     }
-    await PouchContextSwitcher.release();
+    try {
+      await PouchContextSwitcher.release();
+    } catch (error, stack) {
+      // 登录态已经清掉了。关库失败不能把人留在主页上，否则按钮看起来没反应。
+      LoggerService().error(
+        'logout release failed',
+        tag: 'Settings',
+        error: error,
+        stackTrace: stack,
+      );
+    }
   }
 
   /// 清掉登录态，用根导航离开设置页。
