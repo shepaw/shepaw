@@ -96,6 +96,48 @@
 | `default` / `coalesce` | `f(value, fallback)` / `f(a, b, ...)` | `default` 只处理 `undefined`，`coalesce` 处理 `null` / `undefined` |
 | `round` / `abs` | `f(number, digits?)` / `f(number)` | |
 
+**字符串插值与字符串化（P0-3 补齐；D24 第 5 条）：**
+
+文本属性可以写带槽位的模板（`"共 ${len(state.todos)} 项"`），一个模板可含多个 `${...}`，也可以整条只有一个槽位。编译 / 求值时把模板拆成字面文本与槽位，逐槽位求值后按下表转成字符串，再按出现顺序与字面文本拼接；整条模板的结果类型恒为 `string`。不带 `template` 的独立 `${...}` 表达式不做转换，保留原类型（例如 `visible: ${state.show}` 得到布尔值）。`concat(...)` 的标量参数使用同一套字符串化规则，数组参数仍按函数签名表做数组拼接。
+
+| 槽位求值结果 | 转字符串 |
+|---|---|
+| 字符串 | 原样，不转义、不裁剪 |
+| 数字 | 最短往返十进制文本；去掉无意义的 `.0`（`42.0` → `"42"`）；不使用科学计数法 |
+| 布尔 | `true` → `"true"`，`false` → `"false"`（小写） |
+| `null` / `undefined`（含缺失路径） | 空字符串 `""`（与「渲染为空字符串」一致） |
+| 数组 / 对象 | `E_BINDING_TYPE`；不做 JSON 序列化、不做 truthy 转换 |
+
+- 转换发生在槽内求值之后：`${state.a + state.b}`、`${len(state.items)}`、`${state.name ?? '未命名'}` 都先求值再转换；`0.1 + 0.2` 插值得到 `"0.30000000000000004"`（IEEE-754 double，D18 第 10 条）。
+- `Infinity` / `NaN` 不是合法 JSON 数字，按下面的「边界与错误」返回 `E_BINDING_TYPE`。
+- 模板不允许嵌套 `${...}`；含字面 `${` 的模板不在 v0 支持范围，校验器报 `E_BINDING_INVALID`。
+- 语料里 `template: true` 的用例即文本模板（`expect` 必须是字符串或 `expectError`）；其余用例是单个 `${...}` 表达式，`expect` 保留原类型。
+
+**边界与错误（P0-3 补齐）：**
+
+| 场景 | 结果 |
+|---|---|
+| 非数字（含 `null` / 布尔 / 字符串 / 数组 / 对象）参与 `+ - * /` | `E_BINDING_TYPE` |
+| `/` 的除数为 0，或算术结果非有限数（`±Infinity` / `NaN`） | `E_BINDING_TYPE`（JSON 数字不能表示无穷 / NaN） |
+| `&&` / `\|\|` / `!` 的操作数不是布尔；`==` / `!=` 比较对象 / 数组；`< > <= >=` 两侧类型不同 | `E_BINDING_TYPE` |
+| 字符串函数（`upper` / `lower` / `trim` / `split` / `join` / `len`）的实参不是签名允许的类型；`join` 数组含非字符串；`sum` / `avg` / `min` / `max` 遇非数字字段 | `E_BINDING_TYPE` |
+| 函数实参超出值域：`round` 的 `digits` 不是 0–100 的整数、`sortBy` 的方向不是 `asc` / `desc`、`date` / `format` 的时间或 pattern 不合法 | `E_BINDING_TYPE` |
+| 未知函数（含已从白名单移除的 `now()` / `uuid()`）、参数个数不符、语法错误、未知根变量 | `E_BINDING_INVALID` |
+| `local` 槽位引用 `host.*`，或读取 `env.uuid`（D10 第 9 条） | `E_BINDING_INVALID`（作用域越界） |
+| 超过任一求值上限（表达式 >4KB / AST >256 节点 / 求值步数 >10k） | `E_BINDING_INVALID` |
+| 缺失对象字段 / 路径不存在（根变量合法） | `undefined` → 规范化 `null`（渲染时为空字符串），不报错 |
+
+- 合法根变量：`state` / `item` / `event` / `input` / `env` / `app` / `user`；`host.*` 只允许 `host` 槽位。
+- 求值步数 = AST 节点求值次数 + 函数 / 数组展开遍历或产出的元素数（每元素 1 步）。语料可选 `limits: {maxSteps, maxAstNodes, maxExprBytes}` 在单条用例上收紧上限，以便不构造巨型表达式就能测上限；求值器的默认上限（10k / 256 / 4096）不变。`maxAstNodes` 按编译出的 AST 节点数计，`maxExprBytes` 按 `expr` 字符串的 UTF-8 字节数计（含 `${}` 与模板字面文本）。
+- 错误码完整清单见 §11.2；`expectError` 只断言错误码，不断言 message / path。
+
+**函数补充规则（P0-3 补齐）：**
+
+- `round(x, digits?)`：`digits` 缺省 0，必须是 0–100 的整数；按 half-away-from-zero 四舍五入（`round(-1.5) = -2`），结果仍是数字。
+- `date(iso)` 返回 UTC 毫秒时间戳；`format` 接受 ISO 串或毫秒时间戳，按 `env.timezone` 解释，缺省按 `UTC`（v3 的 `env-now` 只取年月，不受时区影响）；涉及时分秒的语料用例显式给 `env.timezone`。
+- `groupBy` 的分组按 `key` 首次出现顺序；`sortBy` 的 `null` 在 `asc` / `desc` 下都排最后；`map` 取不到字段时该项为 `null`；`filter` / `without` 用严格相等，不做类型转换。
+- `default` 只对 `undefined` 生效、`coalesce` 对 `null` / `undefined` 生效；`0` / `false` / `""` 都不触发，与 `??` 一致。
+
 ### 1.4 状态
 
 - `state`：页面级视图状态，页面 `data` 初始化（其中的表达式由主机求值后下发），只保存在 App；动作需要时作为 `input` 传入。
@@ -108,7 +150,7 @@
 
 ### 1.5 一致性契约
 
-主机与 App 的求值一致性由 `docs/schemas/binding-conformance.json` 约束：每条用例包含表达式、上下文、期望值和 `scope`（`local` / `host`）。App CI 跑 `local`，主机 CI 跑全部。**Phase 0 退出条件**（D24 第 5 条）：至少 80 例，覆盖全部白名单函数、空值与类型边界、字符串插值里数字 / 布尔 / `null` 转字符串的规则。另有 `docs/schemas/runtime-conformance.json` 约束页面运行时语义（同一事件序列在两端产生相同的 state、渲染树和 revision），以主机 Rust 运行时为基准实现（D24 第 4 条）。
+主机与 App 的求值一致性由 `docs/schemas/binding-conformance.json` 约束：每条用例包含表达式、上下文、期望值和 `scope`（`local` / `host`），用例形状由 `docs/schemas/binding-conformance.schema.json` 校验（≥80 例、`template` 文本模板用例、`limits` 上限用例）。App CI 跑 `local`，主机 CI 跑全部。**Phase 0 退出条件**（D24 第 5 条）：至少 80 例，覆盖全部白名单函数、空值与类型边界、字符串插值里数字 / 布尔 / `null` 转字符串的规则（规则明文见 §1.3）。另有 `docs/schemas/runtime-conformance.json` 约束页面运行时语义（同一事件序列在两端产生相同的 state、渲染树和 revision），以主机 Rust 运行时为基准实现（D24 第 4 条）。
 
 组件语义校验由 `docs/schemas/component-cases.json` 约束：主机 `componentRegistry` 与 App renderer 对同一节点必须给出相同的接受/拒绝结果。
 

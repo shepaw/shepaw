@@ -1,6 +1,6 @@
 {
-  "version": 3,
-  "description": "绑定表达式一致性用例（决策 D10、D18）。每条用例带 scope：local 用例由主机（Rust）和 App（Dart）的受限求值器都跑；host 用例只由主机跑，App 只验证自己能正确使用主机下发的值。求值结果中的 undefined 统一规范化为 null。expectError 表示求值必须返回对应错误码，而不是一个值。",
+  "version": 4,
+  "description": "绑定表达式一致性用例（决策 D2、D10、D18、D24 第 5 条）。每条用例带 scope：local 用例由主机（Rust）和 App（Dart）的受限求值器都跑；host 用例只由主机跑，App 只验证自己能正确使用主机下发的值。求值结果中的 undefined 统一规范化为 null。expectError 表示求值必须返回对应错误码，而不是一个值；错误码见 Spec §11.2，边界映射见 Spec §1.3。v4（P0-3）：v3 的 28 例逐字段不变；扩到 ≥80 例，覆盖 Spec §1.3 全部 23 个白名单函数、空值/类型/值域/上限错误、字符串插值里数字/布尔/null 转字符串的规则（规则明文见 Spec §1.3）。template: true 的用例 expr 是作者写的文本模板（可含多个 ${...} 槽位），runner 拆成字面文本与槽位，逐槽位求值后按 Spec §1.3 的字符串化规则转字符串再拼接，expect 必须是字符串或 expectError；kind 仍是 path/local/host（槽内表达式的求值域），scope 决定谁跑。limits（可选：maxSteps / maxAstNodes / maxExprBytes）只在该条用例上收紧求值上限，用于不构造巨型表达式就测出超限，求值器默认上限（10k 步 / 256 AST 节点 / 4KB）不变；超限一律 E_BINDING_INVALID。语料形状由 docs/schemas/binding-conformance.schema.json 校验。",
   "cases": [
     {
       "name": "path",
@@ -240,6 +240,1131 @@
       "expr": "${host.storage.profile.name}",
       "context": { "host": { "storage": { "profile": { "name": "小惜" } } } },
       "expect": "小惜"
+    },
+    {
+      "name": "count-array",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${count(state.items)}",
+      "context": {
+        "state": {
+          "items": [1, 2, 3, 4]
+        }
+      },
+      "expect": 4
+    },
+    {
+      "name": "count-unicode-string",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${count(state.s)}",
+      "context": {
+        "state": {"s": "a👍中"}
+      },
+      "expect": 3
+    },
+    {
+      "name": "avg-field",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${avg(state.items, 'v')}",
+      "context": {
+        "state": {
+          "items": [
+            {"v": 1},
+            {"v": 2},
+            {"v": 3}
+          ]
+        }
+      },
+      "expect": 2
+    },
+    {
+      "name": "avg-skips-null",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${avg(state.items, 'v')}",
+      "context": {
+        "state": {
+          "items": [
+            {"v": 1},
+            {"v": null},
+            {"v": 3}
+          ]
+        }
+      },
+      "expect": 2
+    },
+    {
+      "name": "min-field",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${min(state.items, 'v')}",
+      "context": {
+        "state": {
+          "items": [
+            {"v": 2},
+            {"v": 1},
+            {"v": 3}
+          ]
+        }
+      },
+      "expect": 1
+    },
+    {
+      "name": "max-field",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${max(state.items, 'v')}",
+      "context": {
+        "state": {
+          "items": [
+            {"v": 2},
+            {"v": 5},
+            {"v": 3}
+          ]
+        }
+      },
+      "expect": 5
+    },
+    {
+      "name": "sum-skips-null",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${sum(state.items, 'amount')}",
+      "context": {
+        "state": {
+          "items": [
+            {"amount": 1},
+            {"amount": null},
+            {"amount": 3}
+          ]
+        }
+      },
+      "expect": 4
+    },
+    {
+      "name": "split-comma",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${split(state.s, ',')}",
+      "context": {
+        "state": {"s": "a,b,c"}
+      },
+      "expect": ["a", "b", "c"]
+    },
+    {
+      "name": "lower-ascii",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${lower(state.s)}",
+      "context": {
+        "state": {"s": "HELLO"}
+      },
+      "expect": "hello"
+    },
+    {
+      "name": "date-iso-to-ms",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${date(state.iso)}",
+      "context": {
+        "state": {"iso": "2026-01-01T00:00:00Z"}
+      },
+      "expect": 1767225600000
+    },
+    {
+      "name": "format-ms-timezone",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${format(state.ms, 'YYYY-MM-DD HH:mm:ss')}",
+      "context": {
+        "state": {"ms": 1780272000000},
+        "env": {"timezone": "Asia/Shanghai"}
+      },
+      "expect": "2026-06-01 08:00:00"
+    },
+    {
+      "name": "map-field",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${map(state.items, 'name')}",
+      "context": {
+        "state": {
+          "items": [
+            {"id": 1, "name": "a"},
+            {"id": 2, "name": "b"}
+          ]
+        }
+      },
+      "expect": ["a", "b"]
+    },
+    {
+      "name": "map-missing-field-is-null",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${map(state.items, 'missing')}",
+      "context": {
+        "state": {
+          "items": [
+            {"id": 1},
+            {"id": 2}
+          ]
+        }
+      },
+      "expect": [null, null]
+    },
+    {
+      "name": "concat-strings-and-number",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${concat('共 ', len(state.items), ' 项')}",
+      "context": {
+        "state": {
+          "items": [1, 2]
+        }
+      },
+      "expect": "共 2 项"
+    },
+    {
+      "name": "concat-arrays",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${concat(state.a, state.b)}",
+      "context": {
+        "state": {
+          "a": [1, 2],
+          "b": [3, 4]
+        }
+      },
+      "expect": [1, 2, 3, 4]
+    },
+    {
+      "name": "concat-scalar-stringify",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${concat('a', true, state.nil, 3)}",
+      "context": {
+        "state": {"nil": null}
+      },
+      "expect": "atrue3"
+    },
+    {
+      "name": "default-undefined",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${default(state.missing, 'fallback')}",
+      "context": {
+        "state": {}
+      },
+      "expect": "fallback"
+    },
+    {
+      "name": "default-keeps-null",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${default(state.v, 'fallback')}",
+      "context": {
+        "state": {"v": null}
+      },
+      "expect": null
+    },
+    {
+      "name": "default-keeps-zero",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${default(state.v, 'fallback')}",
+      "context": {
+        "state": {"v": 0}
+      },
+      "expect": 0
+    },
+    {
+      "name": "coalesce-null",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${coalesce(state.v, 'fallback')}",
+      "context": {
+        "state": {"v": null}
+      },
+      "expect": "fallback"
+    },
+    {
+      "name": "coalesce-undefined",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${coalesce(state.missing, 7)}",
+      "context": {
+        "state": {}
+      },
+      "expect": 7
+    },
+    {
+      "name": "coalesce-keeps-false",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${coalesce(state.v, 'fallback')}",
+      "context": {
+        "state": {"v": false}
+      },
+      "expect": false
+    },
+    {
+      "name": "round-default",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${round(state.v)}",
+      "context": {
+        "state": {"v": 1.6}
+      },
+      "expect": 2
+    },
+    {
+      "name": "round-half-negative",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${round(state.v)}",
+      "context": {
+        "state": {"v": -1.5}
+      },
+      "expect": -2
+    },
+    {
+      "name": "round-digits",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${round(state.v, 2)}",
+      "context": {
+        "state": {"v": 1.236}
+      },
+      "expect": 1.24
+    },
+    {
+      "name": "abs-negative",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${abs(state.v)}",
+      "context": {
+        "state": {"v": -3.5}
+      },
+      "expect": 3.5
+    },
+    {
+      "name": "group-by-sum-field",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${groupBy(state.items, 'kind', 'amount')}",
+      "context": {
+        "state": {
+          "items": [
+            {"kind": "a", "amount": 1},
+            {"kind": "b", "amount": 2},
+            {"kind": "a", "amount": 2}
+          ]
+        }
+      },
+      "expect": [
+        {"key": "a", "value": 3},
+        {"key": "b", "value": 2}
+      ]
+    },
+    {
+      "name": "sort-by-desc-nulls-last",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${sortBy(state.items, 'rank', 'desc')}",
+      "context": {
+        "state": {
+          "items": [
+            {"id": 0, "rank": 2},
+            {"id": 1, "rank": null},
+            {"id": 2, "rank": 1}
+          ]
+        }
+      },
+      "expect": [
+        {"id": 0, "rank": 2},
+        {"id": 2, "rank": 1},
+        {"id": 1, "rank": null}
+      ]
+    },
+    {
+      "name": "filter-strict-no-coercion",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${filter(state.items, 'v', '1')}",
+      "context": {
+        "state": {
+          "items": [
+            {"v": 1},
+            {"v": "1"},
+            {"v": 2}
+          ]
+        }
+      },
+      "expect": [
+        {"v": "1"}
+      ]
+    },
+    {
+      "name": "without-input-id",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${without(state.items, 'id', input.id)}",
+      "context": {
+        "state": {
+          "items": [
+            {"id": "a"},
+            {"id": "b"}
+          ]
+        },
+        "input": {"id": "a"}
+      },
+      "expect": [
+        {"id": "b"}
+      ]
+    },
+    {
+      "name": "subtraction",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a - state.b}",
+      "context": {
+        "state": {"a": 5, "b": 2}
+      },
+      "expect": 3
+    },
+    {
+      "name": "multiplication",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a * state.b}",
+      "context": {
+        "state": {"a": 3, "b": 4}
+      },
+      "expect": 12
+    },
+    {
+      "name": "division",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a / state.b}",
+      "context": {
+        "state": {"a": 7, "b": 2}
+      },
+      "expect": 3.5
+    },
+    {
+      "name": "unary-not",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${!state.done}",
+      "context": {
+        "state": {"done": false}
+      },
+      "expect": true
+    },
+    {
+      "name": "logical-and",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a && state.b}",
+      "context": {
+        "state": {"a": true, "b": false}
+      },
+      "expect": false
+    },
+    {
+      "name": "logical-or",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a || state.b}",
+      "context": {
+        "state": {"a": false, "b": true}
+      },
+      "expect": true
+    },
+    {
+      "name": "greater-than",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a > state.b}",
+      "context": {
+        "state": {"a": 3, "b": 2}
+      },
+      "expect": true
+    },
+    {
+      "name": "string-comparison",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a <= state.b}",
+      "context": {
+        "state": {"a": "a", "b": "b"}
+      },
+      "expect": true
+    },
+    {
+      "name": "ternary-false-branch",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.done ? '完成' : '待办'}",
+      "context": {
+        "state": {"done": false}
+      },
+      "expect": "待办"
+    },
+    {
+      "name": "nullish-keeps-zero",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.n ?? 9}",
+      "context": {
+        "state": {"n": 0}
+      },
+      "expect": 0
+    },
+    {
+      "name": "nullish-keeps-false",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.b ?? true}",
+      "context": {
+        "state": {"b": false}
+      },
+      "expect": false
+    },
+    {
+      "name": "literal-array",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${[1, 'a', true]}",
+      "context": {
+        "state": {}
+      },
+      "expect": [1, "a", true]
+    },
+    {
+      "name": "literal-object",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${{ done: false, count: 0 }}",
+      "context": {
+        "state": {}
+      },
+      "expect": {"done": false, "count": 0}
+    },
+    {
+      "name": "path-event-and-input",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${concat(event.text, ':', input.suffix)}",
+      "context": {
+        "event": {"text": "hi"},
+        "input": {"suffix": "!"}
+      },
+      "expect": "hi:!"
+    },
+    {
+      "name": "path-app-and-user",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${concat(app.name, '/', user.name)}",
+      "context": {
+        "app": {"name": "待办"},
+        "user": {"name": "小惜"}
+      },
+      "expect": "待办/小惜"
+    },
+    {
+      "name": "path-env-platform",
+      "scope": "local",
+      "kind": "path",
+      "expr": "${env.platform}",
+      "context": {
+        "env": {"platform": "ios"}
+      },
+      "expect": "ios"
+    },
+    {
+      "name": "path-missing-nested",
+      "scope": "local",
+      "kind": "path",
+      "expr": "${state.a.b.c}",
+      "context": {
+        "state": {
+          "a": {}
+        }
+      },
+      "expect": null
+    },
+    {
+      "name": "interp-number-int",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "共 ${state.n} 项",
+      "context": {
+        "state": {"n": 3}
+      },
+      "expect": "共 3 项"
+    },
+    {
+      "name": "interp-number-zero",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "${state.n} 元",
+      "context": {
+        "state": {"n": 0}
+      },
+      "expect": "0 元"
+    },
+    {
+      "name": "interp-number-negative",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "${state.t}°C",
+      "context": {
+        "state": {"t": -3}
+      },
+      "expect": "-3°C"
+    },
+    {
+      "name": "interp-number-float",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "比例 ${state.r}",
+      "context": {
+        "state": {"r": 1.5}
+      },
+      "expect": "比例 1.5"
+    },
+    {
+      "name": "interp-number-integral-float",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "${state.v}",
+      "context": {
+        "state": {"v": 2.0}
+      },
+      "expect": "2"
+    },
+    {
+      "name": "interp-number-float-ieee754",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "${state.a + state.b}",
+      "context": {
+        "state": {"a": 0.1, "b": 0.2}
+      },
+      "expect": "0.30000000000000004"
+    },
+    {
+      "name": "interp-bool-true",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "状态：${state.done}",
+      "context": {
+        "state": {"done": true}
+      },
+      "expect": "状态：true"
+    },
+    {
+      "name": "interp-bool-false",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "状态：${state.done}",
+      "context": {
+        "state": {"done": false}
+      },
+      "expect": "状态：false"
+    },
+    {
+      "name": "interp-null",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "值：[${state.v}]",
+      "context": {
+        "state": {"v": null}
+      },
+      "expect": "值：[]"
+    },
+    {
+      "name": "interp-undefined-missing",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "值：[${state.missing}]",
+      "context": {
+        "state": {}
+      },
+      "expect": "值：[]"
+    },
+    {
+      "name": "interp-string-passthrough",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "你好，${state.name}",
+      "context": {
+        "state": {"name": "小惜"}
+      },
+      "expect": "你好，小惜"
+    },
+    {
+      "name": "interp-multiple-slots",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "${state.a} + ${state.b} = ${state.a + state.b}",
+      "context": {
+        "state": {"a": 1, "b": 2}
+      },
+      "expect": "1 + 2 = 3"
+    },
+    {
+      "name": "interp-function-result",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "共 ${len(state.items)} 项",
+      "context": {
+        "state": {
+          "items": [1, 2, 3]
+        }
+      },
+      "expect": "共 3 项"
+    },
+    {
+      "name": "interp-nullish",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "${state.name ?? '未命名'}",
+      "context": {
+        "state": {}
+      },
+      "expect": "未命名"
+    },
+    {
+      "name": "interp-single-slot-number",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "${state.n}",
+      "context": {
+        "state": {"n": 7}
+      },
+      "expect": "7"
+    },
+    {
+      "name": "interp-object-is-error",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "${state.obj}",
+      "context": {
+        "state": {
+          "obj": {"x": 1}
+        }
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "interp-array-is-error",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "${state.items}",
+      "context": {
+        "state": {
+          "items": [1]
+        }
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "interp-host-derived",
+      "scope": "host",
+      "kind": "host",
+      "template": true,
+      "expr": "合计 ${sum(host.storage.todos, 'amount')}",
+      "context": {
+        "host": {
+          "storage": {
+            "todos": [
+              {"amount": 19.9},
+              {"amount": 22.1}
+            ]
+          }
+        }
+      },
+      "expect": "合计 42"
+    },
+    {
+      "name": "interp-nested-is-error",
+      "scope": "local",
+      "kind": "local",
+      "template": true,
+      "expr": "${${state.a}}",
+      "context": {
+        "state": {"a": 1}
+      },
+      "expectError": "E_BINDING_INVALID"
+    },
+    {
+      "name": "error-add-string-number",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a + state.b}",
+      "context": {
+        "state": {"a": "1", "b": 2}
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-add-null",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a + state.b}",
+      "context": {
+        "state": {"a": null, "b": 1}
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-divide-by-zero",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a / state.b}",
+      "context": {
+        "state": {"a": 1, "b": 0}
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-non-finite-overflow",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a * state.b}",
+      "context": {
+        "state": {"a": 1e+308, "b": 1e+308}
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-not-non-bool",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${!state.v}",
+      "context": {
+        "state": {"v": 1}
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-and-non-bool",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a && state.b}",
+      "context": {
+        "state": {"a": 1, "b": true}
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-compare-mixed-types",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a < state.b}",
+      "context": {
+        "state": {"a": 1, "b": "2"}
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-equality-array",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${state.a == state.b}",
+      "context": {
+        "state": {
+          "a": [1],
+          "b": [1]
+        }
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-len-null",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${len(state.v)}",
+      "context": {
+        "state": {"v": null}
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-upper-null",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${upper(state.v)}",
+      "context": {
+        "state": {"v": null}
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-sum-string-field",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${sum(state.items, 'amount')}",
+      "context": {
+        "state": {
+          "items": [
+            {"amount": "x"}
+          ]
+        }
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-join-non-string-array",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${join(state.items, ',')}",
+      "context": {
+        "state": {
+          "items": [1, 2]
+        }
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-date-invalid-iso",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${date(state.s)}",
+      "context": {
+        "state": {"s": "not-a-date"}
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-sortby-invalid-direction",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${sortBy(state.items, 'rank', 'up')}",
+      "context": {
+        "state": {
+          "items": [
+            {"rank": 1}
+          ]
+        }
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-round-digits-negative",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${round(state.v, state.digits)}",
+      "context": {
+        "state": {"v": 1.25, "digits": -1}
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-round-digits-too-large",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${round(state.v, 101)}",
+      "context": {
+        "state": {"v": 1.25}
+      },
+      "expectError": "E_BINDING_TYPE"
+    },
+    {
+      "name": "error-unknown-function",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${foo(state.a)}",
+      "context": {
+        "state": {"a": 1}
+      },
+      "expectError": "E_BINDING_INVALID"
+    },
+    {
+      "name": "error-now-removed",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${now()}",
+      "context": {
+        "state": {}
+      },
+      "expectError": "E_BINDING_INVALID"
+    },
+    {
+      "name": "error-uuid-removed",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${uuid()}",
+      "context": {
+        "state": {}
+      },
+      "expectError": "E_BINDING_INVALID"
+    },
+    {
+      "name": "error-unknown-root-variable",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${unknown.path}",
+      "context": {
+        "state": {}
+      },
+      "expectError": "E_BINDING_INVALID"
+    },
+    {
+      "name": "error-local-references-host",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${host.storage.todos}",
+      "context": {
+        "state": {},
+        "host": {
+          "storage": {
+            "todos": []
+          }
+        }
+      },
+      "expectError": "E_BINDING_INVALID"
+    },
+    {
+      "name": "error-env-uuid-in-local",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${env.uuid}",
+      "context": {
+        "state": {},
+        "env": {"uuid": "u-1"}
+      },
+      "expectError": "E_BINDING_INVALID"
+    },
+    {
+      "name": "error-wrong-arity",
+      "scope": "local",
+      "kind": "local",
+      "expr": "${len(state.a, state.b)}",
+      "context": {
+        "state": {
+          "a": [1],
+          "b": [2]
+        }
+      },
+      "expectError": "E_BINDING_INVALID"
+    },
+    {
+      "name": "error-step-limit",
+      "scope": "local",
+      "kind": "local",
+      "limits": {"maxSteps": 4},
+      "expr": "${sum(state.items, 'v') + sum(state.items, 'v') + sum(state.items, 'v')}",
+      "context": {
+        "state": {
+          "items": [
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1},
+            {"v": 1}
+          ]
+        }
+      },
+      "expectError": "E_BINDING_INVALID"
+    },
+    {
+      "name": "error-ast-node-limit",
+      "scope": "local",
+      "kind": "local",
+      "limits": {"maxAstNodes": 3},
+      "expr": "${state.a + state.b + state.c + state.d}",
+      "context": {
+        "state": {"a": 1, "b": 2, "c": 3, "d": 4}
+      },
+      "expectError": "E_BINDING_INVALID"
+    },
+    {
+      "name": "error-expr-length-limit",
+      "scope": "local",
+      "kind": "local",
+      "limits": {"maxExprBytes": 16},
+      "expr": "${'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}",
+      "context": {
+        "state": {}
+      },
+      "expectError": "E_BINDING_INVALID"
+    },
+    {
+      "name": "error-host-unknown-function",
+      "scope": "host",
+      "kind": "host",
+      "expr": "${foo(host.storage.todos)}",
+      "context": {
+        "host": {
+          "storage": {
+            "todos": []
+          }
+        }
+      },
+      "expectError": "E_BINDING_INVALID"
+    },
+    {
+      "name": "host-coalesce",
+      "scope": "host",
+      "kind": "host",
+      "expr": "${coalesce(host.storage.nick, '匿名')}",
+      "context": {
+        "host": {
+          "storage": {"nick": null}
+        }
+      },
+      "expect": "匿名"
+    },
+    {
+      "name": "host-missing-path",
+      "scope": "host",
+      "kind": "host",
+      "expr": "${host.storage.missing}",
+      "context": {
+        "host": {
+          "storage": {}
+        }
+      },
+      "expect": null
     }
   ]
 }

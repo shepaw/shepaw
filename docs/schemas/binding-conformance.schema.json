@@ -1,0 +1,91 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://shepaw.dev/schemas/binding-conformance.schema.json",
+  "title": "Shepaw AI App Binding Conformance Corpus (v4)",
+  "description": "docs/schemas/binding-conformance.json 的格式 schema（P0-3）。只约束语料形状，不求值表达式：每条用例必须有 name / scope / kind / expr / context，以及 expect 或 expectError 二者之一。v4 在 v3（28 例）基础上扩到 ≥80 例（D24 第 5 条的 Phase 0 退出条件），v3 的 28 例逐字段不变。语义规则见 docs/ai_app_spec_v0.md §1.3（运算规则、函数签名、字符串插值与字符串化、边界与错误）与 §11.2（错误码）：template: true 表示 expr 是作者写的文本模板（可含多个 ${...} 槽位），expect 必须是字符串或 expectError；限此一类用例触发插值转换规则。limits 只在该条用例上收紧求值上限（maxSteps / maxAstNodes / maxExprBytes），求值器默认上限 10k 步 / 256 AST 节点 / 4KB 不变，超限一律 E_BINDING_INVALID。scope: local 由主机与 App 都跑，host 只由主机跑；kind 仍取 D10 的 path / local / host。依据：D2、D10、D18、D24 第 5 条；Spec §1.3、§1.5、§11.2。",
+  "type": "object",
+  "required": ["version", "description", "cases"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 4,
+      "description": "v3 = 28 例种子（每条带 scope）；v4 = 保留 v3 28 例逐字段不变 + 扩到 ≥80 例 + 新增可选 template / limits 字段。格式演进只增可选字段。"
+    },
+    "description": { "type": "string", "minLength": 1 },
+    "cases": {
+      "type": "array",
+      "minItems": 80,
+      "maxItems": 500,
+      "description": "D24 第 5 条要求 Phase 0 退出前至少 80 例，覆盖全部白名单函数与插值规则；用 minItems 强制。",
+      "items": { "$ref": "#/definitions/case" }
+    }
+  },
+  "definitions": {
+    "case": {
+      "type": "object",
+      "required": ["name", "scope", "kind", "expr", "context"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
+          "description": "用例唯一标识；全语料不得重名。"
+        },
+        "scope": {
+          "enum": ["local", "host"],
+          "description": "local：主机 Rust 与 App Dart 都跑；host：只由主机跑（D10 第 8 条）。"
+        },
+        "kind": {
+          "enum": ["path", "local", "host"],
+          "description": "槽位种类（D10 / Spec §1.6）；template: true 时表示模板内槽位的求值域。"
+        },
+        "template": {
+          "const": true,
+          "description": "可选，语义见顶层 description；不写即为单个 ${...} 表达式用例。"
+        },
+        "limits": { "$ref": "#/definitions/limits" },
+        "expr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "单个 ${...} 表达式，或 template: true 时的文本模板。"
+        },
+        "context": {
+          "type": "object",
+          "description": "求值上下文（state / item / event / input / env / app / user / host）。"
+        },
+        "expect": {
+          "description": "期望求值结果（任意 JSON 值，含 null）；undefined 规范化为 null。"
+        },
+        "expectError": {
+          "type": "string",
+          "pattern": "^E_[A-Z0-9_]+$",
+          "description": "期望的错误码（Spec §11.2），而不是一个值。"
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["expect"],
+          "not": { "required": ["expectError"] }
+        },
+        {
+          "required": ["expectError"],
+          "not": { "required": ["expect"] }
+        }
+      ]
+    },
+    "limits": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "description": "可选：单条用例覆盖求值上限，用于在不构造巨型表达式的情况下测 E_BINDING_INVALID；缺省用 D10 的默认值。",
+      "properties": {
+        "maxSteps": { "type": "integer", "minimum": 1 },
+        "maxAstNodes": { "type": "integer", "minimum": 1 },
+        "maxExprBytes": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}
