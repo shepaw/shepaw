@@ -11,7 +11,6 @@ import '../storage/pouch_context_switcher.dart';
 import '../storage/pouch_grant.dart';
 import '../storage/pouch_login_client.dart';
 import '../storage/pouch_session.dart';
-import '../storage/pouch_login.dart';
 
 /// 静默续期的结果。
 enum RestoreResult {

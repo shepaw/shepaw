@@ -14,7 +14,6 @@ import '../peer/services/peer_connection_manager.dart';
 import '../peer/services/peer_pairing_service.dart';
 import '../peer/services/peer_storage_service.dart';
 import '../storage/pouch_context_switcher.dart';
-import '../storage/pouch_login.dart';
 import '../storage/pouch_session.dart';
 import 'cli_language.dart';
 

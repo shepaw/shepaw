@@ -28,6 +28,7 @@ import 'peer/services/hub_event_client.dart';
 import 'peer/services/hub_group_registry.dart';
 import 'peer/services/peer_agent_client_service.dart';
 import 'peer/pouch_duties.dart';
+import 'storage/pouch_sqlite.dart';
 import 'storage/pouch_isolation_migration.dart';
 import 'storage/pouch_context_switcher.dart';
 import 'storage/pouch_login.dart';
@@ -117,8 +118,10 @@ class AppBootstrap {
     // 登录态还在时先装上通道密钥，后面的重连才会用 token 密封业务帧。
     PouchDutyState.bind(const PouchRole.absent());
     await PouchIsolationMigration.copyDevicePeers();
-    await _restorePouchLogin();
-    await _initializeLocalStorage();
+    await _restorePouchLogin(releaseIfAbsent: true);
+    if (PouchSqlite.activePouchId != null) {
+      await _initializeLocalStorage();
+    }
     // 进程被杀后恢复在途回合时，[AgentMessagingService] 会 acquireTask 拉起
     // 前台保活；插件必须先 init。
     ForegroundTaskService().init();
@@ -143,7 +146,7 @@ class AppBootstrap {
       PouchChannel.clear();
     });
     AppLifecycleService().onResume.listen((_) {
-      unawaited(_restorePouchLogin());
+      unawaited(_reinstallChannelIfStillLoggedIn());
     });
     // 监听网络变化：切网后主动重连隧道与 P2P 连接，避免半开连接拖到活性超时
     NetworkMonitorService().init();
@@ -216,21 +219,35 @@ class AppBootstrap {
     }
   }
 
-  /// 手机和电脑同一条：过期或没有 token 就不装通道，启动页会去登录袋子。
-  static Future<void> _restorePouchLogin() async {
+  /// 冷启动才在没有登录态时放开主机范围。回前台 token 过期不能拆掉当前袋子。
+  static Future<void> _restorePouchLogin({bool releaseIfAbsent = false}) async {
     try {
       final session = await PouchSessionStore.readActive();
       if (session != null &&
           session.isLoggedIn(DateTime.now().millisecondsSinceEpoch)) {
         await PouchContextSwitcher.install(session);
         _log.info('Pouch login restored for ${session.pouchId}', tag: 'App');
-      } else {
+      } else if (releaseIfAbsent) {
         await PouchContextSwitcher.release();
+        PouchChannel.clear();
+      } else {
         PouchChannel.clear();
       }
     } catch (e) {
       PouchChannel.clear();
       _log.error('Pouch login restore failed', tag: 'App', error: e);
+    }
+  }
+
+  static Future<void> _reinstallChannelIfStillLoggedIn() async {
+    try {
+      final session = await PouchSessionStore.readActive();
+      if (session != null &&
+          session.isLoggedIn(DateTime.now().millisecondsSinceEpoch)) {
+        PouchChannel.install(session);
+      }
+    } catch (e) {
+      _log.error('Pouch channel reinstall failed', tag: 'App', error: e);
     }
   }
 

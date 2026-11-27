@@ -25,6 +25,12 @@ class WarmReadyRegistry {
       _ready[key(agentId, sessionId)] == true;
 
   /// 重新发起预热前清掉旧状态，避免把上一次的 ready 当成这一次的。
+  void clearAll() {
+    if (_ready.isEmpty) return;
+    _ready.clear();
+    _publish();
+  }
+
   void clear(String agentId, String sessionId) {
     if (_ready.remove(key(agentId, sessionId)) != null) {
       _publish();

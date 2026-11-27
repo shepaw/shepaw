@@ -11,7 +11,6 @@ import '../services/cli_pouch.dart';
 import '../services/logger_service.dart';
 import '../storage/pouch_credential_store.dart';
 import '../storage/pouch_context_switcher.dart';
-import '../storage/pouch_login.dart';
 import '../storage/pouch_session.dart';
 import '../utils/platform_utils.dart';
 import 'credential_restore.dart';

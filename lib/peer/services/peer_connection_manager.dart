@@ -93,6 +93,12 @@ class PeerConnectionManager {
   bool get hostScopeEnabled => _hostScopeEnabled;
   String? get activeHostPeerId => _activeHostPeerId;
 
+  @visibleForTesting
+  void debugResetHostScope() {
+    _hostScopeEnabled = false;
+    _activeHostPeerId = null;
+  }
+
   /// 业务帧只收当前主机的。还没启用范围（单测、登录前）时照单全收。
   bool acceptsBusinessFrom(String peerId) {
     if (!_hostScopeEnabled) return true;
@@ -113,13 +119,21 @@ class PeerConnectionManager {
     final next = peerId?.trim() ?? '';
     _activeHostPeerId = next.isEmpty ? null : next;
     final keep = _activeHostPeerId;
-    for (final id in _connections.keys.toList()) {
+    final drop = <String>{
+      ..._connections.keys,
+      ..._connecting,
+      ..._reconnectTimers.keys,
+      ..._fallbackTimers.keys,
+    };
+    for (final id in drop) {
       if (keep != null && id == keep) continue;
-      _reconnectTimers[id]?.cancel();
-      _reconnectTimers.remove(id);
-      _fallbackTimers[id]?.cancel();
-      _fallbackTimers.remove(id);
-      await disconnectPeer(id);
+      _reconnectTimers.remove(id)?.cancel();
+      _fallbackTimers.remove(id)?.cancel();
+      if (_connections.containsKey(id)) {
+        await disconnectPeer(id);
+      } else {
+        _invalidateAttempt(id);
+      }
     }
     if (keep == null || !_running) return;
     final peer = _supervisorPeers[keep] ?? await _storage.getPeerById(keep);
@@ -1304,7 +1318,9 @@ class PeerConnectionManager {
       }
     }
 
-    if (matchedPeer == null || matchedPeer.isBlocked) {
+    if (matchedPeer == null ||
+        matchedPeer.isBlocked ||
+        !_autoReconnectAllowed(matchedPeer.id)) {
       _log.warning('Incoming connection from unknown/blocked peer, rejecting',
           tag: _tag);
       noiseSession.close();

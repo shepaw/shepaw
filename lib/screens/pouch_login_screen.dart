@@ -18,7 +18,6 @@ import '../services/local_user_identity.dart';
 import '../services/logger_service.dart';
 import '../storage/pouch_catalog.dart';
 import '../storage/pouch_context_switcher.dart';
-import '../storage/pouch_login.dart';
 import '../storage/pouch_login_client.dart';
 import '../storage/pouch_login_keeper.dart';
 import '../storage/pouch_session.dart';

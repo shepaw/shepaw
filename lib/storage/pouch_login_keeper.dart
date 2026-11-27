@@ -34,6 +34,7 @@ class PouchLoginKeeper {
     required this.forgetSession,
     required this.clearChannel,
     required this.openChooser,
+    this.releaseContext,
     this.credentials,
     this.log,
   });
@@ -75,6 +76,7 @@ class PouchLoginKeeper {
       },
       log: (message) =>
           LoggerService().info(message, tag: 'PouchLoginKeeper'),
+      releaseContext: PouchContextSwitcher.release,
     );
   }
 
@@ -86,6 +88,9 @@ class PouchLoginKeeper {
   final Future<void> Function() forgetSession;
   final void Function() clearChannel;
   final void Function() openChooser;
+
+  /// 袋子在主机上没了。生产环境拆掉本地上下文；测试默认空操作。
+  final Future<void> Function()? releaseContext;
 
   /// 本机保存的设备凭据。为空表示这个环境不支持免密恢复（测试里不传即可）。
   final PouchCredentialStore? credentials;
@@ -266,7 +271,7 @@ class PouchLoginKeeper {
       await forgetSession();
       await _dropCredential(session);
       clearChannel();
-      await PouchContextSwitcher.release();
+      await releaseContext?.call();
       _needsUserPassword = false;
       _failureCount = 0;
       _retryNotBefore = null;

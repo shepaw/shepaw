@@ -6,6 +6,7 @@ import '../peer/services/peer_agent_client_service.dart';
 import '../peer/services/peer_connection_manager.dart';
 import '../peer/services/peer_storage_service.dart';
 import '../peer/services/session_runtime_mirror.dart';
+import '../peer/services/warm_ready_registry.dart';
 import '../service_locator.dart';
 import '../services/agent_memory_db_service.dart';
 import '../services/agent_memory_store_service.dart';
@@ -13,15 +14,21 @@ import '../services/approval/pending_approval_hub.dart';
 import '../services/chat_service.dart';
 import '../services/composer_draft_service.dart';
 import '../services/contacts_directory.dart';
+import '../services/event/event_bus.dart';
+import '../services/event/peer_event_provider.dart';
 import '../services/instruction_set_service.dart';
 import '../services/jade_slip_service.dart';
+import '../services/local_agent_tools_migration.dart';
 import '../services/local_database_service.dart';
 import '../services/minds_database_service.dart';
+import '../services/remote_agent_service.dart';
 import '../services/session/last_activated_session_store.dart';
 import '../services/she_memory_db_service.dart';
 import '../services/she_profile_database_service.dart';
+import '../services/she_service.dart';
 import '../services/tool_result_database_service.dart';
 import '../services/trace_database_service.dart';
+import 'runtime_mirror_service.dart';
 import 'pouch_isolation_migration.dart';
 import 'pouch_login.dart';
 import 'pouch_session.dart';
@@ -42,11 +49,9 @@ class PouchContextSwitcher {
     _runtimeReady = true;
   }
 
-  /// 切到 [session] 的袋子，再装上通道密钥。
-  static Future<void> install(PouchSession session) async {
-    await adopt(session);
-    PouchChannel.install(session);
-  }
+  /// 切到 [session] 的袋子，装上通道密钥，再恢复同步。
+  static Future<void> install(PouchSession session) =>
+      _chain(() => _adopt(session, bindChannel: true));
 
   static Future<void> adopt(PouchSession session) =>
       _chain(() => _adopt(session));
@@ -60,7 +65,10 @@ class PouchContextSwitcher {
     return next;
   }
 
-  static Future<void> _adopt(PouchSession session) async {
+  static Future<void> _adopt(
+    PouchSession session, {
+    bool bindChannel = false,
+  }) async {
     final pouch = session.pouchId.trim();
     final host = session.hostPeerId.trim();
     if (pouch.isEmpty || host.isEmpty) return;
@@ -77,6 +85,8 @@ class PouchContextSwitcher {
     }
     _boundPouch = pouch;
     await PeerConnectionManager.instance.setActiveHostPeerId(host);
+    // 恢复同步之前先装上这一只袋子的密钥，避免读到上一只或空通道。
+    if (bindChannel) PouchChannel.install(session);
     if (changed && _runtimeReady) await _resume();
   }
 
@@ -97,6 +107,7 @@ class PouchContextSwitcher {
         await drafts.flush();
       } catch (_) {}
     }
+    PouchChannel.clear();
     PeerAgentClientService.instance.stop();
     if (getIt.isRegistered<HubEventClient>()) {
       await getIt<HubEventClient>().dispose();
@@ -117,9 +128,18 @@ class PouchContextSwitcher {
       getIt<LastActivatedSessionStore>().resetVolatile();
     }
     PeerStorageService().resetPouchTables();
+    WarmReadyRegistry.instance.clearAll();
+    LocalAgentToolsMigration.resetForPouchSwitch();
+    RuntimeMirrorService.instance.invalidateManifestCache();
+    if (getIt.isRegistered<EventBus>()) {
+      final bus = getIt<EventBus>();
+      bus.resetRuntimeState();
+      PeerEventProvider.seedSheInboundSubscription(bus);
+    }
   }
 
   static Future<void> _resume() async {
+    await _ensureLocalStorage();
     await PeerAgentClientService.instance.start();
     if (getIt.isRegistered<HubEventClient>()) {
       getIt<HubEventClient>().start();
@@ -127,9 +147,23 @@ class PouchContextSwitcher {
     if (getIt.isRegistered<ComposerDraftService>()) {
       await getIt<ComposerDraftService>().reloadForActivePouch();
     }
+    if (getIt.isRegistered<RemoteAgentService>()) {
+      getIt<RemoteAgentService>().notifyAgentsChanged();
+    }
+    try {
+      await ChatService().restorePeerInflightTurns();
+    } catch (_) {}
     if (getIt.isRegistered<ContactsDirectory>()) {
       unawaited(getIt<ContactsDirectory>().refresh());
     }
+  }
+
+  static Future<void> _ensureLocalStorage() async {
+    if (PouchSqlite.activePouchId == null) return;
+    await LocalDatabaseService().database;
+    try {
+      await SheService.instance.ensureSheExists();
+    } catch (_) {}
   }
 
   static Future<void> _closeDatabases() async {

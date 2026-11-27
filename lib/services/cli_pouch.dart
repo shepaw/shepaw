@@ -8,7 +8,6 @@ import '../onboarding/host_entry.dart';
 import '../peer/services/peer_connection_manager.dart';
 import '../storage/pouch_credential_store.dart';
 import '../storage/pouch_context_switcher.dart';
-import '../storage/pouch_login.dart';
 import '../storage/pouch_login_keeper.dart';
 import '../storage/pouch_session.dart';
 import 'cli_host.dart';

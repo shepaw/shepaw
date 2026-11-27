@@ -28,6 +28,10 @@ class LocalAgentToolsMigration {
   static String? _settled;
   static Future<void>? _inflight;
 
+  static void resetForPouchSwitch() {
+    _settled = null;
+  }
+
   static Future<void> ensure() {
     final running = _inflight;
     if (running != null) return running;

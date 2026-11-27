@@ -50,6 +50,11 @@ class PouchIsolationMigration {
     final marker = File(p.join(legacyDir.path, _markerName));
     if (await marker.exists()) return;
 
+    final host = hostPeerId.trim();
+    // 旧库里已经能看出是哪台主机的数据时，不能承接给另一台。
+    // 不写标记，等真正那台主机登录再搬。
+    if (!await _legacyOwnedBy(legacyDb, host)) return;
+
     final docs = await AppPaths.documents();
     final scopedDir = Directory(p.join(
       docs.path,
@@ -63,11 +68,38 @@ class PouchIsolationMigration {
       await _checkpoint(legacyDb);
       await _copySqlite(legacyDir, scopedDir);
       await _copyLooseFiles(docs, pouchId);
-      final host = hostPeerId.trim();
       if (host.isNotEmpty) await _stripForeignAgents(scopedDb, host);
     }
     await marker.parent.create(recursive: true);
     await marker.writeAsString(pouchId);
+  }
+
+  /// 没有带来源的 agent 时视为还分不出主机，可以承接。
+  /// 有来源但没有当前主机时拒绝。
+  static Future<bool> _legacyOwnedBy(File legacyDb, String hostPeerId) async {
+    if (hostPeerId.isEmpty) return false;
+    Database? db;
+    try {
+      db = await openDatabase(legacyDb.path, readOnly: true);
+      final tables = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='agents'",
+      );
+      if (tables.isEmpty) return true;
+      final rows = await db.rawQuery(
+        "SELECT DISTINCT json_extract(metadata, '\$.source_peer_id') AS host "
+        "FROM agents "
+        "WHERE json_extract(metadata, '\$.source_peer_id') IS NOT NULL "
+        "AND trim(json_extract(metadata, '\$.source_peer_id')) != ''",
+      );
+      if (rows.isEmpty) return true;
+      final hosts = rows.map((row) => row['host']).toSet();
+      // 混了多台主机时分不开，不承接，避免把 A 的聊天整份交给 B。
+      return hosts.length == 1 && hosts.contains(hostPeerId);
+    } catch (_) {
+      return false;
+    } finally {
+      await db?.close();
+    }
   }
 
   static Future<void> _checkpoint(File dbFile) async {
@@ -136,15 +168,54 @@ class PouchIsolationMigration {
       onUpgrade: (_, __, ___) async {},
     );
     try {
-      await db.delete(
-        'agents',
-        where: "json_extract(metadata, '\$.source_peer_id') IS NOT NULL "
-            "AND trim(json_extract(metadata, '\$.source_peer_id')) != '' "
-            "AND json_extract(metadata, '\$.source_peer_id') != ?",
-        whereArgs: [hostPeerId],
+      final foreign = await db.rawQuery(
+        "SELECT id FROM agents "
+        "WHERE json_extract(metadata, '\$.source_peer_id') IS NOT NULL "
+        "AND trim(json_extract(metadata, '\$.source_peer_id')) != '' "
+        "AND json_extract(metadata, '\$.source_peer_id') != ?",
+        [hostPeerId],
       );
+      final ids = <String>[
+        for (final row in foreign)
+          if (row['id'] is String && (row['id'] as String).isNotEmpty)
+            row['id'] as String,
+      ];
+      if (ids.isNotEmpty) {
+        final marks = List.filled(ids.length, '?').join(',');
+        try {
+          final channels = await db.rawQuery(
+            'SELECT channel_id FROM channel_members WHERE agent_id IN ($marks)',
+            ids,
+          );
+          final channelIds = <String>[
+            for (final row in channels)
+              if (row['channel_id'] is String) row['channel_id'] as String,
+          ];
+          if (channelIds.isNotEmpty) {
+            final channelMarks = List.filled(channelIds.length, '?').join(',');
+            await db.delete(
+              'messages',
+              where: 'channel_id IN ($channelMarks)',
+              whereArgs: channelIds,
+            );
+            await db.delete(
+              'channels',
+              where: "id IN ($channelMarks) AND type = 'dm'",
+              whereArgs: channelIds,
+            );
+          }
+          await db.delete(
+            'channel_members',
+            where: 'agent_id IN ($marks)',
+            whereArgs: ids,
+          );
+        } catch (_) {
+          // 旧库还没有频道表时，至少把异主机的 agent 行去掉。
+        }
+        await db.delete('agents', where: 'id IN ($marks)', whereArgs: ids);
+      }
     } catch (_) {
-      // 还没有 agents 表时跳过。
+      // 还没有这些表时跳过。
     } finally {
       await db.close();
     }

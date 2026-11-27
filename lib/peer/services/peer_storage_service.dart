@@ -41,89 +41,6 @@ class PeerStorageService {
     if (_tablesReady) return;
     final db = await _localStorage.database;
     await db.execute('''
-      CREATE TABLE IF NOT EXISTS paired_peers (
-        id TEXT PRIMARY KEY,
-        device_name TEXT NOT NULL,
-        device_id TEXT NOT NULL,
-        public_key TEXT NOT NULL,
-        fingerprint TEXT NOT NULL,
-        channel_endpoint TEXT,
-        local_endpoint TEXT,
-        paired_at INTEGER NOT NULL,
-        last_seen INTEGER,
-        is_blocked INTEGER DEFAULT 0,
-        pairing_role TEXT,
-        trust_level TEXT NOT NULL DEFAULT 'owner',
-        role TEXT,
-        form TEXT,
-        platform TEXT
-      )
-    ''');
-    // 老库迁移：仅当列不存在时 ALTER，避免每次启动刷 sqflite 原生 duplicate column 日志。
-    final columns = await db.rawQuery('PRAGMA table_info(paired_peers)');
-    final columnNames = columns.map((r) => r['name'] as String).toSet();
-    if (!columnNames.contains('pairing_role')) {
-      await db.execute('ALTER TABLE paired_peers ADD COLUMN pairing_role TEXT');
-    }
-    if (!columnNames.contains('trust_level')) {
-      await db.execute(
-          "ALTER TABLE paired_peers ADD COLUMN trust_level TEXT NOT NULL DEFAULT 'owner'");
-    }
-    for (final column in const ['role', 'form', 'platform']) {
-      if (!columnNames.contains(column)) {
-        await db.execute('ALTER TABLE paired_peers ADD COLUMN $column TEXT');
-      }
-    }
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS peer_messages (
-        id TEXT PRIMARY KEY,
-        peer_id TEXT NOT NULL,
-        sender_id TEXT NOT NULL,
-        type TEXT NOT NULL DEFAULT 'text',
-        content TEXT NOT NULL,
-        timestamp INTEGER NOT NULL,
-        delivery TEXT NOT NULL DEFAULT 'pending',
-        FOREIGN KEY (peer_id) REFERENCES paired_peers (id) ON DELETE CASCADE
-      )
-    ''');
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_peer_messages_peer ON peer_messages(peer_id, timestamp DESC)',
-    );
-    // 每台配对设备的「本机 agent 分享决定」：记录用户是否同意把某个本地 agent
-    // 分享给该设备。存在任意一行即代表该设备已被用户确认过一次（用于区分「首次
-    // 连接需弹窗确认」与「之后新开放的 agent 默认不分享」）。
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS peer_agent_shares (
-        peer_id TEXT NOT NULL,
-        agent_id TEXT NOT NULL,
-        shared INTEGER NOT NULL DEFAULT 0,
-        updated_at INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (peer_id, agent_id)
-      )
-    ''');
-    // 本机储物袋分享给配对设备（space + path 前缀；path='' 表示整区）。
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS peer_store_shares (
-        peer_id TEXT NOT NULL,
-        space TEXT NOT NULL,
-        path TEXT NOT NULL DEFAULT '',
-        shared INTEGER NOT NULL DEFAULT 1,
-        updated_at INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (peer_id, space, path)
-      )
-    ''');
-    // 对端宣布「对方分享给我」的缓存（供远程浏览器渲染）。
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS peer_store_shares_inbound (
-        peer_id TEXT NOT NULL,
-        device_id TEXT NOT NULL,
-        space TEXT NOT NULL,
-        path TEXT NOT NULL DEFAULT '',
-        updated_at INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (peer_id, space, path)
-      )
-    ''');
-    await db.execute('''
       CREATE TABLE IF NOT EXISTS peer_inflight_turns (
         request_id TEXT PRIMARY KEY,
         peer_id TEXT NOT NULL,
@@ -197,45 +114,8 @@ class PeerStorageService {
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_peer_turn_recovery_peer ON peer_turn_recovery(peer_id, created_at DESC)',
     );
-    await _migrateOwnerStoreSharesIfNeeded(db);
     _tablesReady = true;
     _log.debug('P2P tables ensured', tag: _tag);
-  }
-
-  /// 存量 owner 且无出站分享记录 → 写入 sharedReadable 整区，保持互读行为。
-  Future<void> _migrateOwnerStoreSharesIfNeeded(Database db) async {
-    final peers = await db.query(
-      'paired_peers',
-      columns: ['id', 'trust_level'],
-    );
-    final now = DateTime.now().millisecondsSinceEpoch;
-    for (final row in peers) {
-      final peerId = row['id'] as String;
-      final trust = row['trust_level'] as String? ?? TrustLevel.owner;
-      if (trust != TrustLevel.owner) continue;
-      final existing = await db.query(
-        'peer_store_shares',
-        where: 'peer_id = ?',
-        whereArgs: [peerId],
-        limit: 1,
-      );
-      if (existing.isNotEmpty) continue;
-      final batch = db.batch();
-      for (final space in StoreSpace.sharedReadable) {
-        batch.insert(
-          'peer_store_shares',
-          {
-            'peer_id': peerId,
-            'space': space,
-            'path': '',
-            'shared': 1,
-            'updated_at': now,
-          },
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
-      }
-      await batch.commit(noResult: true);
-    }
   }
 
   // ── PairedPeer CRUD ─────────────────────────────────────────────────────

@@ -84,12 +84,11 @@ void main() {
     final device = await DevicePeersDatabase.instance.database;
     final peers = await device.query('paired_peers');
     expect(peers.map((row) => row['id']), ['host-a']);
-
-    PouchSqlite.setActivePouchId('pouch-a');
-    final scoped = await openDatabase(await PouchSqlite.openPath('shepaw.db'));
-    final agents = await scoped.query('agents', orderBy: 'id');
-    expect(agents.map((row) => row['id']).toList(), ['she-builtin-agent-001']);
-    await scoped.close();
+    // 两台主机的 agent 混在一份旧库里，分不开，不承接给任何一边。
+    expect(
+      await File('${root.path}/shepaw/pouches/pouch-a/sqlite/shepaw.db').exists(),
+      isFalse,
+    );
 
     final before = await File(
       '${root.path}/shepaw/pouches/pouch-b/sqlite/shepaw.db',
@@ -100,5 +99,76 @@ void main() {
       await File('${root.path}/shepaw/pouches/pouch-b/sqlite/shepaw.db').exists(),
       isFalse,
     );
+  });
+
+  test('旧库能认出主机时，不会承接给另一台', () async {
+    final legacyDir = await PouchSqlite.legacySqliteDirectory();
+    final legacy = File('${legacyDir.path}/shepaw.db');
+    final db = await openDatabase(legacy.path, version: 1);
+    await db.execute(
+      'CREATE TABLE agents (id TEXT PRIMARY KEY, metadata TEXT)',
+    );
+    await db.execute('''
+      CREATE TABLE channels (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE channel_members (
+        channel_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        channel_id TEXT NOT NULL
+      )
+    ''');
+    await db.insert('agents', {
+      'id': 'from-a',
+      'metadata': '{"source_peer_id":"host-a"}',
+    });
+    await db.insert('channels', {'id': 'dm-a', 'type': 'dm'});
+    await db.insert('channel_members', {
+      'channel_id': 'dm-a',
+      'agent_id': 'from-a',
+    });
+    await db.insert('messages', {'id': 'm1', 'channel_id': 'dm-a'});
+    await db.close();
+
+    await PouchIsolationMigration.adopt(
+      pouchId: 'pouch-b',
+      hostPeerId: 'host-b',
+    );
+    expect(
+      await File('${root.path}/shepaw/pouches/pouch-b/sqlite/shepaw.db').exists(),
+      isFalse,
+    );
+
+    await PouchIsolationMigration.adopt(
+      pouchId: 'pouch-a',
+      hostPeerId: 'host-a',
+    );
+    final scoped = await openDatabase(
+      '${root.path}/shepaw/pouches/pouch-a/sqlite/shepaw.db',
+    );
+    final agents = await scoped.query('agents');
+    expect(agents.map((row) => row['id']), ['from-a']);
+    final messages = await scoped.query('messages');
+    expect(messages.map((row) => row['id']), ['m1']);
+    final channels = await scoped.query('channels');
+    expect(channels.map((row) => row['id']), ['dm-a']);
+    await scoped.close();
+  });
+
+  test('设备库并发打开只建一次', () async {
+    final first = DevicePeersDatabase.instance.database;
+    final second = DevicePeersDatabase.instance.database;
+    final opened = await Future.wait([first, second]);
+    expect(identical(opened[0], opened[1]), isTrue);
+    final peers = await opened[0].query('paired_peers');
+    expect(peers, isEmpty);
   });
 }

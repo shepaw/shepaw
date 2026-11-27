@@ -11,7 +11,6 @@ import '../../models/client_device_info.dart';
 import '../../models/message.dart';
 import '../../services/local_database_service.dart';
 import '../../storage/pouch_context_switcher.dart';
-import '../../storage/pouch_login.dart';
 import '../../storage/pouch_sqlite.dart';
 import '../../storage/pouch_role.dart';
 import '../../storage/pouch_session.dart';
@@ -68,6 +67,13 @@ class PouchTurnRelay {
     _pendingReadChannelIds.clear();
     _pendingReadAgentByChannel.clear();
     _pendingReadAllAgentIds.clear();
+    for (final turn in _pending.values) {
+      if (!turn.completer.isCompleted) {
+        turn.completer.completeError(StateError('换了储物袋'));
+      }
+    }
+    _pending.clear();
+    _lanes.clear();
   }
 
   final _uuid = const Uuid();

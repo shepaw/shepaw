@@ -15,6 +15,8 @@ class DevicePeersDatabase {
 
   Database? _db;
   String? _openedPath;
+  Future<Database>? _opening;
+  String? _openingPath;
 
   Future<String> _path() async {
     final docs = await AppPaths.documents();
@@ -29,6 +31,22 @@ class DevicePeersDatabase {
     if (current != null && _openedPath == path && current.isOpen) {
       return current;
     }
+    if (_opening != null && _openingPath == path) return _opening!;
+    final flight = _open(path);
+    _opening = flight;
+    _openingPath = path;
+    try {
+      return await flight;
+    } finally {
+      if (identical(_opening, flight)) {
+        _opening = null;
+        _openingPath = null;
+      }
+    }
+  }
+
+  Future<Database> _open(String path) async {
+    final current = _db;
     if (current != null && current.isOpen) await current.close();
     final opened = await openDatabase(path);
     await _ensureSchema(opened);
@@ -38,9 +56,19 @@ class DevicePeersDatabase {
   }
 
   Future<void> close() async {
+    final opening = _opening;
     final current = _db;
     _db = null;
     _openedPath = null;
+    _opening = null;
+    _openingPath = null;
+    if (opening != null) {
+      try {
+        final opened = await opening;
+        if (opened.isOpen) await opened.close();
+      } catch (_) {}
+      return;
+    }
     if (current != null && current.isOpen) await current.close();
   }
 
