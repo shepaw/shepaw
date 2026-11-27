@@ -18,6 +18,7 @@ import 'gate_entry.dart';
 import 'host_entry.dart';
 import 'host_install_controller.dart';
 import 'host_install_screen.dart';
+import 'known_host_store.dart';
 import 'phone_host_store.dart';
 
 /// 调用方带过来的上下文。比如 keeper 把人带到解锁页时，要说是主机重启了。
@@ -115,8 +116,10 @@ class GateNavigator {
             ) !=
             null;
 
-    final rememberedHostId =
-        isDesktop ? session?.hostPeerId : await PhoneHostStore.read();
+    final selected = await KnownHostStore.lastSelectedId();
+    final rememberedHostId = (selected != null && selected.isNotEmpty)
+        ? selected
+        : (isDesktop ? session?.hostPeerId : await PhoneHostStore.read());
 
     final entry = resolveGate(
       isDesktop: isDesktop,
@@ -268,12 +271,25 @@ class GateNavigator {
     required UnlockReason reason,
     required CliHostEndpoint? cli,
   }) async {
-    final id = hostPeerId.trim().isEmpty ? await _localHostId(cli) : hostPeerId;
+    final requested = hostPeerId.trim();
+    final local = requested.isEmpty;
+    final id = local ? await _localHostId(cli) : requested;
+    if (id.isNotEmpty) {
+      await KnownHostStore.remember(
+        peerId: id,
+        name: '',
+        local: local,
+      );
+    }
     if (!context.mounted) return;
     _replace(
       context,
       '/unlock',
-      arguments: UnlockArgs(hostPeerId: id, reason: reason),
+      arguments: UnlockArgs(
+        hostPeerId: id,
+        reason: reason,
+        localHost: local,
+      ),
     );
   }
 
@@ -284,6 +300,15 @@ class GateNavigator {
     required CliHostEndpoint? cli,
     required PairedPeer? host,
   }) async {
+    final id = (host?.id ?? session?.hostPeerId ?? '').trim();
+    if (id.isNotEmpty) {
+      await KnownHostStore.remember(
+        peerId: id,
+        name: host?.deviceName ?? '',
+        local:
+            cli != null && sameFingerprint(cli.fingerprint, host?.fingerprint),
+      );
+    }
     if (cli != null && sameFingerprint(cli.fingerprint, host?.fingerprint)) {
       try {
         await CliHost.attach(cli);

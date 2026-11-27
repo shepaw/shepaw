@@ -9439,6 +9439,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get unlock_switchHost => '换一台主机';
 
   @override
+  String get unlock_chooseHost => '选择主机';
+
+  @override
   String get unlock_needPassword => '需要输入主机密码';
 
   @override

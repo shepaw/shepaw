@@ -9816,6 +9816,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get unlock_switchHost => 'Use another host';
 
   @override
+  String get unlock_chooseHost => 'Choose a host';
+
+  @override
   String get unlock_needPassword => 'Host password needed';
 
   @override

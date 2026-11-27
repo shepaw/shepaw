@@ -17127,6 +17127,12 @@ abstract class AppLocalizations {
   /// **'换一台主机'**
   String get unlock_switchHost;
 
+  /// No description provided for @unlock_chooseHost.
+  ///
+  /// In zh, this message translates to:
+  /// **'选择主机'**
+  String get unlock_chooseHost;
+
   /// No description provided for @unlock_needPassword.
   ///
   /// In zh, this message translates to:

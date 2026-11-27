@@ -246,6 +246,8 @@ class UnlockArgs {
     required this.hostPeerId,
     this.reason = UnlockReason.expired,
     this.offline = false,
+    this.localHost = false,
+    this.awaitingHost = false,
   });
 
   /// 要登录的主机。为空表示本机主机。
@@ -255,4 +257,10 @@ class UnlockArgs {
 
   /// 进来时就知道主机连不上。
   final bool offline;
+
+  /// 这台电脑上的主机。peer id 解析出来之后仍然算本机。
+  final bool localHost;
+
+  /// 还没选定主机。登录页只给出主机列表，不去连本机 CLI。
+  final bool awaitingHost;
 }

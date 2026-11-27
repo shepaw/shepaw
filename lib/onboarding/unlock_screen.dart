@@ -3,14 +3,21 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
+import '../peer/models/paired_peer.dart';
 import '../services/logger_service.dart';
 import '../storage/pouch_login_keeper.dart';
+import '../utils/platform_utils.dart';
 import 'gate_controller.dart';
+import 'gate_navigator.dart';
 import 'gate_pouch.dart';
 import 'gate_entry.dart';
 import 'forgot_password.dart';
+import 'host_entry.dart';
+import 'known_host_store.dart';
 import 'offline_entry.dart';
+import 'phone_host_store.dart';
 import 'gate_errors.dart';
+import 'welcome_screen.dart';
 import 'widgets/gate_widgets.dart';
 
 /// 两端共用的解锁页：只有一个主机密码框。
@@ -37,6 +44,10 @@ class _UnlockScreenState extends State<UnlockScreen> {
   UnlockArgs? _args;
   bool _argsRead = false;
   bool _entered = false;
+  bool _userPicked = false;
+  List<KnownHost> _hosts = const [];
+  String _rememberedId = '';
+  String _rememberedName = '';
 
   @override
   void initState() {
@@ -44,6 +55,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
     PouchLoginKeeper.instance.retainGate();
     _gate = GateController(deps: widget.deps ?? GateDeps.production());
     _gate.addListener(_onChanged);
+    unawaited(_loadHosts());
   }
 
   @override
@@ -66,12 +78,39 @@ class _UnlockScreenState extends State<UnlockScreen> {
     if (_argsRead && _args == next) return;
     _argsRead = true;
     _args = next;
-    _gate.thisComputer = next.hostPeerId.isEmpty;
+    if (next.awaitingHost) {
+      _gate.thisComputer = false;
+      return;
+    }
+    _gate.thisComputer = next.localHost || next.hostPeerId.isEmpty;
     unawaited(_gate.load(next.hostPeerId));
+  }
+
+  Future<void> _loadHosts() async {
+    List<KnownHost> hosts;
+    try {
+      hosts = await KnownHostStore.read();
+    } catch (_) {
+      hosts = const [];
+    }
+    if (!mounted) return;
+    setState(() => _hosts = hosts);
+    final args = _args;
+    if (_userPicked || args == null || !args.awaitingHost) return;
+    if (_gate.hostPeerId.isNotEmpty || hosts.isEmpty) return;
+    await _selectHost(hosts.first);
   }
 
   void _onChanged() {
     if (!mounted) return;
+    final id = _gate.hostPeerId.trim();
+    final name = _gate.peer?.deviceName.trim() ?? '';
+    if (id.isNotEmpty &&
+        (id != _rememberedId || (name.isNotEmpty && name != _rememberedName))) {
+      _rememberedId = id;
+      if (name.isNotEmpty) _rememberedName = name;
+      unawaited(_rememberCurrent(id, name));
+    }
     // 主机连上之后凭据续期成功，不用用户再点一次。
     if (_gate.restored && !_entered) {
       _entered = true;
@@ -79,6 +118,20 @@ class _UnlockScreenState extends State<UnlockScreen> {
       return;
     }
     setState(() {});
+  }
+
+  Future<void> _rememberCurrent(String id, String name) async {
+    try {
+      final hosts = await KnownHostStore.remember(
+        peerId: id,
+        name: name,
+        local: _gate.thisComputer,
+      );
+      if (!mounted) return;
+      setState(() => _hosts = hosts);
+    } catch (error) {
+      LoggerService().warning('remember host failed: $error', tag: 'Gate');
+    }
   }
 
   @override
@@ -127,7 +180,9 @@ class _UnlockScreenState extends State<UnlockScreen> {
     final reason = args?.reason ?? UnlockReason.expired;
     final locked = _gate.lockedFor;
     final error = _gate.error;
-    final offline = _gate.reach == HostReachability.offline;
+    final chosen =
+        args != null && (!args.awaitingHost || _gate.hostPeerId.isNotEmpty);
+    final offline = chosen && _gate.reach == HostReachability.offline;
     // 离线卡片已经说明连不上。再写一行「连不上主机」会和卡片、状态行叠在一起。
     final looseError = error != null &&
         error.kind != GateErrorKind.credentialRejected &&
@@ -144,16 +199,27 @@ class _UnlockScreenState extends State<UnlockScreen> {
             height: 72,
           ),
         ),
-        title: _welcome(l10n),
+        title: chosen ? _welcome(l10n) : l10n.welcome_title,
+        subtitle: chosen ? null : l10n.welcome_desktopIntro,
         body: [
           Center(
-            child: HostStatusPill(
+            child: _HostMenu(
+              hosts: _hosts,
+              currentId: _gate.hostPeerId,
               hostName: hostName.isEmpty ? l10n.appTitle : hostName,
-              status: _gate.reach,
+              status: chosen ? _gate.reach : null,
               thisComputer: _gate.thisComputer,
+              offerThisComputer: offerThisComputer(
+                isDesktop: isDesktopPlatform,
+                hosts: _hosts,
+              ),
+              enabled: !_gate.busy,
+              onHost: _selectHost,
+              onThisComputer: _useThisComputer,
+              onConnect: _connectAnother,
             ),
           ),
-          if (_reasonText(l10n, reason) != null) ...[
+          if (chosen && _reasonText(l10n, reason) != null) ...[
             const SizedBox(height: 16),
             _ReasonBar(text: _reasonText(l10n, reason)!),
           ],
@@ -168,47 +234,43 @@ class _UnlockScreenState extends State<UnlockScreen> {
               detail: error?.detail,
             ),
           ],
-          const SizedBox(height: 20),
-          PasswordField(
-            controller: _password,
-            focusNode: _focus,
-            autofocus: true,
-            enabled: !_gate.busy && locked == null,
-            shakeKey: _gate.shakeKey,
-            onSubmitted: (_) => _submit(),
-          ),
-          if (looseError) ...[
-            const SizedBox(height: 12),
-            Text(
-              gateErrorTitle(l10n, error),
-              style: TextStyle(color: scheme.error),
+          if (chosen) ...[
+            const SizedBox(height: 20),
+            PasswordField(
+              controller: _password,
+              focusNode: _focus,
+              autofocus: true,
+              enabled: !_gate.busy && locked == null,
+              shakeKey: _gate.shakeKey,
+              onSubmitted: (_) => _submit(),
             ),
+            if (looseError) ...[
+              const SizedBox(height: 12),
+              Text(
+                gateErrorTitle(l10n, error),
+                style: TextStyle(color: scheme.error),
+              ),
+            ],
+            const SizedBox(height: 20),
+            FilledButton(
+              onPressed: _gate.busy || locked != null ? null : _submit,
+              child: Text(_buttonLabel(l10n, locked)),
+            ),
+            if (offline && _gate.pouch != null)
+              TextButton(
+                onPressed: _gate.busy ? null : _enterOffline,
+                child: Text(l10n.gate_enterOffline),
+              ),
           ],
-          const SizedBox(height: 20),
-          FilledButton(
-            onPressed: _gate.busy || locked != null ? null : _submit,
-            child: Text(_buttonLabel(l10n, locked)),
-          ),
-          if (offline && _gate.pouch != null)
-            TextButton(
-              onPressed: _gate.busy ? null : _enterOffline,
-              child: Text(l10n.gate_enterOffline),
-            ),
         ],
-        footer: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            TextButton(
-              onPressed: _gate.busy ? null : _forgot,
-              child: Text(l10n.unlock_forgot),
-            ),
-            const Text(' · '),
-            TextButton(
-              onPressed: _gate.busy ? null : _switchHost,
-              child: Text(l10n.unlock_switchHost),
-            ),
-          ],
-        ),
+        footer: chosen
+            ? Center(
+                child: TextButton(
+                  onPressed: _gate.busy ? null : _forgot,
+                  child: Text(l10n.unlock_forgot),
+                ),
+              )
+            : null,
       ),
     );
   }
@@ -256,9 +318,189 @@ class _UnlockScreenState extends State<UnlockScreen> {
     await Navigator.of(context).pushReplacementNamed('/home');
   }
 
-  /// 回到选主机的欢迎流程。`/welcome` 已在路由表里；不要再指向不存在的 `/hosts`。
-  void _switchHost() {
-    Navigator.of(context).pushReplacementNamed('/welcome');
+  Future<void> _selectHost(KnownHost host) async {
+    _userPicked = true;
+    _password.clear();
+    _entered = false;
+    _argsRead = true;
+    _args = UnlockArgs(
+      hostPeerId: host.peerId,
+      reason: UnlockReason.switched,
+      localHost: host.local,
+    );
+    _gate.thisComputer = host.local;
+    if (mounted) setState(() {});
+    try {
+      await HostModeStore.write(
+        host.local ? HostMode.thisComputer : HostMode.remote,
+      );
+      if (!host.local) await PhoneHostStore.write(host.peerId);
+    } catch (error) {
+      LoggerService().warning('switch host failed: $error', tag: 'Gate');
+    }
+    await _gate.load(host.peerId);
+  }
+
+  /// 第一次把主机放在这台电脑上。后面的安装、设密码仍走原来的进门判断。
+  Future<void> _useThisComputer() async {
+    _userPicked = true;
+    try {
+      await HostModeStore.write(HostMode.thisComputer);
+    } catch (error) {
+      LoggerService().warning('choose local host failed: $error', tag: 'Gate');
+    }
+    if (!mounted) return;
+    await GateNavigator.go(context);
+  }
+
+  /// 粘贴加入链接，连一台还没记过的主机。
+  Future<void> _connectAnother() async {
+    _userPicked = true;
+    final peer = await Navigator.of(context).push<PairedPeer>(
+      MaterialPageRoute<PairedPeer>(
+        builder: (_) => const ConnectRemoteView(popOnPaired: true),
+      ),
+    );
+    if (!mounted) return;
+    List<KnownHost> hosts;
+    try {
+      hosts = await KnownHostStore.read();
+    } catch (_) {
+      hosts = _hosts;
+    }
+    if (!mounted) return;
+    setState(() => _hosts = hosts);
+    if (peer == null) return;
+    await _selectHost(
+      KnownHost(
+        peerId: peer.id,
+        name: peer.deviceName,
+        local: false,
+        usedAtMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+}
+
+/// 当前主机，点开是以前连过的主机，最后一项是「去连接」。
+class _HostMenu extends StatelessWidget {
+  const _HostMenu({
+    required this.hosts,
+    required this.currentId,
+    required this.hostName,
+    required this.status,
+    required this.thisComputer,
+    required this.offerThisComputer,
+    required this.enabled,
+    required this.onHost,
+    required this.onThisComputer,
+    required this.onConnect,
+  });
+
+  final List<KnownHost> hosts;
+  final String currentId;
+  final String hostName;
+  final HostReachability? status;
+  final bool thisComputer;
+  final bool offerThisComputer;
+  final bool enabled;
+  final ValueChanged<KnownHost> onHost;
+  final VoidCallback onThisComputer;
+  final VoidCallback onConnect;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final entries = hostMenuEntries(
+      hosts: hosts,
+      offerThisComputer: offerThisComputer,
+    );
+    final reach = status;
+    return MenuAnchor(
+      alignmentOffset: const Offset(0, 6),
+      style: MenuStyle(
+        minimumSize: WidgetStateProperty.all(const Size(240, 0)),
+      ),
+      menuChildren: [
+        for (var i = 0; i < entries.length; i++) ...[
+          if (entries[i].kind == HostMenuKind.connect && i > 0) const Divider(),
+          _item(context, l10n, entries[i]),
+        ],
+      ],
+      builder: (context, controller, child) {
+        return Material(
+          color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+          borderRadius: BorderRadius.circular(20),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: !enabled
+                ? null
+                : () {
+                    if (controller.isOpen) {
+                      controller.close();
+                    } else {
+                      controller.open();
+                    }
+                  },
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (reach == null)
+                    Text(
+                      l10n.unlock_chooseHost,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    )
+                  else
+                    HostStatusPill(
+                      hostName: hostName,
+                      status: reach,
+                      thisComputer: thisComputer,
+                    ),
+                  Icon(
+                    Icons.arrow_drop_down,
+                    size: 18,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _item(
+      BuildContext context, AppLocalizations l10n, HostMenuEntry entry) {
+    switch (entry.kind) {
+      case HostMenuKind.host:
+        final host = entry.host!;
+        final current = host.peerId == currentId;
+        final name = host.name.trim().isEmpty ? host.peerId : host.name;
+        return MenuItemButton(
+          onPressed: enabled ? () => onHost(host) : null,
+          leadingIcon: Icon(
+            current ? Icons.check : Icons.computer_outlined,
+            size: 18,
+          ),
+          child: Text(name),
+        );
+      case HostMenuKind.thisComputer:
+        return MenuItemButton(
+          onPressed: enabled ? onThisComputer : null,
+          leadingIcon: const Icon(Icons.computer_outlined, size: 18),
+          child: Text(l10n.welcome_thisComputer),
+        );
+      case HostMenuKind.connect:
+        return MenuItemButton(
+          onPressed: enabled ? onConnect : null,
+          leadingIcon: const Icon(Icons.link, size: 18),
+          child: Text(l10n.welcome_goConnect),
+        );
+    }
   }
 }
 

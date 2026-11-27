@@ -5731,6 +5731,7 @@
   "unlock_tooManyAttempts": "试错太多次",
   "unlock_forgot": "忘记密码？",
   "unlock_switchHost": "换一台主机",
+  "unlock_chooseHost": "选择主机",
   "unlock_needPassword": "需要输入主机密码",
   "password_label": "主机密码",
   "password_minLength": "至少 6 位",

@@ -5300,6 +5300,7 @@
   "unlock_tooManyAttempts": "Too many attempts",
   "unlock_forgot": "Forgot password?",
   "unlock_switchHost": "Use another host",
+  "unlock_chooseHost": "Choose a host",
   "unlock_needPassword": "Host password needed",
   "password_label": "Host password",
   "password_minLength": "At least 6 characters",
