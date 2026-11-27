@@ -43,7 +43,7 @@ void main() {
     );
     expect(kept.first.peerId, 'a');
     expect(kept.first.name, 'Alpha');
-    expect(kept.first.local, isTrue);
+    expect(kept.first.local, isFalse);
     expect(await KnownHostStore.lastSelectedId(), 'a');
   });
 

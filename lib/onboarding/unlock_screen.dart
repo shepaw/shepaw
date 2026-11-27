@@ -51,6 +51,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
   List<KnownHost> _hosts = const [];
   String _rememberedId = '';
   String _rememberedName = '';
+  String _localCheckedId = '';
 
   @override
   void initState() {
@@ -128,6 +129,10 @@ class _UnlockScreenState extends State<UnlockScreen> {
       if (name.isNotEmpty) _rememberedName = name;
       unawaited(_rememberCurrent(id, name));
     }
+    if (id.isNotEmpty && id != _localCheckedId) {
+      _localCheckedId = id;
+      unawaited(_syncThisComputer(id));
+    }
     // 主机连上之后凭据续期成功，不用用户再点一次。
     if (_gate.restored && !_entered) {
       _entered = true;
@@ -139,7 +144,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
 
   Future<void> _rememberCurrent(String id, String name) async {
     try {
-      final local = _gate.thisComputer;
+      final local = _localCheckedId == id && _gate.thisComputer;
       final hosts = await KnownHostStore.remember(
         peerId: id,
         name: name,
@@ -324,12 +329,37 @@ class _UnlockScreenState extends State<UnlockScreen> {
     }
   }
 
+  /// 设密码只会改本机 shepaw。和当前主机对过指纹才给输入框，否则说明要去主机那台电脑。
   Future<void> _forgot() async {
+    final local = await hostRunsOnThisComputer(_gate.hostPeerId);
+    if (!mounted) return;
+    if (_gate.thisComputer != local) {
+      _gate.thisComputer = local;
+      _localCheckedId = _gate.hostPeerId.trim();
+      setState(() {});
+    }
     await showForgotPassword(
       context,
-      localHost: _gate.thisComputer,
+      localHost: local,
       hostPeerId: _gate.hostPeerId,
     );
+  }
+
+  Future<void> _syncThisComputer(String id) async {
+    final local = await hostRunsOnThisComputer(id);
+    if (!mounted || _gate.hostPeerId.trim() != id) return;
+    _gate.thisComputer = local;
+    try {
+      await KnownHostStore.remember(
+        peerId: id,
+        name: _gate.peer?.deviceName ?? '',
+        local: local,
+        select: false,
+      );
+    } catch (error) {
+      LoggerService().warning('sync host locality failed: $error', tag: 'Gate');
+    }
+    if (mounted) setState(() {});
   }
 
   /// 主机连不上但本机有缓存：先看东西，连上了自动续期。

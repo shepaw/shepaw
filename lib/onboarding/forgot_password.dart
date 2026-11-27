@@ -8,10 +8,31 @@ import '../../services/cli_host.dart';
 import '../../services/cli_pouch.dart';
 import '../../services/noise_identity.dart';
 import '../../services/logger_service.dart';
-import '../storage/pouch_login_keeper.dart';
+import '../peer/pairing_endpoints.dart';
+import '../peer/services/peer_storage_service.dart';
 import '../storage/pouch_session.dart';
 import 'gate_navigator.dart';
 import 'widgets/gate_widgets.dart';
+
+/// 正在登录的主机是不是这台电脑上的 shepaw。
+///
+/// 忘记密码里的设密码只会改本机那份口令。远端主机对不上指纹时，这里改了也不生效。
+Future<bool> hostRunsOnThisComputer(String hostPeerId) async {
+  if (!CliHost.localCliSupported) return false;
+  final CliHostEndpoint? cli;
+  try {
+    cli = await CliHost.detect();
+  } catch (_) {
+    return false;
+  }
+  if (cli == null) return false;
+  final id = hostPeerId.trim();
+  if (id.isEmpty) return true;
+  final peer = await PeerStorageService().getPeerById(id);
+  final fingerprint = peer?.fingerprint.trim() ?? '';
+  if (fingerprint.isEmpty) return false;
+  return sameFingerprint(cli.fingerprint, fingerprint);
+}
 
 /// 忘记主机密码。
 ///

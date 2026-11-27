@@ -86,7 +86,7 @@ class KnownHostStore {
   ///
   /// [select] 为真才把它当成「当前要登录的那台」，并排到名单最前。
   /// 只是记下一台、用户还没确定时用 `select: false`。
-  /// 一旦标成本机，之后不会被一次远端记录抹掉。
+  /// [local] 以这次为准。远端主机被误标成「这台电脑」时，对过指纹后要能改回来。
   static Future<List<KnownHost>> remember({
     required String peerId,
     required String name,
@@ -131,7 +131,7 @@ class KnownHostStore {
       next.add(
         host.copyWith(
           name: trimmed.isEmpty ? host.name : trimmed,
-          local: host.local || local,
+          local: local,
           usedAtMs: select ? now : host.usedAtMs,
         ),
       );

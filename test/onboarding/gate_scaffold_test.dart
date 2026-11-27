@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shepaw/l10n/app_localizations.dart';
 import 'package:shepaw/onboarding/widgets/gate_widgets.dart';
+import 'package:shepaw/providers/locale_provider.dart';
 
 void main() {
   const screen = Size(400, 800);
@@ -44,5 +48,33 @@ void main() {
     final footerBottom = tester.getBottomLeft(find.text('忘记密码')).dy;
     expect(footerBottom, greaterThan(keyboardTop - 100));
     expect(footerBottom, lessThanOrEqualTo(keyboardTop));
+  });
+
+  testWidgets('右上角可以切换语言', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final locale = LocaleProvider();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider<LocaleProvider>.value(
+        value: locale,
+        child: MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const GateScaffold(
+            title: '标题',
+            body: [Text('内容')],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byIcon(Icons.language), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.language));
+    await tester.pumpAndSettle();
+    expect(find.text('English'), findsWidgets);
+    await tester.tap(find.text('English').last);
+    await tester.pumpAndSettle();
+    expect(locale.locale?.languageCode, 'en');
   });
 }

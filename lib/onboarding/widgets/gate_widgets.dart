@@ -2,8 +2,10 @@ import 'dart:math' show sin, pi;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../providers/locale_provider.dart';
 import '../../theme/app_theme.dart';
 
 /// 门页的骨架。
@@ -57,64 +59,171 @@ class GateScaffold extends StatelessWidget {
           ),
         ),
         child: SafeArea(
-          child: Column(
+          child: Stack(
+            fit: StackFit.expand,
             children: [
-              Expanded(
-                // 滚动区域铺满窗口，滚动条才贴在窗口最右边。
-                // 内容仍限制在 440 宽并居中。
-                child: ListView(
-                  children: [
+              Column(
+                children: [
+                  Expanded(
+                    // 滚动区域铺满窗口，滚动条才贴在窗口最右边。
+                    // 内容仍限制在 440 宽并居中。
+                    child: ListView(
+                      children: [
+                        Center(
+                          child: ConstrainedBox(
+                            constraints:
+                                const BoxConstraints(maxWidth: maxWidth),
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.fromLTRB(24, 32, 24, 16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  if (avatar != null) ...[
+                                    Center(child: avatar!),
+                                    const SizedBox(height: 20),
+                                  ],
+                                  if (title != null)
+                                    Text(
+                                      title!,
+                                      textAlign: TextAlign.center,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .headlineSmall,
+                                    ),
+                                  if (subtitle != null) ...[
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      subtitle!,
+                                      textAlign: TextAlign.center,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium,
+                                    ),
+                                  ],
+                                  const SizedBox(height: 28),
+                                  ...body,
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (footer != null)
                     Center(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: maxWidth),
                         child: Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 32, 24, 16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (avatar != null) ...[
-                                Center(child: avatar!),
-                                const SizedBox(height: 20),
-                              ],
-                              if (title != null)
-                                Text(
-                                  title!,
-                                  textAlign: TextAlign.center,
-                                  style:
-                                      Theme.of(context).textTheme.headlineSmall,
-                                ),
-                              if (subtitle != null) ...[
-                                const SizedBox(height: 8),
-                                Text(
-                                  subtitle!,
-                                  textAlign: TextAlign.center,
-                                  style:
-                                      Theme.of(context).textTheme.bodyMedium,
-                                ),
-                              ],
-                              const SizedBox(height: 28),
-                              ...body,
-                            ],
-                          ),
+                          padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+                          child: footer,
                         ),
                       ),
                     ),
-                  ],
-                ),
+                ],
               ),
-              if (footer != null)
-                Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: maxWidth),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
-                      child: footer,
-                    ),
-                  ),
-                ),
+              const Positioned(
+                top: 4,
+                right: 12,
+                child: _GateLanguageButton(),
+              ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 登录页右上角的语言切换。没有 [LocaleProvider] 时不显示，方便单测。
+class _GateLanguageButton extends StatelessWidget {
+  const _GateLanguageButton();
+
+  @override
+  Widget build(BuildContext context) {
+    final LocaleProvider provider;
+    try {
+      provider = Provider.of<LocaleProvider>(context);
+    } on ProviderNotFoundException {
+      return const SizedBox.shrink();
+    }
+    final l10n = AppLocalizations.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final code = Localizations.localeOf(context).languageCode;
+    final label = code == 'en'
+        ? l10n.settings_languageEnglish
+        : l10n.settings_languageChinese;
+    final selected = provider.locale?.languageCode;
+    return Material(
+      color: scheme.surface.withValues(alpha: 0.92),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      child: PopupMenuButton<String>(
+        tooltip: l10n.settings_languageDialogTitle,
+        padding: EdgeInsets.zero,
+        offset: const Offset(0, 36),
+        onSelected: (value) {
+          switch (value) {
+            case 'system':
+              provider.setLocale(null);
+            case 'en':
+              provider.setLocale(const Locale('en'));
+            case 'zh':
+              provider.setLocale(const Locale('zh'));
+          }
+        },
+        itemBuilder: (context) => [
+          _languageItem(
+            context,
+            value: 'system',
+            label: l10n.settings_languageFollowSystem,
+            checked: selected == null,
+          ),
+          _languageItem(
+            context,
+            value: 'en',
+            label: l10n.settings_languageEnglish,
+            checked: selected == 'en',
+          ),
+          _languageItem(
+            context,
+            value: 'zh',
+            label: l10n.settings_languageChinese,
+            checked: selected == 'zh',
+          ),
+        ],
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.language, size: 16, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 6),
+              Text(label, style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  PopupMenuItem<String> _languageItem(
+    BuildContext context, {
+    required String value,
+    required String label,
+    required bool checked,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return PopupMenuItem<String>(
+      value: value,
+      child: Row(
+        children: [
+          Expanded(child: Text(label)),
+          if (checked) Icon(Icons.check, size: 18, color: scheme.primary),
+        ],
       ),
     );
   }
@@ -240,7 +349,9 @@ class PasswordFieldState extends State<PasswordField>
               suffixIcon: IconButton(
                 tooltip: _obscure ? l10n.password_show : l10n.password_hide,
                 icon: Icon(
-                  _obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                  _obscure
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
                 ),
                 onPressed: () => setState(() => _obscure = !_obscure),
               ),
@@ -294,10 +405,14 @@ class HostStatusPill extends StatelessWidget {
     final l10n = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
     final (color, label) = switch (status) {
-      HostReachability.online => (const Color(0xFF2E9E5B), l10n.hostStatus_online),
-      HostReachability.connecting ||
-      HostReachability.unknown =>
-        (scheme.outline, l10n.hostStatus_connecting),
+      HostReachability.online => (
+          const Color(0xFF2E9E5B),
+          l10n.hostStatus_online
+        ),
+      HostReachability.connecting || HostReachability.unknown => (
+          scheme.outline,
+          l10n.hostStatus_connecting
+        ),
       HostReachability.offline => (scheme.error, l10n.hostStatus_offline),
     };
     final suffix = thisComputer ? ' · ${l10n.unlock_hostThisComputer}' : '';
