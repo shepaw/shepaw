@@ -38,6 +38,7 @@ import 'chat/pending_form_dock.dart'
     show DockedInteractionPlaceholder, pendingQuestionKind;
 import 'chat/dispatch_card.dart';
 import 'chat/relay_approval_card.dart';
+import 'miniapp/miniapp_chat_card.dart';
 import 'avatar_image.dart';
 import 'chat/sticky_in_view_header.dart';
 import '../services/she_service.dart';
@@ -1265,6 +1266,14 @@ class MessageBubble extends StatelessWidget {
 
   /// Interactive cards/buttons appended below message text (approval, forms, etc.).
   Widget? _buildInteractiveFooter(BuildContext context) {
+    // 惜宝发出的应用卡片：只给入口，点开走全屏预览；聊天里不内嵌页面树。
+    final miniAppCard = MiniAppCardPayload.fromMetadata(
+      message.metadata?['miniapp'],
+    );
+    if (miniAppCard != null) {
+      return MiniAppChatCard(payload: miniAppCard);
+    }
+
     if (message.metadata?['group_session_action'] != null ||
         message.metadata?['session_action'] != null) {
       return GroupSessionSwitchCard(message: message);

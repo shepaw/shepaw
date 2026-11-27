@@ -11,6 +11,7 @@ import 'services/token_service.dart';
 import 'services/remote_agent_service.dart';
 import 'services/contacts_directory.dart';
 import 'services/message_collapse_preference.dart';
+import 'services/miniapp/miniapp_session_factory.dart';
 import 'services/composer_draft_service.dart';
 import 'services/session/last_activated_session_store.dart';
 import 'services/update_notification_service.dart';
@@ -114,6 +115,11 @@ void setupServiceLocator() {
       ));
   getIt.registerLazySingleton<HubGroupRegistry>(() => HubGroupRegistry());
   getIt.registerLazySingleton<HubSheMind>(() => HubSheMind());
+
+  // AI 应用预览会话工厂：Phase 0 默认 mock 执行器，P0-7 后接真主机。
+  getIt.registerLazySingleton<MiniAppSessionFactory>(
+    () => MiniAppSessionFactory(),
+  );
 
   if (!getIt.isRegistered<EventBus>()) {
     final bus = EventBus();

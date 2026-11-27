@@ -11,6 +11,7 @@ library;
 
 import 'dart:convert';
 
+import '../local_user_identity.dart';
 import 'miniapp_binding_eval.dart';
 import 'miniapp_host_executor.dart';
 import 'miniapp_runtime_types.dart';
@@ -137,6 +138,52 @@ class MiniAppRuntime {
   }
 
   MiniAppRequestRecord? requestRecord(String requestId) => _requests[requestId];
+
+  /// P0-9：当前栈顶实例的原始（未求值）渲染树。
+  ///
+  /// 渲染器按节点逐项求值，事件 handler 要等到触发时再带 `event` / `item`
+  /// 解析，因此不能直接用 `snapshot.tree`（它已经用页面 state 求过一遍）。
+  Object? get rawTree => _stack.isEmpty ? null : _deepCopy(_stack.last.tree);
+
+  /// P0-9：按列表项 / 事件上下文解析一个节点或子树。
+  Object? resolveNode(
+    Object? node, {
+    Map<String, Object?>? item,
+    Map<String, Object?>? event,
+    Map<String, Object?>? input,
+  }) {
+    if (_stack.isEmpty) return _deepCopy(node);
+    final top = _stack.last;
+    return _resolveTree(
+      node,
+      top.bindings,
+      top.state,
+      top.derived,
+      item: item,
+      event: event,
+      input: input,
+      frozenEnv: MiniAppFrozenEnv(
+        now: env.now,
+        uuid: env.uuid,
+        timezone: env.timezone,
+      ),
+      extraContext: <String, Object?>{
+        'env': <String, Object?>{
+          if (env.now != null) 'now': env.now,
+          if (env.timezone != null) 'timezone': env.timezone,
+          if (env.uuid != null) 'uuid': env.uuid,
+          if (env.platform != null) 'platform': env.platform,
+          if (env.locale != null) 'locale': env.locale,
+          if (env.theme != null) 'theme': env.theme,
+        },
+        'app': <String, Object?>{'id': appId, 'sessionId': appSessionId},
+        'user': <String, Object?>{
+          'id': LocalUserIdentity.id,
+          'name': LocalUserIdentity.displayName,
+        },
+      },
+    );
+  }
 
   /// 丢弃 10 分钟前的幂等记录。运行时没有时钟，`nowMs` 由调用方提供。
   ///
@@ -761,22 +808,57 @@ Object? _resolveTree(
   Object? tree,
   Map<String, MiniAppBinding> bindings,
   Map<String, Object?> state,
-  Map<String, Object?> derived,
-) {
+  Map<String, Object?> derived, {
+  Map<String, Object?>? item,
+  Map<String, Object?>? event,
+  Map<String, Object?>? input,
+  MiniAppFrozenEnv? frozenEnv,
+  Map<String, Object?>? extraContext,
+}) {
   final slot = _asSlot(tree);
   if (slot != null) {
-    return _evalSlot(slot, bindings, state, derived);
+    return _evalSlot(
+      slot,
+      bindings,
+      state,
+      derived,
+      item: item,
+      event: event,
+      input: input,
+      frozenEnv: frozenEnv,
+      extraContext: extraContext,
+    );
   }
   if (tree is Map) {
     final out = <String, Object?>{};
     tree.forEach((key, value) {
-      out[key.toString()] = _resolveTree(value, bindings, state, derived);
+      out[key.toString()] = _resolveTree(
+        value,
+        bindings,
+        state,
+        derived,
+        item: item,
+        event: event,
+        input: input,
+        frozenEnv: frozenEnv,
+        extraContext: extraContext,
+      );
     });
     return out;
   }
   if (tree is List) {
     return tree
-        .map<Object?>((value) => _resolveTree(value, bindings, state, derived))
+        .map<Object?>((value) => _resolveTree(
+              value,
+              bindings,
+              state,
+              derived,
+              item: item,
+              event: event,
+              input: input,
+              frozenEnv: frozenEnv,
+              extraContext: extraContext,
+            ))
         .toList();
   }
   return tree;
@@ -792,8 +874,13 @@ Object? _evalSlot(
   String slot,
   Map<String, MiniAppBinding> bindings,
   Map<String, Object?> state,
-  Map<String, Object?> derived,
-) {
+  Map<String, Object?> derived, {
+  Map<String, Object?>? item,
+  Map<String, Object?>? event,
+  Map<String, Object?>? input,
+  MiniAppFrozenEnv? frozenEnv,
+  Map<String, Object?>? extraContext,
+}) {
   final binding = bindings[slot];
   if (binding == null) return null;
   if (binding.kind == MiniAppBindingKind.host) {
@@ -802,8 +889,15 @@ Object? _evalSlot(
   try {
     return evalMiniAppBinding(
       binding.expr,
-      <String, Object?>{'state': state},
+      <String, Object?>{
+        'state': state,
+        if (item != null) 'item': item,
+        if (event != null) 'event': event,
+        if (input != null) 'input': input,
+        ...?extraContext,
+      },
       scope: MiniAppBindingScope.local,
+      env: frozenEnv,
     );
   } on MiniAppBindingError {
     return null;
