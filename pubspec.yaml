@@ -49,6 +49,9 @@ dependencies:
   # 工具
   uuid: ^4.3.3
   intl: ^0.20.2
+  # AI 应用的本地绑定求值器要按 IANA 时区渲染时间（Spec §1.3 / D18）。
+  # 纯 Dart 包，不依赖平台插件。
+  timezone: ^0.10.1
   logger: ^2.0.2
   archive: ^3.4.9
   share_plus: ^7.2.1
