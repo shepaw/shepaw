@@ -241,8 +241,13 @@ class AppBootstrap {
   }
 
   /// 回前台时同步通道密钥：仍有效就装回，过期只清通道、不拆当前袋子库和连接。
+  /// 主机已经要求重新输入密码时，不能再把被拒绝的旧会话装回通道。
   static Future<void> _syncChannelOnResume() async {
     try {
+      if (PouchLoginKeeper.instance.passwordRequired.value) {
+        PouchChannel.clear();
+        return;
+      }
       final session = await PouchSessionStore.readActive();
       if (session != null &&
           session.isLoggedIn(DateTime.now().millisecondsSinceEpoch)) {

@@ -4,6 +4,7 @@ import 'dart:io' show Platform;
 import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:provider/provider.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'l10n/app_localizations.dart';
@@ -24,6 +25,8 @@ import 'app_bootstrap.dart';
 import 'service_locator.dart';
 import 'services/app_lock_coordinator.dart';
 import 'services/app_lock_service.dart';
+import 'services/pouch_relogin_coordinator.dart';
+import 'storage/pouch_login_keeper.dart';
 import 'storage/pouch_session.dart';
 import 'theme/app_theme.dart';
 import 'widgets/compact_build_error.dart';
@@ -40,6 +43,7 @@ import 'onboarding/gate_entry.dart';
 import 'onboarding/unlock_screen.dart';
 import 'onboarding/welcome_screen.dart';
 import 'onboarding/gate_navigator.dart';
+import 'onboarding/offline_entry.dart';
 import 'onboarding/create_password_screen.dart';
 import 'onboarding/setup_done_screen.dart';
 
@@ -248,12 +252,43 @@ class _MyAppState extends State<MyApp> {
   AppLifecycleListener? _lifecycle;
   late final AppLockService _lock = getIt<AppLockService>();
   late final AppLockCoordinator _lockCoordinator;
+  late final PouchReloginCoordinator _reloginCoordinator;
 
   @override
   void initState() {
     super.initState();
     _listenForPermissionRequests();
     _listenForLock();
+    _listenForRelogin();
+  }
+
+  /// 主机已经要求重新登录时，确保不会停留在主界面上。
+  void _listenForRelogin() {
+    _reloginCoordinator = PouchReloginCoordinator(
+      passwordRequired: () => PouchLoginKeeper.instance.passwordRequired.value,
+      onGate: () => RouteGateObserver.onGate.value,
+      offlineEntry: () => OfflineEntry.active.value,
+      openGate: () async {
+        final context = navigatorKey.currentContext;
+        if (context == null) return;
+        await GateNavigator.go(
+          context,
+          hint: const GateHint(unlockReason: UnlockReason.hostRestarted),
+        );
+      },
+      schedule: (task) {
+        SchedulerBinding.instance.addPostFrameCallback((_) => task());
+      },
+    );
+    PouchLoginKeeper.instance.passwordRequired
+        .addListener(_onReloginStateChanged);
+    RouteGateObserver.onGate.addListener(_onReloginStateChanged);
+    _onReloginStateChanged();
+  }
+
+  void _onReloginStateChanged() {
+    if (!mounted) return;
+    _reloginCoordinator.check();
   }
 
   /// 应用锁：冷启动和回前台超过阈值都要先验证身份。
@@ -382,6 +417,9 @@ class _MyAppState extends State<MyApp> {
     _permissionSub?.cancel();
     _lock.removeListener(_onLockStateChanged);
     RouteGateObserver.onGate.removeListener(_onLockStateChanged);
+    PouchLoginKeeper.instance.passwordRequired
+        .removeListener(_onReloginStateChanged);
+    RouteGateObserver.onGate.removeListener(_onReloginStateChanged);
     _lifecycle?.dispose();
     super.dispose();
   }

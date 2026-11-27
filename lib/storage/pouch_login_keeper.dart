@@ -1,9 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-
 import '../onboarding/gate_entry.dart';
 import '../onboarding/gate_navigator.dart';
+import '../onboarding/offline_entry.dart';
+import '../services/route_gate.dart';
 import '../peer/services/peer_connection_manager.dart';
 import '../service_locator.dart';
 import '../services/logger_service.dart';
@@ -41,7 +42,8 @@ class PouchLoginKeeper {
   static final PouchLoginKeeper instance = PouchLoginKeeper.production();
 
   factory PouchLoginKeeper.production() {
-    return PouchLoginKeeper(
+    late final PouchLoginKeeper keeper;
+    keeper = PouchLoginKeeper(
       events: PeerConnectionManager.instance.controlEvents,
       readSession: PouchSessionStore.readActive,
       login: ({required hostPeerId, required pouchId, String? credential}) =>
@@ -62,19 +64,26 @@ class PouchLoginKeeper {
       credentials: PouchCredentialStore.instance,
       // 走 GateNavigator：它知道自己该去解锁页还是欢迎页，还带上「主机重启了」
       // 这个原因，解锁页才能解释为什么要输一次密码。
+      // 还在门页或导航器还没起来时不抢导航：启动页自己的进门决策会读
+      // passwordRequired，MyApp 里的 PouchReloginCoordinator 也会在离开门页时兜底。
+      // 袋子被删除（passwordRequired == false）时同样必须能从主页退回门页。
       openChooser: () {
         final context = navigatorKey.currentContext;
-        if (context == null) return;
+        if (context == null || RouteGateObserver.onGate.value) return;
+        final needsPassword = keeper.passwordRequired.value;
         unawaited(
           GateNavigator.go(
             context,
-            hint: const GateHint(unlockReason: UnlockReason.hostRestarted),
+            hint: needsPassword
+                ? const GateHint(unlockReason: UnlockReason.hostRestarted)
+                : null,
           ),
         );
       },
       log: (message) => LoggerService().info(message, tag: 'PouchLoginKeeper'),
       releaseContext: PouchContextSwitcher.release,
     );
+    return keeper;
   }
 
   final Stream<PeerControlEvent> events;
@@ -118,8 +127,10 @@ class PouchLoginKeeper {
     Duration(seconds: 60),
   ];
 
-  /// 主机要求输密码、自动恢复已经走不通了。登录页之外的地方（聊天页顶部
-  /// 提示条）靠它告诉用户「不是没有回复，是要你重新登录」。
+  /// 主机要求输密码、自动恢复已经走不通了。
+  ///
+  /// 冷启动的进门决策会读它：磁盘上的会话可能还没过期，但主机已经拒绝了，
+  /// 这时不能进主页。登录页之外如果还停得住，提示条用它说明原因。
   final ValueNotifier<bool> _passwordRequired = ValueNotifier<bool>(false);
 
   ValueListenable<bool> get passwordRequired => _passwordRequired;
@@ -170,7 +181,10 @@ class PouchLoginKeeper {
   }
 
   /// 提示条上的「去登录」。
-  void requestSignIn() => _requestChooser();
+  void requestSignIn() {
+    OfflineEntry.active.value = false;
+    _requestChooser();
+  }
 
   /// 密码登录成功了（登录页 / 手机认证页），提示条该收起来。
   void clearPasswordRequired() {
@@ -178,6 +192,7 @@ class PouchLoginKeeper {
     _failureCount = 0;
     _retryNotBefore = null;
     _passwordRequired.value = false;
+    OfflineEntry.active.value = false;
   }
 
   void start() {
@@ -264,6 +279,7 @@ class PouchLoginKeeper {
     _failureCount = 0;
     _retryNotBefore = null;
     _passwordRequired.value = false;
+    OfflineEntry.active.value = false;
     log?.call('重新登录成功：pouch=${session.pouchId}');
     if (!_relogged.isClosed) _relogged.add(null);
   }

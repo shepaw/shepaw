@@ -10,6 +10,7 @@ import '../storage/pouch_credential_store.dart';
 import '../storage/pouch_context_switcher.dart';
 import '../storage/pouch_grant.dart';
 import '../storage/pouch_login_client.dart';
+import '../storage/pouch_login_keeper.dart';
 import '../storage/pouch_session.dart';
 
 /// 静默续期的结果。
@@ -203,8 +204,7 @@ class CredentialRestore {
 CredentialRestore productionCredentialRestore({CliHostEndpoint? cli}) {
   return CredentialRestore(
     readSession: PouchSessionStore.readActive,
-    lookupPeer: (hostPeerId) =>
-        PeerStorageService().getPeerById(hostPeerId),
+    lookupPeer: (hostPeerId) => PeerStorageService().getPeerById(hostPeerId),
     readCredential: ({
       required String hostPeerId,
       required String pouchId,
@@ -220,7 +220,8 @@ CredentialRestore productionCredentialRestore({CliHostEndpoint? cli}) {
     connect: (peer, {required bool redial}) async {
       // 本机主机走 attach：它顺手把地址收回环，老 session 里的旧端口也一起修好。
       final local = cli ?? await CliHost.detect();
-      if (local != null && sameFingerprint(local.fingerprint, peer.fingerprint)) {
+      if (local != null &&
+          sameFingerprint(local.fingerprint, peer.fingerprint)) {
         await CliHost.attach(local);
         return;
       }
@@ -245,7 +246,10 @@ CredentialRestore productionCredentialRestore({CliHostEndpoint? cli}) {
     persist: (next) async {
       await PouchSessionStore(await PouchSessionStore.appFile()).save(next);
     },
-    install: PouchContextSwitcher.install,
+    install: (session) async {
+      await PouchContextSwitcher.install(session);
+      PouchLoginKeeper.instance.clearPasswordRequired();
+    },
     saveCredential: ({
       required String hostPeerId,
       required String pouchId,
