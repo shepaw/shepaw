@@ -17,6 +17,7 @@ import '../../storage/pouch_credential_store.dart';
 import '../../storage/pouch_context_switcher.dart';
 import '../../storage/pouch_login.dart';
 import '../../storage/pouch_login_client.dart';
+import '../../storage/pouch_login_keeper.dart';
 import '../../storage/pouch_session.dart';
 import '../../utils/platform_utils.dart';
 import '../../service_locator.dart' show navigatorKey;
@@ -210,14 +211,7 @@ class SettingsModel extends ChangeNotifier {
       },
     );
     if (confirmed != true || !context.mounted) return;
-    final session = await PouchSessionStore.readActive();
-    await PhonePouchMemory.rememberSession(session);
-    if (session != null) {
-      await PouchCredentialStore.instance.delete(session.hostPeerId);
-    }
-    await PouchContextSwitcher.release();
-    await PouchSessionStore(await PouchSessionStore.appFile()).forget();
-    PouchChannel.clear();
+    await _clearActiveSession();
     if (!context.mounted) return;
     Navigator.of(context, rootNavigator: true).pushNamedAndRemoveUntil(
       '/pouch',
@@ -226,20 +220,31 @@ class SettingsModel extends ChangeNotifier {
     );
   }
 
-  /// 清掉登录态，用根导航离开设置页。
+  /// 先清掉登录态和 keeper 状态，再删设备凭据、释放业务库与连接。
   ///
-  /// 桌面设置盖在子 Navigator 上，那个导航的 `onGenerateRoute` 不看名字，
-  /// 一律再生成一张设置页。所以不能用离按钮最近的 Navigator。
-  static Future<void> logoutToGate() async {
+  /// `PouchContextSwitcher.release()` 会先清通道密钥再异步停服务/关库，
+  /// 若此时 session 仍在磁盘或缓存里，在途帧触发的 `pouch_login_required`
+  /// 会让 keeper 读到旧 session 又拿不到已删的凭据，误判为主机重启要求输密码，
+  /// 在退出途中亮起顶部提示条并抢导航。
+  static Future<void> _clearActiveSession() async {
     final session = await PouchSessionStore.readActive();
     await PhonePouchMemory.rememberSession(session);
+    await PouchSessionStore(await PouchSessionStore.appFile()).forget();
+    PouchLoginKeeper.instance.clearPasswordRequired();
+    PouchChannel.clear();
     // 退出登录要连本机的设备凭据一起清掉：留着它，下次开机还会自动恢复登录。
     if (session != null) {
       await PouchCredentialStore.instance.delete(session.hostPeerId);
     }
     await PouchContextSwitcher.release();
-    await PouchSessionStore(await PouchSessionStore.appFile()).forget();
-    PouchChannel.clear();
+  }
+
+  /// 清掉登录态，用根导航离开设置页。
+  ///
+  /// 桌面设置盖在子 Navigator 上，那个导航的 `onGenerateRoute` 不看名字，
+  /// 一律再生成一张设置页。所以不能用离按钮最近的 Navigator。
+  static Future<void> logoutToGate() async {
+    await _clearActiveSession();
     final nav = navigatorKey.currentState;
     if (nav == null) return;
     final desktop = isDesktopPlatform;
@@ -265,8 +270,7 @@ class SettingsModel extends ChangeNotifier {
     nav.pushNamedAndRemoveUntil(
       route,
       (_) => false,
-      arguments:
-          phoneHost == null ? null : UnlockArgs(hostPeerId: phoneHost),
+      arguments: phoneHost == null ? null : UnlockArgs(hostPeerId: phoneHost),
     );
   }
 }

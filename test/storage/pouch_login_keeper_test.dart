@@ -315,8 +315,7 @@ void main() {
       hostPeerId: 'host-1',
       pouchId: 'pouch-a',
       credential: credential,
-      expiresAtMs:
-          DateTime.now().add(ttl).millisecondsSinceEpoch,
+      expiresAtMs: DateTime.now().add(ttl).millisecondsSinceEpoch,
     );
     return store;
   }
@@ -661,6 +660,83 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     await Future<void>.delayed(Duration.zero);
     expect(forgotten, isFalse);
+    await events.close();
+  });
+
+  test('重登在途时用户退出登录：主机返回要密码不再亮提示条也不跳门页', () async {
+    final events = StreamController<PeerControlEvent>();
+    final loginGate = Completer<PouchLoginGrant>();
+    PouchSession? active = session();
+    var cleared = false;
+    var opened = false;
+    final keeper = PouchLoginKeeper(
+      events: events.stream,
+      readSession: () async => active,
+      login: ({
+        required hostPeerId,
+        required pouchId,
+        String? credential,
+      }) =>
+          loginGate.future,
+      persist: (_) async => fail('should not save'),
+      install: (_) async => fail('should not install'),
+      forgetSession: () async => fail('should not forget'),
+      clearChannel: () => cleared = true,
+      openChooser: () => opened = true,
+    );
+    keeper.start();
+    events.add(required());
+    await settle();
+
+    // 在途等待期间用户主动退出登录，清掉了当前会话。
+    active = null;
+    loginGate.completeError(const PouchPasswordRequired('密码不对'));
+    await settle();
+
+    expect(cleared, isFalse);
+    expect(opened, isFalse);
+    expect(keeper.passwordRequired.value, isFalse);
+    await events.close();
+  });
+
+  test('重登在途时用户退出登录：主机返回新会话也不得装回', () async {
+    final events = StreamController<PeerControlEvent>();
+    final loginGate = Completer<PouchLoginGrant>();
+    PouchSession? active = session();
+    var persisted = false;
+    var installed = false;
+    final keeper = PouchLoginKeeper(
+      events: events.stream,
+      readSession: () async => active,
+      login: ({
+        required hostPeerId,
+        required pouchId,
+        String? credential,
+      }) =>
+          loginGate.future,
+      persist: (_) async => persisted = true,
+      install: (_) async => installed = true,
+      forgetSession: () async => fail('should not forget'),
+      clearChannel: () => fail('should not clear'),
+      openChooser: () => fail('should not open'),
+    );
+    keeper.start();
+    events.add(required());
+    await settle();
+
+    active = null;
+    loginGate.complete(
+      const PouchLoginGrant(
+        token: 'late-token',
+        sessionId: 'sid-late',
+        expiresAtMs: 99999,
+      ),
+    );
+    await settle();
+
+    expect(persisted, isFalse);
+    expect(installed, isFalse);
+    expect(keeper.reloginGeneration, 0);
     await events.close();
   });
 }

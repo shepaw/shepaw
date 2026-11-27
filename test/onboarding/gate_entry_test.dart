@@ -39,6 +39,7 @@ void main() {
     String? localCliFingerprint = localFp,
     String? sessionHostFingerprint = localFp,
     int nowMs = now,
+    bool requireRelogin = false,
   }) {
     return resolveGate(
       isDesktop: isDesktop,
@@ -51,6 +52,7 @@ void main() {
       nowMs: nowMs,
       localCliFingerprint: localCliFingerprint,
       sessionHostFingerprint: sessionHostFingerprint,
+      requireRelogin: requireRelogin,
     );
   }
 
@@ -344,6 +346,44 @@ void main() {
       final unlock = entry as GoUnlock;
       expect(unlock.isLocalHost, isTrue);
       expect(unlock.reason, UnlockReason.expired);
+    });
+  });
+
+  group('主机明确要求重新登录（requireRelogin）', () {
+    test('桌面本机：忽略未过期的旧会话与凭据，直接进解锁页而不是回主页', () {
+      final entry = resolve(
+        mode: HostMode.thisComputer,
+        cli: LocalCliStatus.running,
+        localPasswordSet: true,
+        session: live(),
+        credentialValid: true,
+        requireRelogin: true,
+      );
+      expect(entry, isA<GoUnlock>());
+      expect((entry as GoUnlock).isLocalHost, isTrue);
+    });
+
+    test('桌面远端：保留旧会话里的 hostPeerId 去解锁页，不回主页也不重试凭据', () {
+      final entry = resolve(
+        mode: HostMode.remote,
+        session: live(hostPeerId: 'peer-remote'),
+        credentialValid: true,
+        requireRelogin: true,
+      );
+      expect(entry, isA<GoUnlock>());
+      expect((entry as GoUnlock).hostPeerId, 'peer-remote');
+    });
+
+    test('手机：忽略未过期的旧会话与凭据，直接进解锁页', () {
+      final entry = resolve(
+        isDesktop: false,
+        session: live(hostPeerId: 'peer-1'),
+        rememberedHostId: 'peer-1',
+        credentialValid: true,
+        requireRelogin: true,
+      );
+      expect(entry, isA<GoUnlock>());
+      expect((entry as GoUnlock).hostPeerId, 'peer-1');
     });
   });
 }

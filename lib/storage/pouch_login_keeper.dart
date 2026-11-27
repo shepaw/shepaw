@@ -7,7 +7,6 @@ import '../onboarding/gate_navigator.dart';
 import '../peer/services/peer_connection_manager.dart';
 import '../service_locator.dart';
 import '../services/logger_service.dart';
-import '../utils/platform_utils.dart';
 import 'pouch_credential_store.dart';
 import 'pouch_grant.dart';
 import 'pouch_login.dart';
@@ -45,9 +44,8 @@ class PouchLoginKeeper {
     return PouchLoginKeeper(
       events: PeerConnectionManager.instance.controlEvents,
       readSession: PouchSessionStore.readActive,
-      login:
-          ({required hostPeerId, required pouchId, String? credential}) =>
-              requestPouchLogin(
+      login: ({required hostPeerId, required pouchId, String? credential}) =>
+          requestPouchLogin(
         hostPeerId: hostPeerId,
         pouchId: pouchId,
         credential: credential,
@@ -74,8 +72,7 @@ class PouchLoginKeeper {
           ),
         );
       },
-      log: (message) =>
-          LoggerService().info(message, tag: 'PouchLoginKeeper'),
+      log: (message) => LoggerService().info(message, tag: 'PouchLoginKeeper'),
       releaseContext: PouchContextSwitcher.release,
     );
   }
@@ -238,7 +235,16 @@ class PouchLoginKeeper {
     }
   }
 
+  Future<bool> _isStillActive(PouchSession session) async {
+    final current = await readSession();
+    return current != null &&
+        current.hostPeerId == session.hostPeerId &&
+        current.pouchId == session.pouchId;
+  }
+
   Future<void> _acceptGrant(PouchSession session, PouchLoginGrant grant) async {
+    // 等待主机回包期间用户可能已经退出登录或切了袋子，不能把旧会话装回去。
+    if (!await _isStillActive(session)) return;
     // 和冷启动的静默续期共用同一段：装会话、发新凭据，两边不能各写一份。
     await applyLoginGrant(
       session: session,
@@ -263,6 +269,8 @@ class PouchLoginKeeper {
   }
 
   Future<void> _handleFailure(PouchSession session, Object error) async {
+    // 退出登录或切袋子期间，在途重登请求返回失败不能再亮黄条或抢导航。
+    if (!await _isStillActive(session)) return;
     // 主机不认这只袋子（主机重建过、活动袋子换成了别的）。本地那张还没
     // 过期的登录是废的：留着它，重新装回来的每一帧依旧会被主机丢掉，
     // 界面一片空白，也没人去登录页 —— 用户只看到「没有回复」。所以这里

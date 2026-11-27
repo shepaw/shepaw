@@ -25,14 +25,22 @@ class _PendingApprovalBannerState extends State<PendingApprovalBanner> {
   StreamSubscription<List<PendingApprovalItem>>? _hubSub;
   StreamSubscription<String?>? _channelSub;
 
-  /// 挂在 ValueNotifier 上驱动局部 rebuild：banner 不在时直接返回
-  /// 同一个 child 实例，Flutter 在该节点短路，app 根部的任何流都
-  /// 不再连带整棵子树重建。
+  /// 审核条显隐只重建顶上那一格。child 的父节点不能跟着变：
+  /// 退出登录会把登录态打成 false，如果这时从多层 builder 改回直接返回
+  /// child，Navigator 会整棵重挂。桌面主页的 PlatformMenuBar 还锁着旧
+  /// context，新的一 initState 就断言失败。
   final ValueNotifier<List<PendingApprovalItem>> _items =
       ValueNotifier<List<PendingApprovalItem>>(const []);
 
   /// activeChannel 变化不改 _items 内容，用独立 tick 通知可见集重算。
   final ValueNotifier<int> _visibleTick = ValueNotifier<int>(0);
+
+  late final Listenable _headerListenable = Listenable.merge([
+    RouteGateObserver.onGate,
+    PouchSessionStore.loggedIn,
+    _visibleTick,
+    _items,
+  ]);
 
   @override
   void initState() {
@@ -73,41 +81,22 @@ class _PendingApprovalBannerState extends State<PendingApprovalBanner> {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: RouteGateObserver.onGate,
-      child: widget.child,
-      builder: (context, onGate, child) {
-        if (onGate) return child!;
-        return ValueListenableBuilder<bool>(
-          valueListenable: PouchSessionStore.loggedIn,
-          child: child,
-          builder: (context, loggedIn, child) {
-            if (!loggedIn) return child!;
-            return _buildForItems(child!);
+    return Column(
+      children: [
+        ListenableBuilder(
+          listenable: _headerListenable,
+          builder: (context, _) {
+            if (RouteGateObserver.onGate.value) return const SizedBox.shrink();
+            if (!PouchSessionStore.loggedIn.value) {
+              return const SizedBox.shrink();
+            }
+            final visible = _visibleOf(_items.value);
+            if (visible.isEmpty) return const SizedBox.shrink();
+            return _BannerBar(visible: visible, onOpenReview: _openReview);
           },
-        );
-      },
-    );
-  }
-
-  Widget _buildForItems(Widget child) {
-    return ValueListenableBuilder<int>(
-      valueListenable: _visibleTick,
-      builder: (context, _, __) {
-        return ValueListenableBuilder<List<PendingApprovalItem>>(
-          valueListenable: _items,
-          child: child,
-          builder: (context, items, child) {
-            final visible = _visibleOf(items);
-            if (visible.isEmpty) return child!;
-            return _BannerBar(
-              visible: visible,
-              onOpenReview: _openReview,
-              child: child!,
-            );
-          },
-        );
-      },
+        ),
+        Expanded(child: widget.child),
+      ],
     );
   }
 }
@@ -115,13 +104,8 @@ class _PendingApprovalBannerState extends State<PendingApprovalBanner> {
 class _BannerBar extends StatelessWidget {
   final List<PendingApprovalItem> visible;
   final void Function(PendingApprovalItem) onOpenReview;
-  final Widget child;
 
-  const _BannerBar({
-    required this.visible,
-    required this.onOpenReview,
-    required this.child,
-  });
+  const _BannerBar({required this.visible, required this.onOpenReview});
 
   @override
   Widget build(BuildContext context) {
@@ -135,97 +119,92 @@ class _BannerBar extends StatelessWidget {
     final subtitle = more > 0 ? l10n.approval_morePending(more) : null;
     final colorScheme = Theme.of(context).colorScheme;
 
-    return Column(
-      children: [
-        Dismissible(
-          key: ValueKey('approval_banner_${latest.id}'),
-          direction: DismissDirection.horizontal,
-          background: _DismissBackground(
-            label: l10n.approval_dismissReminder,
-            align: Alignment.centerLeft,
-            color: colorScheme.surfaceContainerHighest,
-            foreground: colorScheme.onSurfaceVariant,
-            icon: Icons.close,
-          ),
-          secondaryBackground: _DismissBackground(
-            label: l10n.approval_dismissReminder,
-            align: Alignment.centerRight,
-            color: colorScheme.surfaceContainerHighest,
-            foreground: colorScheme.onSurfaceVariant,
-            icon: Icons.close,
-          ),
-          confirmDismiss: (_) async {
-            PendingApprovalHub.instance.dismiss(latest.id);
-            return true;
-          },
-          child: Material(
-            color: colorScheme.primaryContainer,
-            elevation: 1,
-            child: SafeArea(
-              bottom: false,
-              child: InkWell(
-                onTap: () => onOpenReview(latest),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.rate_review_outlined,
-                        size: 20,
-                        color: colorScheme.onPrimaryContainer,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: colorScheme.onPrimaryContainer,
-                              ),
-                            ),
-                            if (subtitle != null)
-                              Text(
-                                subtitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: colorScheme.onPrimaryContainer
-                                      .withValues(alpha: 0.8),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () => onOpenReview(latest),
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          foregroundColor: colorScheme.onPrimaryContainer,
-                          textStyle: const TextStyle(
+    return Dismissible(
+      key: ValueKey('approval_banner_${latest.id}'),
+      direction: DismissDirection.horizontal,
+      background: _DismissBackground(
+        label: l10n.approval_dismissReminder,
+        align: Alignment.centerLeft,
+        color: colorScheme.surfaceContainerHighest,
+        foreground: colorScheme.onSurfaceVariant,
+        icon: Icons.close,
+      ),
+      secondaryBackground: _DismissBackground(
+        label: l10n.approval_dismissReminder,
+        align: Alignment.centerRight,
+        color: colorScheme.surfaceContainerHighest,
+        foreground: colorScheme.onSurfaceVariant,
+        icon: Icons.close,
+      ),
+      confirmDismiss: (_) async {
+        PendingApprovalHub.instance.dismiss(latest.id);
+        return true;
+      },
+      child: Material(
+        color: colorScheme.primaryContainer,
+        elevation: 1,
+        child: SafeArea(
+          bottom: false,
+          child: InkWell(
+            onTap: () => onOpenReview(latest),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.rate_review_outlined,
+                    size: 20,
+                    color: colorScheme.onPrimaryContainer,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
+                            color: colorScheme.onPrimaryContainer,
                           ),
                         ),
-                        child: Text(l10n.approval_goReview),
-                      ),
-                    ],
+                        if (subtitle != null)
+                          Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: colorScheme.onPrimaryContainer.withValues(
+                                alpha: 0.8,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
+                  TextButton(
+                    onPressed: () => onOpenReview(latest),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      foregroundColor: colorScheme.onPrimaryContainer,
+                      textStyle: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    child: Text(l10n.approval_goReview),
+                  ),
+                ],
               ),
             ),
           ),
         ),
-        Expanded(child: child),
-      ],
+      ),
     );
   }
 }

@@ -103,6 +103,8 @@ class GoUnlock extends GateEntry {
 /// 自上而下命中即返回。`unset` 会带上要写回的 [GateEntry.recordMode]。
 ///
 /// 表的顺序就是判定的顺序，见 `docs/login_flow_redesign_decision.md` 3.3。
+/// [requireRelogin] 为 true 表示主机已拒绝当前会话并要求输密码（如主机重启），
+/// 此时忽略磁盘上尚未过期的会话与设备凭据，绝不走第 1 行的 [GoHome]。
 GateEntry resolveGate({
   required bool isDesktop,
   required HostMode mode,
@@ -114,15 +116,17 @@ GateEntry resolveGate({
   required int nowMs,
   String? localCliFingerprint,
   String? sessionHostFingerprint,
+  bool requireRelogin = false,
 }) {
-  final loggedIn = session != null && session.isLoggedIn(nowMs);
+  final loggedIn =
+      !requireRelogin && session != null && session.isLoggedIn(nowMs);
+  final effectiveCredentialValid = !requireRelogin && credentialValid;
   final hostIsLocal =
       sameFingerprint(localCliFingerprint, sessionHostFingerprint);
 
   // 1. 登录态还在就直接进主页。桌面本机模式下还要确认会话的主机就是本机 CLI，
   //    否则那台主机可能已经被换掉了。
-  if (loggedIn &&
-      (!isDesktop || mode == HostMode.remote || hostIsLocal)) {
+  if (loggedIn && (!isDesktop || mode == HostMode.remote || hostIsLocal)) {
     final record = isDesktop && mode == HostMode.unset && hostIsLocal
         ? HostMode.thisComputer
         : null;
@@ -134,7 +138,7 @@ GateEntry resolveGate({
   // 2–4. 手机只认记住的那台主机。
   if (!isDesktop) {
     if (remembered.isEmpty) return const GoWelcome();
-    if (credentialValid) {
+    if (effectiveCredentialValid) {
       return TryRestore(
         hostPeerId: remembered,
         fallback: GoUnlock(hostPeerId: remembered),
@@ -145,19 +149,19 @@ GateEntry resolveGate({
 
   // 7–8. 主机在另一台电脑上。
   if (mode == HostMode.remote) {
-    return _remote(session, credentialValid, remembered);
+    return _remote(session, effectiveCredentialValid, remembered);
   }
 
   if (mode == HostMode.unset) {
     // 5. 装了而且在跑：老用户无感升级，按本机主机处理。
     if (cli == LocalCliStatus.running) {
-      return _local(cli, localPasswordSet, credentialValid, session,
+      return _local(cli, localPasswordSet, effectiveCredentialValid, session,
           record: HostMode.thisComputer);
     }
     // 6. 没在跑，但登录过一台远端主机：不能把人推去本机建袋子。
     final host = sessionHostFingerprint?.trim() ?? '';
     if (session != null && host.isNotEmpty && !hostIsLocal) {
-      return _remote(session, credentialValid, remembered,
+      return _remote(session, effectiveCredentialValid, remembered,
           record: HostMode.remote);
     }
     // 9. 其余情况先问主机放哪。
@@ -165,7 +169,7 @@ GateEntry resolveGate({
   }
 
   // 10–14. 主机就是这台电脑。
-  return _local(cli, localPasswordSet, credentialValid, session);
+  return _local(cli, localPasswordSet, effectiveCredentialValid, session);
 }
 
 GateEntry _local(
@@ -220,9 +224,8 @@ GateEntry _remote(
   String remembered, {
   HostMode? record,
 }) {
-  final hostId = remembered.isNotEmpty
-      ? remembered
-      : (session?.hostPeerId.trim() ?? '');
+  final hostId =
+      remembered.isNotEmpty ? remembered : (session?.hostPeerId.trim() ?? '');
   if (hostId.isEmpty) return GoWelcome(recordMode: record);
   if (credentialValid) {
     return TryRestore(

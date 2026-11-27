@@ -29,32 +29,35 @@ class PouchReloginBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final listenable = required ?? PouchLoginKeeper.instance.passwordRequired;
-    return ValueListenableBuilder<bool>(
-      valueListenable: RouteGateObserver.onGate,
-      child: child,
-      builder: (context, onGate, child) {
-        if (onGate) return child!;
-        return ValueListenableBuilder<bool>(
-          valueListenable: listenable,
-          child: child,
-          builder: (context, needed, child) {
-            if (!needed) return child!;
-            return _BannerBar(
-              onSignIn: onSignIn ?? PouchLoginKeeper.instance.requestSignIn,
-              child: child!,
+    // 提示条出现或收起时，child 必须留在 Column 固定的第二格，只重建顶部槽位，
+    // 避免整棵子树（含外层没有 GlobalKey 的封装层）在切换时被拆掉重挂。
+    return Column(
+      children: [
+        ValueListenableBuilder<bool>(
+          valueListenable: RouteGateObserver.onGate,
+          builder: (context, onGate, _) {
+            if (onGate) return const SizedBox.shrink();
+            return ValueListenableBuilder<bool>(
+              valueListenable: listenable,
+              builder: (context, needed, _) {
+                if (!needed) return const SizedBox.shrink();
+                return _BannerHeader(
+                  onSignIn: onSignIn ?? PouchLoginKeeper.instance.requestSignIn,
+                );
+              },
             );
           },
-        );
-      },
+        ),
+        Expanded(child: child),
+      ],
     );
   }
 }
 
-class _BannerBar extends StatelessWidget {
-  const _BannerBar({required this.onSignIn, required this.child});
+class _BannerHeader extends StatelessWidget {
+  const _BannerHeader({required this.onSignIn});
 
   final VoidCallback onSignIn;
-  final Widget child;
 
   @override
   Widget build(BuildContext context) {
@@ -62,69 +65,63 @@ class _BannerBar extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final foreground = colorScheme.onTertiaryContainer;
 
-    return Column(
-      children: [
-        Material(
-          color: colorScheme.tertiaryContainer,
-          elevation: 1,
-          child: SafeArea(
-            bottom: false,
-            child: InkWell(
-              onTap: onSignIn,
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                child: Row(
-                  children: [
-                    Icon(Icons.lock_outline, size: 20, color: foreground),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            l10n.pouch_reloginTitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: foreground,
-                            ),
-                          ),
-                          Text(
-                            l10n.pouch_reloginBody,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: foreground.withValues(alpha: 0.8),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: onSignIn,
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        foregroundColor: foreground,
-                        textStyle: const TextStyle(
+    return Material(
+      color: colorScheme.tertiaryContainer,
+      elevation: 1,
+      child: SafeArea(
+        bottom: false,
+        child: InkWell(
+          onTap: onSignIn,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: [
+                Icon(Icons.lock_outline, size: 20, color: foreground),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        l10n.pouch_reloginTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
+                          color: foreground,
                         ),
                       ),
-                      child: Text(l10n.pouch_reloginAction),
-                    ),
-                  ],
+                      Text(
+                        l10n.pouch_reloginBody,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: foreground.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+                TextButton(
+                  onPressed: onSignIn,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: foreground,
+                    textStyle: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  child: Text(l10n.pouch_reloginAction),
+                ),
+              ],
             ),
           ),
         ),
-        Expanded(child: child),
-      ],
+      ),
     );
   }
 }

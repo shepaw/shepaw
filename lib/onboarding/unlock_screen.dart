@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
 import '../services/logger_service.dart';
+import '../storage/pouch_login_keeper.dart';
 import 'gate_controller.dart';
 import 'gate_pouch.dart';
 import 'gate_entry.dart';
@@ -40,6 +41,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
   @override
   void initState() {
     super.initState();
+    PouchLoginKeeper.instance.retainGate();
     _gate = GateController(deps: widget.deps ?? GateDeps.production());
     _gate.addListener(_onChanged);
   }
@@ -81,6 +83,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
 
   @override
   void dispose() {
+    PouchLoginKeeper.instance.releaseGate();
     _gate.removeListener(_onChanged);
     _gate.dispose();
     _password.dispose();

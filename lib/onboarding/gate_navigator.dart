@@ -129,6 +129,9 @@ class GateNavigator {
       nowMs: nowMs,
       localCliFingerprint: cli?.fingerprint,
       sessionHostFingerprint: host?.fingerprint,
+      // 带解锁原因（例如主机重启）进来时，磁盘上的未过期会话已被主机拒绝，
+      // 必须忽略它，避免在 /home 上再次推 /home 触发双 PlatformMenuBar 断言。
+      requireRelogin: hint?.unlockReason != null,
     );
 
     final record = entry.recordMode;
@@ -184,7 +187,7 @@ class GateNavigator {
 
       case TryRestore(:final hostPeerId, :final fallback):
         final result = await productionCredentialRestore(cli: cli)
-                .run(hostPeerId: hostPeerId);
+            .run(hostPeerId: hostPeerId);
         if (!context.mounted) return;
         switch (result) {
           case RestoreResult.restored:
@@ -229,6 +232,7 @@ class GateNavigator {
           cliStatus: cliStatus,
           session: session,
           host: host,
+          hint: hint,
           phase: phase,
           install: install,
           inPlaceBudget: inPlaceBudget,
@@ -318,6 +322,7 @@ class GateNavigator {
     required LocalCliStatus cliStatus,
     required PouchSession? session,
     required PairedPeer? host,
+    GateHint? hint,
     ValueNotifier<GatePhase>? phase,
     HostInstallController? install,
     Duration inPlaceBudget = const Duration(seconds: 2),
@@ -351,7 +356,7 @@ class GateNavigator {
       return;
     }
     if (controller.done) {
-      await go(context, minDisplay: Duration.zero);
+      await go(context, hint: hint, minDisplay: Duration.zero);
       return;
     }
     _replaceHostInstall(context, controller);
@@ -361,15 +366,22 @@ class GateNavigator {
     BuildContext context,
     HostInstallController controller,
   ) {
-    Navigator.of(context).pushReplacement(
+    Navigator.of(context, rootNavigator: true).pushAndRemoveUntil(
       MaterialPageRoute<void>(
         settings: const RouteSettings(name: '/host-install'),
         builder: (_) => HostInstallScreen(controller: controller),
       ),
+      (_) => false,
     );
   }
 }
 
 void _replace(BuildContext context, String route, {Object? arguments}) {
-  Navigator.of(context).pushReplacementNamed(route, arguments: arguments);
+  // 清空整条根路由栈：如果从 [/home, 子页面] 被 keeper 带去解锁页，只替换栈顶会把
+  // 旧 /home（以及其中的 PlatformMenuBar）留在栈底，重新登录后会再次撞锁。
+  Navigator.of(context, rootNavigator: true).pushNamedAndRemoveUntil(
+    route,
+    (_) => false,
+    arguments: arguments,
+  );
 }

@@ -61,29 +61,46 @@ class RouteGateObserver extends NavigatorObserver {
   /// 启动时先当作门页处理，等第一张路由压栈后再判定。
   static final ValueNotifier<bool> onGate = ValueNotifier<bool>(true);
 
-  static void _update(Route<dynamic>? route) {
+  Route<dynamic>? _topRoute;
+
+  void _apply(Route<dynamic>? route) {
+    // 弹窗 / 底部弹层沿用底下的页面：登录页上的弹窗不能把审核条带出来。
+    if (route is PopupRoute) return;
+    _topRoute = route;
     if (route == null) {
       onGate.value = true;
       return;
     }
-    // 弹窗 / 底部弹层沿用底下的页面：登录页上的弹窗不能把审核条带出来。
-    if (route is PopupRoute) return;
     onGate.value = isLoginGateRoute(route.settings.name);
   }
 
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) =>
-      _update(route);
+      _apply(route);
 
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
-      _update(previousRoute);
+      _apply(previousRoute);
 
   @override
-  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) =>
-      _update(newRoute);
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    if (_topRoute != null && oldRoute != null && oldRoute != _topRoute) return;
+    _apply(newRoute);
+  }
 
   @override
-  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) =>
-      _update(previousRoute);
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    // pushNamedAndRemoveUntil('/home', (_) => false) 会先 didPush('/home')，
+    // 再 didRemove 底下的旧路由（其 previousRoute 为 null）。移除非栈顶路由时
+    // 不能把 onGate 改回旧路由或 null 的状态。
+    if (_topRoute != null && route != _topRoute) return;
+    _apply(previousRoute);
+  }
+
+  @override
+  void didChangeTop(
+    Route<dynamic> topRoute,
+    Route<dynamic>? previousTopRoute,
+  ) =>
+      _apply(topRoute);
 }
