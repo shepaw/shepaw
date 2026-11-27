@@ -1,7 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import '../peer/pouch_turn_relay.dart';
 import '../peer/services/hub_event_client.dart';
+import '../peer/services/hub_group_registry.dart';
 import '../peer/services/peer_agent_client_service.dart';
 import '../peer/services/peer_connection_manager.dart';
 import '../peer/services/peer_storage_service.dart';
@@ -16,6 +19,7 @@ import '../services/composer_draft_service.dart';
 import '../services/contacts_directory.dart';
 import '../services/event/event_bus.dart';
 import '../services/event/peer_event_provider.dart';
+import '../services/event/setup_event_bus.dart';
 import '../services/instruction_set_service.dart';
 import '../services/jade_slip_service.dart';
 import '../services/local_agent_tools_migration.dart';
@@ -49,6 +53,13 @@ class PouchContextSwitcher {
     _runtimeReady = true;
   }
 
+  @visibleForTesting
+  static void debugResetForTest() {
+    _runtimeReady = false;
+    _boundPouch = null;
+    _tail = null;
+  }
+
   /// 切到 [session] 的袋子，装上通道密钥，再恢复同步。
   static Future<void> install(PouchSession session) =>
       _chain(() => _adopt(session, bindChannel: true));
@@ -73,8 +84,8 @@ class PouchContextSwitcher {
     final host = session.hostPeerId.trim();
     if (pouch.isEmpty || host.isEmpty) return;
     final changed = _boundPouch != pouch || PouchSqlite.activePouchId != pouch;
-    if (changed && _runtimeReady) {
-      await _suspend();
+    if (changed) {
+      if (_runtimeReady) await _suspend();
       await _closeDatabases();
     }
     if (PouchSqlite.activePouchId != pouch) {
@@ -144,6 +155,9 @@ class PouchContextSwitcher {
     if (getIt.isRegistered<HubEventClient>()) {
       getIt<HubEventClient>().start();
     }
+    if (getIt.isRegistered<HubGroupRegistry>()) {
+      getIt<HubGroupRegistry>().start();
+    }
     if (getIt.isRegistered<ComposerDraftService>()) {
       await getIt<ComposerDraftService>().reloadForActivePouch();
     }
@@ -154,8 +168,10 @@ class PouchContextSwitcher {
       await ChatService().restorePeerInflightTurns();
     } catch (_) {}
     if (getIt.isRegistered<ContactsDirectory>()) {
-      unawaited(getIt<ContactsDirectory>().refresh());
+      final directory = getIt<ContactsDirectory>()..start();
+      unawaited(directory.refresh());
     }
+    unawaited(LocalAgentToolsMigration.ensure());
   }
 
   static Future<void> _ensureLocalStorage() async {
@@ -164,6 +180,11 @@ class PouchContextSwitcher {
     try {
       await SheService.instance.ensureSheExists();
     } catch (_) {}
+    if (getIt.isRegistered<EventBus>()) {
+      try {
+        await setupEventBusAfterDb(bus: getIt<EventBus>());
+      } catch (_) {}
+    }
   }
 
   static Future<void> _closeDatabases() async {

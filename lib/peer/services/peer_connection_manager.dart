@@ -136,7 +136,10 @@ class PeerConnectionManager {
       }
     }
     if (keep == null || !_running) return;
-    final peer = _supervisorPeers[keep] ?? await _storage.getPeerById(keep);
+    final injected = debugSupervisorPeers;
+    final peer = injected != null
+        ? injected.where((p) => p.id == keep).firstOrNull
+        : (_supervisorPeers[keep] ?? await _storage.getPeerById(keep));
     if (peer == null || peer.isBlocked) return;
     _supervisorPeers[keep] = peer;
     final conn = _connections[keep];
@@ -365,7 +368,7 @@ class PeerConnectionManager {
     // bootstrap 会吞掉）都不能留下「_running=true 但没有任何兜底」的半启动态。
     _startReconnectSupervisor();
     try {
-      await _storage.ensureTables();
+      await _storage.ensureDeviceTables();
 
       // 确保本地 P2P 服务器运行（接收入站连接）
       if (!PeerLocalServer.instance.isRunning) {

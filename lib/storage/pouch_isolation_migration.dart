@@ -68,7 +68,6 @@ class PouchIsolationMigration {
       await _checkpoint(legacyDb);
       await _copySqlite(legacyDir, scopedDir);
       await _copyLooseFiles(docs, pouchId);
-      if (host.isNotEmpty) await _stripForeignAgents(scopedDb, host);
     }
     await marker.parent.create(recursive: true);
     await marker.writeAsString(pouchId);
@@ -156,68 +155,6 @@ class PouchIsolationMigration {
       // 旧库打不开就留在原处，不阻塞登录。
     } finally {
       await legacy?.close();
-    }
-  }
-
-  static Future<void> _stripForeignAgents(File dbFile, String hostPeerId) async {
-    if (!await dbFile.exists()) return;
-    final db = await openDatabase(
-      dbFile.path,
-      version: 40,
-      onCreate: (_, __) async {},
-      onUpgrade: (_, __, ___) async {},
-    );
-    try {
-      final foreign = await db.rawQuery(
-        "SELECT id FROM agents "
-        "WHERE json_extract(metadata, '\$.source_peer_id') IS NOT NULL "
-        "AND trim(json_extract(metadata, '\$.source_peer_id')) != '' "
-        "AND json_extract(metadata, '\$.source_peer_id') != ?",
-        [hostPeerId],
-      );
-      final ids = <String>[
-        for (final row in foreign)
-          if (row['id'] is String && (row['id'] as String).isNotEmpty)
-            row['id'] as String,
-      ];
-      if (ids.isNotEmpty) {
-        final marks = List.filled(ids.length, '?').join(',');
-        try {
-          final channels = await db.rawQuery(
-            'SELECT channel_id FROM channel_members WHERE agent_id IN ($marks)',
-            ids,
-          );
-          final channelIds = <String>[
-            for (final row in channels)
-              if (row['channel_id'] is String) row['channel_id'] as String,
-          ];
-          if (channelIds.isNotEmpty) {
-            final channelMarks = List.filled(channelIds.length, '?').join(',');
-            await db.delete(
-              'messages',
-              where: 'channel_id IN ($channelMarks)',
-              whereArgs: channelIds,
-            );
-            await db.delete(
-              'channels',
-              where: "id IN ($channelMarks) AND type = 'dm'",
-              whereArgs: channelIds,
-            );
-          }
-          await db.delete(
-            'channel_members',
-            where: 'agent_id IN ($marks)',
-            whereArgs: ids,
-          );
-        } catch (_) {
-          // 旧库还没有频道表时，至少把异主机的 agent 行去掉。
-        }
-        await db.delete('agents', where: 'id IN ($marks)', whereArgs: ids);
-      }
-    } catch (_) {
-      // 还没有这些表时跳过。
-    } finally {
-      await db.close();
     }
   }
 

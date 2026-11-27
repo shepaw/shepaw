@@ -118,20 +118,23 @@ class AppBootstrap {
     // 登录态还在时先装上通道密钥，后面的重连才会用 token 密封业务帧。
     PouchDutyState.bind(const PouchRole.absent());
     await PouchIsolationMigration.copyDevicePeers();
-    await _restorePouchLogin(releaseIfAbsent: true);
-    if (PouchSqlite.activePouchId != null) {
+    await _restorePouchLogin();
+    final hasActivePouch = PouchSqlite.activePouchId != null;
+    if (hasActivePouch) {
       await _initializeLocalStorage();
     }
     // 进程被杀后恢复在途回合时，[AgentMessagingService] 会 acquireTask 拉起
     // 前台保活；插件必须先 init。
     ForegroundTaskService().init();
-    await _initializePeerConnection();
-    // 本机旧的 tools/agents 和 SQLite 指令集，连上袋子后搬一次。
-    unawaited(LocalAgentToolsMigration.ensure());
+    await _initializePeerConnection(hasActivePouch: hasActivePouch);
+    if (hasActivePouch) {
+      // 本机旧的 tools/agents 和 SQLite 指令集，连上袋子后搬一次。
+      unawaited(LocalAgentToolsMigration.ensure());
 
-    // 通讯录首次打开要冷刷一遍会话 / 配对库 / agent 列表 / 主机名单。
-    // 启动时先热起来，用户点开通讯录时直接用已有快照，不必等这一轮。
-    _warmContactsDirectory();
+      // 通讯录首次打开要冷刷一遍会话 / 配对库 / agent 列表 / 主机名单。
+      // 启动时先热起来，用户点开通讯录时直接用已有快照，不必等这一轮。
+      _warmContactsDirectory();
+    }
 
     // 自动建立 Channel 隧道（若已配置 autoConnect）。
     // 隧道是 P2P 跨网中转的前提：PC 需主动维护到 channel server 的隧道，
@@ -146,7 +149,7 @@ class AppBootstrap {
       PouchChannel.clear();
     });
     AppLifecycleService().onResume.listen((_) {
-      unawaited(_reinstallChannelIfStillLoggedIn());
+      unawaited(_syncChannelOnResume());
     });
     // 监听网络变化：切网后主动重连隧道与 P2P 连接，避免半开连接拖到活性超时
     NetworkMonitorService().init();
@@ -160,7 +163,7 @@ class AppBootstrap {
     ChatMessageNotification.ensureInitialized();
     registerStorageDirectoryOpener();
     _wirePlanApprovalReachability();
-    if (getIt.isRegistered<ComposerDraftService>()) {
+    if (hasActivePouch && getIt.isRegistered<ComposerDraftService>()) {
       await getIt<ComposerDraftService>().restoreFromDisk();
     }
     ApprovalReachabilityNotifier.instance.init(navigatorKey: navigatorKey);
@@ -219,18 +222,16 @@ class AppBootstrap {
     }
   }
 
-  /// 冷启动才在没有登录态时放开主机范围。回前台 token 过期不能拆掉当前袋子。
-  static Future<void> _restorePouchLogin({bool releaseIfAbsent = false}) async {
+  /// 冷启动恢复登录态。没有有效登录态时清空当前袋子作用域，等用户选定主机后再开库。
+  static Future<void> _restorePouchLogin() async {
     try {
       final session = await PouchSessionStore.readActive();
       if (session != null &&
           session.isLoggedIn(DateTime.now().millisecondsSinceEpoch)) {
         await PouchContextSwitcher.install(session);
         _log.info('Pouch login restored for ${session.pouchId}', tag: 'App');
-      } else if (releaseIfAbsent) {
-        await PouchContextSwitcher.release();
-        PouchChannel.clear();
       } else {
+        await PouchContextSwitcher.release();
         PouchChannel.clear();
       }
     } catch (e) {
@@ -239,14 +240,18 @@ class AppBootstrap {
     }
   }
 
-  static Future<void> _reinstallChannelIfStillLoggedIn() async {
+  /// 回前台时同步通道密钥：仍有效就装回，过期只清通道、不拆当前袋子库和连接。
+  static Future<void> _syncChannelOnResume() async {
     try {
       final session = await PouchSessionStore.readActive();
       if (session != null &&
           session.isLoggedIn(DateTime.now().millisecondsSinceEpoch)) {
         PouchChannel.install(session);
+      } else {
+        PouchChannel.clear();
       }
     } catch (e) {
+      PouchChannel.clear();
       _log.error('Pouch channel reinstall failed', tag: 'App', error: e);
     }
   }
@@ -269,33 +274,37 @@ class AppBootstrap {
   }
 
   /// 只作为主机的客户端：连上去、收名单、应答存储帧。
-  static Future<void> _initializePeerConnection() async {
+  static Future<void> _initializePeerConnection({
+    required bool hasActivePouch,
+  }) async {
     try {
       _bindPeerTurnSettlement();
       await PeerPairingService.instance.ensureDeviceInfo();
       CliHost.installLookup();
       await PeerConnectionManager.instance.start();
       PouchLoginKeeper.instance.start();
-      await PeerAgentClientService.instance.start();
-      // 进程被杀后把磁盘上的在途 peer 回合接回来：重建 ActiveTask（聊天页
-      // reattach 就能继续显示流式气泡），并触发 `agent_turn_resume_req`
-      // 从 receivedLength 断点续传。不做这一步，回合只存在于 _pending 里：
-      // 界面不再出字，新消息还会被当成「上一轮没结束」压进发送队列。
-      // 必须在 start() 之后 —— 持久化记录在那时才 hydrate 进内存。
-      try {
-        await ChatService().restorePeerInflightTurns();
-      } catch (e) {
-        _log.warning(
-          'restore peer inflight turns failed: $e',
-          tag: 'App',
-          error: e,
-        );
-      }
-      if (getIt.isRegistered<HubEventClient>()) {
-        getIt<HubEventClient>().start();
-      }
-      if (getIt.isRegistered<HubGroupRegistry>()) {
-        getIt<HubGroupRegistry>().start();
+      if (hasActivePouch) {
+        await PeerAgentClientService.instance.start();
+        // 进程被杀后把磁盘上的在途 peer 回合接回来：重建 ActiveTask（聊天页
+        // reattach 就能继续显示流式气泡），并触发 `agent_turn_resume_req`
+        // 从 receivedLength 断点续传。不做这一步，回合只存在于 _pending 里：
+        // 界面不再出字，新消息还会被当成「上一轮没结束」压进发送队列。
+        // 必须在 start() 之后 —— 持久化记录在那时才 hydrate 进内存。
+        try {
+          await ChatService().restorePeerInflightTurns();
+        } catch (e) {
+          _log.warning(
+            'restore peer inflight turns failed: $e',
+            tag: 'App',
+            error: e,
+          );
+        }
+        if (getIt.isRegistered<HubEventClient>()) {
+          getIt<HubEventClient>().start();
+        }
+        if (getIt.isRegistered<HubGroupRegistry>()) {
+          getIt<HubGroupRegistry>().start();
+        }
       }
       await StoreService.instance.start();
       PouchContextSwitcher.markRuntimeReady();

@@ -35,9 +35,14 @@ class PeerStorageService {
     _tablesReady = false;
   }
 
+  /// 仅初始化设备级表（paired_peers 等），不打开袋子业务库。
+  Future<void> ensureDeviceTables() async {
+    await DevicePeersDatabase.instance.database;
+  }
+
   /// 确保 P2P 表已创建（首次访问时自动调用）
   Future<void> ensureTables() async {
-    await DevicePeersDatabase.instance.database;
+    await ensureDeviceTables();
     if (_tablesReady) return;
     final db = await _localStorage.database;
     await db.execute('''

@@ -180,12 +180,16 @@ class LocalFileStorageService {
     }
   }
 
-  /// 清空所有资源文件
+  /// 清空所有资源文件（只删资源子目录，不碰根目录下的 device/、pouches/ 和会话文件）
   Future<void> clearAllResources() async {
     final appDir = await _appDataDir;
-    if (await appDir.exists()) {
-      await appDir.delete(recursive: true);
-      await appDir.create();
+    if (!await appDir.exists()) return;
+    for (final type in ResourceType.values) {
+      await clearResourceType(type);
+    }
+    final inbound = Directory(path.join(appDir.path, 'peer_inbound'));
+    if (await inbound.exists()) {
+      await inbound.delete(recursive: true);
     }
   }
 
