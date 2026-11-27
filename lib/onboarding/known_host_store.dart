@@ -85,7 +85,7 @@ class KnownHostStore {
   /// 记下或更新一台主机。空名字不覆盖已有名字。
   ///
   /// [select] 为真才把它当成「当前要登录的那台」，并排到名单最前。
-  /// 只是配对成功、用户还没确定时用 `select: false`，避免返回后冷启动被带去这台。
+  /// 只是记下一台、用户还没确定时用 `select: false`。
   /// 一旦标成本机，之后不会被一次远端记录抹掉。
   static Future<List<KnownHost>> remember({
     required String peerId,

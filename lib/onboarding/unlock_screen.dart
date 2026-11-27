@@ -79,6 +79,11 @@ class _UnlockScreenState extends State<UnlockScreen> {
     final next = raw is UnlockArgs ? raw : widget.args;
     if (next == null) return;
     if (identical(_appliedRouteArgs, next)) return;
+    // 父组件每次重建都会 new 一份同样的参数。用户已经换过主机时，不能再套回去。
+    if (_userPicked && _sameUnlockArgs(_appliedRouteArgs, next)) {
+      _appliedRouteArgs = next;
+      return;
+    }
     _appliedRouteArgs = next;
     _args = next;
     if (next.awaitingHost) {
@@ -87,6 +92,15 @@ class _UnlockScreenState extends State<UnlockScreen> {
     }
     _gate.thisComputer = next.localHost || next.hostPeerId.isEmpty;
     unawaited(_gate.load(next.hostPeerId));
+  }
+
+  bool _sameUnlockArgs(UnlockArgs? a, UnlockArgs? b) {
+    if (a == null || b == null) return false;
+    return a.hostPeerId == b.hostPeerId &&
+        a.localHost == b.localHost &&
+        a.awaitingHost == b.awaitingHost &&
+        a.reason == b.reason &&
+        a.offline == b.offline;
   }
 
   Future<void> _loadHosts() async {
@@ -393,8 +407,8 @@ class _UnlockScreenState extends State<UnlockScreen> {
   }
 }
 
-/// 当前主机。点开是一张跟登录页同宽的卡片，不是系统默认菜单。
-class _HostMenu extends StatelessWidget {
+/// 当前主机。点开后列表跟在选择条下面，和密码框错开，不盖住表单。
+class _HostMenu extends StatefulWidget {
   const _HostMenu({
     required this.hosts,
     required this.currentId,
@@ -420,113 +434,114 @@ class _HostMenu extends StatelessWidget {
   final VoidCallback onConnect;
 
   @override
+  State<_HostMenu> createState() => _HostMenuState();
+}
+
+class _HostMenuState extends State<_HostMenu> {
+  bool _open = false;
+
+  @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
     final entries = hostMenuEntries(
-      hosts: hosts,
-      offerThisComputer: offerThisComputer,
+      hosts: widget.hosts,
+      offerThisComputer: widget.offerThisComputer,
     );
-    final reach = status;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        return MenuAnchor(
-          alignmentOffset: const Offset(0, 8),
-          style: MenuStyle(
-            minimumSize: WidgetStatePropertyAll(Size(width, 0)),
-            maximumSize: WidgetStatePropertyAll(Size(width, 360)),
-            backgroundColor: WidgetStatePropertyAll(scheme.surface),
-            surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
-            elevation: const WidgetStatePropertyAll(16),
-            shadowColor: WidgetStatePropertyAll(
-              scheme.shadow.withValues(alpha: 0.16),
+    final reach = widget.status;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _bar(context, l10n, scheme, reach),
+        if (_open) ...[
+          const SizedBox(height: 12),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: scheme.surface,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: scheme.outlineVariant),
             ),
-            shape: WidgetStatePropertyAll(
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-            ),
-            padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
-          ),
-          menuChildren: [
-            for (final entry in entries)
-              if (entry.kind == HostMenuKind.connect && entries.length > 1) ...[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
-                  child: Divider(
-                    height: 1,
-                    color: scheme.outlineVariant,
-                  ),
-                ),
-                _row(context, l10n, entry),
-              ] else
-                _row(context, l10n, entry),
-          ],
-          builder: (context, controller, child) {
-            final open = controller.isOpen;
-            return Material(
-              color: scheme.surface.withValues(alpha: 0.92),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-                side: BorderSide(
-                  color: open
-                      ? scheme.primary.withValues(alpha: 0.55)
-                      : scheme.outlineVariant,
-                ),
-              ),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(16),
-                onTap: !enabled
-                    ? null
-                    : () {
-                        if (open) {
-                          controller.close();
-                        } else {
-                          controller.open();
-                        }
-                      },
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 11, 10, 11),
-                  child: Row(
-                    children: [
-                      _StatusDot(status: reach),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          reach == null ? l10n.unlock_chooseHost : hostName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodyMedium
-                              ?.copyWith(fontWeight: FontWeight.w600),
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Column(
+                children: [
+                  for (var i = 0; i < entries.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 6),
+                    if (entries[i].kind == HostMenuKind.connect && i > 0) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
+                        child: Divider(
+                          height: 1,
+                          color: scheme.outlineVariant,
                         ),
-                      ),
-                      if (reach != null) ...[
-                        const SizedBox(width: 8),
-                        Text(
-                          _closedMeta(l10n, reach),
-                          style:
-                              Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    color: _statusColor(context, reach),
-                                  ),
-                        ),
-                      ],
-                      const SizedBox(width: 2),
-                      Icon(
-                        open
-                            ? Icons.keyboard_arrow_up
-                            : Icons.keyboard_arrow_down,
-                        size: 20,
-                        color: scheme.onSurfaceVariant,
                       ),
                     ],
-                  ),
+                    _row(context, l10n, entries[i]),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _bar(
+    BuildContext context,
+    AppLocalizations l10n,
+    ColorScheme scheme,
+    HostReachability? reach,
+  ) {
+    return Material(
+      color: scheme.surface.withValues(alpha: 0.92),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: _open
+              ? scheme.primary.withValues(alpha: 0.55)
+              : scheme.outlineVariant,
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: !widget.enabled ? null : () => setState(() => _open = !_open),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 11, 10, 11),
+          child: Row(
+            children: [
+              _StatusDot(status: reach),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  reach == null ? l10n.unlock_chooseHost : widget.hostName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
                 ),
               ),
-            );
-          },
-        );
-      },
+              if (reach != null) ...[
+                const SizedBox(width: 8),
+                Text(
+                  _closedMeta(l10n, reach),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: _statusColor(context, reach),
+                      ),
+                ),
+              ],
+              const SizedBox(width: 2),
+              Icon(
+                _open ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
+                size: 20,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -538,7 +553,7 @@ class _HostMenu extends StatelessWidget {
       HostReachability.unknown =>
         l10n.hostStatus_connecting,
     };
-    if (!thisComputer) return status;
+    if (!widget.thisComputer) return status;
     return '${l10n.unlock_hostThisComputer} · $status';
   }
 
@@ -563,16 +578,23 @@ class _HostMenu extends StatelessWidget {
     switch (entry.kind) {
       case HostMenuKind.host:
         final host = entry.host!;
-        final current = host.peerId == currentId;
+        final current = host.peerId == widget.currentId;
         final name = host.name.trim().isEmpty ? host.peerId : host.name;
-        final meta = host.local ? l10n.unlock_hostThisComputer : null;
+        final meta = host.local && current && widget.thisComputer
+            ? l10n.unlock_hostThisComputer
+            : null;
         return _tile(
           context,
           selected: current,
           icon: Icons.computer_outlined,
           title: name,
           subtitle: meta,
-          onPressed: enabled ? () => onHost(host) : null,
+          onPressed: widget.enabled
+              ? () {
+                  setState(() => _open = false);
+                  widget.onHost(host);
+                }
+              : null,
         );
       case HostMenuKind.thisComputer:
         return _tile(
@@ -580,7 +602,12 @@ class _HostMenu extends StatelessWidget {
           selected: false,
           icon: Icons.computer_outlined,
           title: l10n.welcome_thisComputer,
-          onPressed: enabled ? onThisComputer : null,
+          onPressed: widget.enabled
+              ? () {
+                  setState(() => _open = false);
+                  widget.onThisComputer();
+                }
+              : null,
         );
       case HostMenuKind.connect:
         return _tile(
@@ -589,7 +616,12 @@ class _HostMenu extends StatelessWidget {
           icon: Icons.add_link,
           title: l10n.welcome_goConnect,
           accent: scheme.primary,
-          onPressed: enabled ? onConnect : null,
+          onPressed: widget.enabled
+              ? () {
+                  setState(() => _open = false);
+                  widget.onConnect();
+                }
+              : null,
         );
     }
   }
@@ -606,65 +638,58 @@ class _HostMenu extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final tint =
         accent ?? (selected ? scheme.primary : scheme.onSurfaceVariant);
-    return MenuItemButton(
-      onPressed: onPressed,
-      style: ButtonStyle(
-        padding: const WidgetStatePropertyAll(EdgeInsets.zero),
-        minimumSize: const WidgetStatePropertyAll(Size(0, 52)),
-        backgroundColor: WidgetStatePropertyAll(
-          selected ? scheme.primaryContainer : Colors.transparent,
-        ),
-        shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        ),
-        overlayColor: WidgetStatePropertyAll(
-          scheme.primary.withValues(alpha: 0.08),
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        child: Row(
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color:
-                    selected ? scheme.surface : scheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(10),
+    return Material(
+      color: selected ? scheme.primaryContainer : Colors.transparent,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: selected
+                      ? scheme.surface
+                      : scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, size: 18, color: tint),
               ),
-              child: Icon(icon, size: 18, color: tint),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: accent ?? scheme.onSurface,
-                        ),
-                  ),
-                  if (subtitle != null)
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                     Text(
-                      subtitle,
+                      title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: accent ?? scheme.onSurface,
                           ),
                     ),
-                ],
+                    if (subtitle != null)
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                      ),
+                  ],
+                ),
               ),
-            ),
-            if (selected) Icon(Icons.check, size: 18, color: scheme.primary),
-          ],
+              if (selected) Icon(Icons.check, size: 18, color: scheme.primary),
+            ],
+          ),
         ),
       ),
     );

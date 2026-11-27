@@ -379,6 +379,7 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
   bool _busy = false;
   bool _offline = false;
   String? _offlineHost;
+  PairedPeer? _paired;
   String _error = '';
   bool _fromClipboard = false;
 
@@ -448,7 +449,7 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
       await _remember(peer);
       if (!mounted) return;
       if (widget.popOnPaired) {
-        Navigator.of(context).pop(peer);
+        _leave(peer);
         return;
       }
       await _openSession(peer);
@@ -464,12 +465,25 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
     }
   }
 
-  /// 配对成功：去输主机密码（L6 之后，链接带邀请就直接进主页）。
+  /// 配对成功：回到登录页，并选中刚接入的这台。
   Future<void> _enter(PairedPeer peer) async {
     if (!mounted) return;
-    await Navigator.of(context).pushReplacementNamed(
+    _leave(peer);
+  }
+
+  /// 能退回上一页就把刚接入的主机交回去；否则自己打开它的登录页。
+  void _leave(PairedPeer? peer) {
+    final result = peer ?? _paired;
+    final nav = Navigator.of(context);
+    if (nav.canPop()) {
+      nav.pop(result);
+      return;
+    }
+    nav.pushReplacementNamed(
       '/unlock',
-      arguments: UnlockArgs(hostPeerId: peer.id),
+      arguments: result == null
+          ? const UnlockArgs(hostPeerId: '', awaitingHost: true)
+          : UnlockArgs(hostPeerId: result.id),
     );
   }
 
@@ -499,13 +513,13 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
   }
 
   Future<void> _remember(PairedPeer peer) async {
+    _paired = peer;
     try {
       await HostModeStore.write(HostMode.remote);
       await KnownHostStore.remember(
         peerId: peer.id,
         name: peer.deviceName,
         local: false,
-        select: false,
       );
       await PhoneHostStore.write(peer.id);
     } catch (error) {
@@ -564,21 +578,7 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n.connect_title),
-        leading: BackButton(
-          onPressed: () {
-            if (Navigator.of(context).canPop()) {
-              Navigator.of(context).pop();
-              return;
-            }
-            Navigator.of(context).pushReplacementNamed(
-              '/unlock',
-              arguments: const UnlockArgs(
-                hostPeerId: '',
-                awaitingHost: true,
-              ),
-            );
-          },
-        ),
+        leading: BackButton(onPressed: () => _leave(null)),
       ),
       body: SafeArea(
         child: Center(
@@ -636,8 +636,7 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
                     host: _offlineHost ?? '',
                     busy: _busy,
                     onRetry: _retry,
-                    onEnterOffline: () =>
-                        Navigator.of(context).pushReplacementNamed('/unlock'),
+                    onEnterOffline: () => _leave(_paired),
                   ),
                 ],
                 if (_error.isNotEmpty) ...[

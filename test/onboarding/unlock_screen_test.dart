@@ -211,6 +211,55 @@ void main() {
     expect(find.byIcon(Icons.check), findsOneWidget);
   });
 
+  testWidgets('换到刚接入的主机后，页面重建仍选中它', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      KnownHostStore.key: jsonEncode(<Object>[
+        <String, Object>{
+          'id': 'peer-1',
+          'name': 'EDENZOU-MB2',
+          'local': true,
+          'used': 2,
+        },
+        <String, Object>{
+          'id': 'peer-2',
+          'name': 'OFFICE-PC',
+          'local': false,
+          'used': 1,
+        },
+      ]),
+    });
+    final generation = ValueNotifier<int>(0);
+    addTearDown(generation.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: ValueListenableBuilder<int>(
+          valueListenable: generation,
+          builder: (context, value, child) {
+            return UnlockScreen(
+              args: UnlockArgs(hostPeerId: 'peer-1', localHost: true),
+              deps: Harness(current: shared.session()).build(),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OFFICE-PC'));
+    await tester.pumpAndSettle();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(HostModeStore.key), HostMode.remote.name);
+
+    generation.value = 1;
+    await tester.pumpAndSettle();
+    expect(prefs.getString(HostModeStore.key), HostMode.remote.name);
+    expect(find.text('OFFICE-PC'), findsNothing);
+  });
+
   testWidgets('还没选主机时，下拉里可以去连接', (tester) async {
     final l10n = await pumpUnlock(
       tester,

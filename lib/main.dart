@@ -490,10 +490,8 @@ class _LegacyUnlockRoute extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final raw = ModalRoute.of(context)?.settings.arguments;
-    final hostPeerId = raw is UnlockArgs ? raw.hostPeerId : '';
-    return UnlockScreen(
-      args: UnlockArgs(hostPeerId: hostPeerId),
-    );
+    if (raw is UnlockArgs) return UnlockScreen(args: raw);
+    return const UnlockScreen(args: UnlockArgs(hostPeerId: ''));
   }
 }
 
