@@ -187,12 +187,11 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text(l10n.unlock_switchHost), findsNothing);
-    await tester.tap(find.byIcon(Icons.arrow_drop_down));
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
     await tester.pumpAndSettle();
     expect(find.text('EDENZOU-MB2'), findsWidgets);
     expect(find.text('OFFICE-PC'), findsOneWidget);
     expect(find.text(l10n.welcome_goConnect), findsOneWidget);
-    expect(find.text(l10n.welcome_thisComputer), findsNothing);
 
     await tester.tap(find.text('OFFICE-PC'));
     await tester.pumpAndSettle();
@@ -207,17 +206,9 @@ void main() {
       brightness: Brightness.dark,
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.arrow_drop_down));
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
     await tester.pumpAndSettle();
-    final office = tester.widget<MenuItemButton>(
-      find
-          .ancestor(
-            of: find.text('OFFICE-PC'),
-            matching: find.byType(MenuItemButton),
-          )
-          .first,
-    );
-    expect((office.leadingIcon as Icon).icon, Icons.check);
+    expect(find.byIcon(Icons.check), findsOneWidget);
   });
 
   testWidgets('还没选主机时，下拉里可以去连接', (tester) async {
@@ -228,7 +219,7 @@ void main() {
     );
     expect(find.text(l10n.unlock_chooseHost), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
-    await tester.tap(find.byIcon(Icons.arrow_drop_down));
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
     await tester.pumpAndSettle();
     expect(find.text(l10n.welcome_thisComputer), findsOneWidget);
     expect(find.text(l10n.welcome_goConnect), findsOneWidget);

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../l10n/app_localizations.dart';
 import '../peer/models/paired_peer.dart';
 import '../services/logger_service.dart';
+import '../theme/app_theme.dart';
 import '../storage/pouch_login_keeper.dart';
 import '../utils/platform_utils.dart';
 import 'gate_controller.dart';
@@ -45,7 +46,6 @@ class _UnlockScreenState extends State<UnlockScreen> {
 
   /// 路由带进来的那份参数。用户在页内换过主机之后，重建不能再把它套回去。
   UnlockArgs? _appliedRouteArgs;
-  bool _argsRead = false;
   bool _entered = false;
   bool _userPicked = false;
   List<KnownHost> _hosts = const [];
@@ -80,7 +80,6 @@ class _UnlockScreenState extends State<UnlockScreen> {
     if (next == null) return;
     if (identical(_appliedRouteArgs, next)) return;
     _appliedRouteArgs = next;
-    _argsRead = true;
     _args = next;
     if (next.awaitingHost) {
       _gate.thisComputer = false;
@@ -212,22 +211,20 @@ class _UnlockScreenState extends State<UnlockScreen> {
         title: chosen ? _welcome(l10n) : l10n.welcome_title,
         subtitle: chosen ? null : l10n.welcome_desktopIntro,
         body: [
-          Center(
-            child: _HostMenu(
+          _HostMenu(
+            hosts: _hosts,
+            currentId: _gate.hostPeerId,
+            hostName: hostName.isEmpty ? l10n.appTitle : hostName,
+            status: chosen ? _gate.reach : null,
+            thisComputer: _gate.thisComputer,
+            offerThisComputer: offerThisComputer(
+              isDesktop: isDesktopPlatform,
               hosts: _hosts,
-              currentId: _gate.hostPeerId,
-              hostName: hostName.isEmpty ? l10n.appTitle : hostName,
-              status: chosen ? _gate.reach : null,
-              thisComputer: _gate.thisComputer,
-              offerThisComputer: offerThisComputer(
-                isDesktop: isDesktopPlatform,
-                hosts: _hosts,
-              ),
-              enabled: !_gate.busy,
-              onHost: _selectHost,
-              onThisComputer: _useThisComputer,
-              onConnect: _connectAnother,
             ),
+            enabled: !_gate.busy,
+            onHost: _selectHost,
+            onThisComputer: _useThisComputer,
+            onConnect: _connectAnother,
           ),
           if (chosen && _reasonText(l10n, reason) != null) ...[
             const SizedBox(height: 16),
@@ -332,7 +329,6 @@ class _UnlockScreenState extends State<UnlockScreen> {
     _userPicked = true;
     _password.clear();
     _entered = false;
-    _argsRead = true;
     _args = UnlockArgs(
       hostPeerId: host.peerId,
       reason: UnlockReason.switched,
@@ -397,7 +393,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
   }
 }
 
-/// 当前主机，点开是以前连过的主机，最后一项是「去连接」。
+/// 当前主机。点开是一张跟登录页同宽的卡片，不是系统默认菜单。
 class _HostMenu extends StatelessWidget {
   const _HostMenu({
     required this.hosts,
@@ -432,90 +428,271 @@ class _HostMenu extends StatelessWidget {
       offerThisComputer: offerThisComputer,
     );
     final reach = status;
-    return MenuAnchor(
-      alignmentOffset: const Offset(0, 6),
-      style: MenuStyle(
-        minimumSize: WidgetStateProperty.all(const Size(240, 0)),
-      ),
-      menuChildren: [
-        for (var i = 0; i < entries.length; i++) ...[
-          if (entries[i].kind == HostMenuKind.connect && i > 0) const Divider(),
-          _item(context, l10n, entries[i]),
-        ],
-      ],
-      builder: (context, controller, child) {
-        return Material(
-          color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
-          borderRadius: BorderRadius.circular(20),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(20),
-            onTap: !enabled
-                ? null
-                : () {
-                    if (controller.isOpen) {
-                      controller.close();
-                    } else {
-                      controller.open();
-                    }
-                  },
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (reach == null)
-                    Text(
-                      l10n.unlock_chooseHost,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    )
-                  else
-                    HostStatusPill(
-                      hostName: hostName,
-                      status: reach,
-                      thisComputer: thisComputer,
-                    ),
-                  Icon(
-                    Icons.arrow_drop_down,
-                    size: 18,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ],
-              ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        return MenuAnchor(
+          alignmentOffset: const Offset(0, 8),
+          style: MenuStyle(
+            minimumSize: WidgetStatePropertyAll(Size(width, 0)),
+            maximumSize: WidgetStatePropertyAll(Size(width, 360)),
+            backgroundColor: WidgetStatePropertyAll(scheme.surface),
+            surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+            elevation: const WidgetStatePropertyAll(16),
+            shadowColor: WidgetStatePropertyAll(
+              scheme.shadow.withValues(alpha: 0.16),
             ),
+            shape: WidgetStatePropertyAll(
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            ),
+            padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
           ),
+          menuChildren: [
+            for (final entry in entries)
+              if (entry.kind == HostMenuKind.connect && entries.length > 1) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+                  child: Divider(
+                    height: 1,
+                    color: scheme.outlineVariant,
+                  ),
+                ),
+                _row(context, l10n, entry),
+              ] else
+                _row(context, l10n, entry),
+          ],
+          builder: (context, controller, child) {
+            final open = controller.isOpen;
+            return Material(
+              color: scheme.surface.withValues(alpha: 0.92),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(
+                  color: open
+                      ? scheme.primary.withValues(alpha: 0.55)
+                      : scheme.outlineVariant,
+                ),
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: !enabled
+                    ? null
+                    : () {
+                        if (open) {
+                          controller.close();
+                        } else {
+                          controller.open();
+                        }
+                      },
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 11, 10, 11),
+                  child: Row(
+                    children: [
+                      _StatusDot(status: reach),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          reach == null ? l10n.unlock_chooseHost : hostName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      if (reach != null) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          _closedMeta(l10n, reach),
+                          style:
+                              Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: _statusColor(context, reach),
+                                  ),
+                        ),
+                      ],
+                      const SizedBox(width: 2),
+                      Icon(
+                        open
+                            ? Icons.keyboard_arrow_up
+                            : Icons.keyboard_arrow_down,
+                        size: 20,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
         );
       },
     );
   }
 
-  Widget _item(
-      BuildContext context, AppLocalizations l10n, HostMenuEntry entry) {
+  String _closedMeta(AppLocalizations l10n, HostReachability reach) {
+    final status = switch (reach) {
+      HostReachability.online => l10n.hostStatus_online,
+      HostReachability.offline => l10n.hostStatus_offline,
+      HostReachability.connecting ||
+      HostReachability.unknown =>
+        l10n.hostStatus_connecting,
+    };
+    if (!thisComputer) return status;
+    return '${l10n.unlock_hostThisComputer} · $status';
+  }
+
+  Color _statusColor(BuildContext context, HostReachability reach) {
+    final scheme = Theme.of(context).colorScheme;
+    return switch (reach) {
+      HostReachability.online =>
+        AppColors.onlineFor(Theme.of(context).brightness),
+      HostReachability.offline => scheme.error,
+      HostReachability.connecting ||
+      HostReachability.unknown =>
+        scheme.onSurfaceVariant,
+    };
+  }
+
+  Widget _row(
+    BuildContext context,
+    AppLocalizations l10n,
+    HostMenuEntry entry,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
     switch (entry.kind) {
       case HostMenuKind.host:
         final host = entry.host!;
         final current = host.peerId == currentId;
         final name = host.name.trim().isEmpty ? host.peerId : host.name;
-        return MenuItemButton(
+        final meta = host.local ? l10n.unlock_hostThisComputer : null;
+        return _tile(
+          context,
+          selected: current,
+          icon: Icons.computer_outlined,
+          title: name,
+          subtitle: meta,
           onPressed: enabled ? () => onHost(host) : null,
-          leadingIcon: Icon(
-            current ? Icons.check : Icons.computer_outlined,
-            size: 18,
-          ),
-          child: Text(name),
         );
       case HostMenuKind.thisComputer:
-        return MenuItemButton(
+        return _tile(
+          context,
+          selected: false,
+          icon: Icons.computer_outlined,
+          title: l10n.welcome_thisComputer,
           onPressed: enabled ? onThisComputer : null,
-          leadingIcon: const Icon(Icons.computer_outlined, size: 18),
-          child: Text(l10n.welcome_thisComputer),
         );
       case HostMenuKind.connect:
-        return MenuItemButton(
+        return _tile(
+          context,
+          selected: false,
+          icon: Icons.add_link,
+          title: l10n.welcome_goConnect,
+          accent: scheme.primary,
           onPressed: enabled ? onConnect : null,
-          leadingIcon: const Icon(Icons.link, size: 18),
-          child: Text(l10n.welcome_goConnect),
         );
     }
+  }
+
+  Widget _tile(
+    BuildContext context, {
+    required bool selected,
+    required IconData icon,
+    required String title,
+    required VoidCallback? onPressed,
+    String? subtitle,
+    Color? accent,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final tint =
+        accent ?? (selected ? scheme.primary : scheme.onSurfaceVariant);
+    return MenuItemButton(
+      onPressed: onPressed,
+      style: ButtonStyle(
+        padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+        minimumSize: const WidgetStatePropertyAll(Size(0, 52)),
+        backgroundColor: WidgetStatePropertyAll(
+          selected ? scheme.primaryContainer : Colors.transparent,
+        ),
+        shape: WidgetStatePropertyAll(
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+        overlayColor: WidgetStatePropertyAll(
+          scheme.primary.withValues(alpha: 0.08),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color:
+                    selected ? scheme.surface : scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, size: 18, color: tint),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: accent ?? scheme.onSurface,
+                        ),
+                  ),
+                  if (subtitle != null)
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                    ),
+                ],
+              ),
+            ),
+            if (selected) Icon(Icons.check, size: 18, color: scheme.primary),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusDot extends StatelessWidget {
+  const _StatusDot({required this.status});
+
+  final HostReachability? status;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final color = switch (status) {
+      HostReachability.online =>
+        AppColors.onlineFor(Theme.of(context).brightness),
+      HostReachability.offline => scheme.error,
+      HostReachability.connecting ||
+      HostReachability.unknown ||
+      null =>
+        scheme.outline,
+    };
+    return Container(
+      width: 8,
+      height: 8,
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    );
   }
 }
 
