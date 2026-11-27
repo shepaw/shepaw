@@ -1564,6 +1564,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
         PouchScopeKind.flow => Icons.account_tree_outlined,
         PouchScopeKind.instance => Icons.layers_outlined,
         PouchScopeKind.run => Icons.play_arrow_outlined,
+        PouchScopeKind.app => Icons.apps_outlined,
       };
 
   String _formatSize(int bytes) {

@@ -491,4 +491,113 @@ void main() {
         PouchScope.buildFlowRunScope('flow:weekly-report:instance:i1', 'run_1'),
         isNull);
   });
+
+// ---------------------------------------------------------------- 应用分区（D13）
+
+group('app:<app_id> scope', () {
+  test('反向域名 app_id 能解析，kind / owner / parent / family 都对', () {
+    for (final id in [
+      'com.example.todo',
+      'com.shepaw.slip',
+      'com.shepaw.flow',
+      'com.shepaw.file',
+      'com.shepaw.instruction',
+      'com.example.todo-app',
+      // 宽字符集（D13）：大写 / `_` / 数字开头，兼容迁移和旧数据。
+      'Com.Example.Todo',
+      'com.my_app.v2',
+      '1.example',
+    ]) {
+      final scope = PouchScope.parse('app:$id');
+      expect(scope.id, 'app:$id', reason: id);
+      expect(scope.format(), 'app:$id', reason: id);
+      expect(scope.kind, PouchScopeKind.app, reason: id);
+      expect(scope.kind.id, 'app', reason: id);
+      expect(scope.ownerId, id, reason: id);
+      expect(scope.parentId, isNull, reason: id);
+      expect(scope.family, PouchScopeFamily.app, reason: id);
+      expect(scope.flowDepth, 0, reason: id);
+      expect(scope.segment, id, reason: id);
+      expect(scope.displayName, '应用 $id', reason: id);
+      expect(PouchScope.tryParse('app:$id'), scope, reason: id);
+    }
+  });
+
+  test('构造函数和解析结果一致', () {
+    const id = 'com.example.todo';
+    final built = PouchScope.app(id);
+    expect(built, PouchScope.parse('app:$id'));
+    expect(built.id, 'app:$id');
+    expect(built.kind, PouchScopeKind.app);
+    expect(built.ownerId, id);
+    expect(built.parentId, isNull);
+  });
+
+  test('非法 app_id 返回 bad_scope（tryParse 为 null，parse 抛 FormatException）', () {
+    for (final text in [
+      'app',
+      'app:',
+      'app:com',
+      'app:com.',
+      'app:.com',
+      'app:com..example',
+      'app:-com.example',
+      'app:com/example',
+      'app:com example.todo',
+      'app:com:example.todo',
+      'app:com.example.todo:data',
+      'app:../etc',
+      'app:com.%2e%2e',
+      'app:com.例子.todo',
+      'app:com.example.todo ',
+      'app:${'a' * 128}.example',
+    ]) {
+      expect(PouchScope.tryParse(text), isNull, reason: text);
+      expect(
+        () => PouchScope.parse(text),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('bad_scope'),
+          ),
+        ),
+        reason: text,
+      );
+    }
+    expect(() => PouchScope.app('com'), throwsFormatException);
+    expect(() => PouchScope.app('com/example'), throwsFormatException);
+    // 恰好 128B 的 id 仍可用。
+    final legal = 'app:${'a' * 120}.example';
+    expect(PouchScope.tryParse(legal), isNotNull);
+  });
+
+  test('isValidAppId 与主机形状一致', () {
+    expect(isValidAppId('com.example.todo'), isTrue);
+    expect(isValidAppId('com.example-todo.app'), isTrue);
+    expect(isValidAppId('com'), isFalse);
+    expect(isValidAppId(''), isFalse);
+    expect(isValidAppId('com..example'), isFalse);
+    expect(isValidAppId('com/example'), isFalse);
+    expect(maxAppIdLength, 128);
+  });
+
+  test('应用分区单独成组，按 id 排序', () {
+    final groups = groupPouchScopes([
+      ...PouchScope.fixed,
+      PouchScope.parse('app:com.example.z'),
+      PouchScope.parse('app:com.example.a'),
+      PouchScope.parse('slip:sl_1'),
+    ]);
+    final appGroup = groups.firstWhere((g) => g.family == PouchScopeFamily.app);
+    expect(appGroup.label, '应用');
+    expect(appGroup.subtitle, contains('独立分区'));
+    expect(appGroup.scopes.map((s) => s.id).toList(), [
+      'app:com.example.a',
+      'app:com.example.z',
+    ]);
+    // 固定分区仍排最前，新增家族不影响既有分组顺序。
+    expect(groups.first.family, PouchScopeFamily.fixed);
+  });
+});
 }

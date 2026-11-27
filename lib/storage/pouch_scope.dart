@@ -8,6 +8,7 @@
 /// - `skill:<name>` / `instruction:<name>` / `slip:<id>`；
 /// - `flow:<fid>`、`flow:<fid>:instance:<iid>`、
 ///   `flow:<fid>:instance:<iid>:run:<rid>`（三层工作流）；
+/// - `app:<app_id>`：应用分区，id 是反向域名（决策 D13、D24 第 6 条）；
 /// - 旧形态：`run:<rid>`（旧运行区，没有父 scope）。
 ///
 /// id 只认 `[A-Za-z0-9_.-]`，`shared`/`session`/`task`/`member` 是关键字，
@@ -43,6 +44,18 @@ bool _isFlowId(String value, String prefix) {
   return hex.isNotEmpty && _lowerHex.hasMatch(hex);
 }
 
+/// 应用 id（`app:<app_id>`）的校验，和主机 `v3/scope.rs::is_app_id` 对齐。
+/// 形状必须是反向域名：≥2 段点分隔标签、标签非空、不以分隔符开头或结尾、
+/// 总长 ≤128B。字符集按 D13 放宽到 `[A-Za-z0-9_-]`（大写 / `_` / 数字
+/// 开头），只用于兼容迁移与旧数据；普通发布的 manifest `id` 严格正则
+/// `^[a-z][a-z0-9]*(\.[a-z][a-z0-9-]*)+$` 在主机发布校验处收紧。
+final RegExp _appIdPattern =
+    RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9][A-Za-z0-9_-]*)+$');
+const int maxAppIdLength = 128;
+
+bool isValidAppId(String value) =>
+    value.length <= maxAppIdLength && _appIdPattern.hasMatch(value);
+
 /// scope 的种类。和 hub 的 `ScopeKind` 一一对应。
 enum PouchScopeKind {
   pouch('pouch', '袋子'),
@@ -60,7 +73,9 @@ enum PouchScopeKind {
   slip('slip', '玉简'),
   flow('flow', '流程'),
   instance('instance', '实例'),
-  run('run', '运行');
+  run('run', '运行'),
+  /// 应用分区：`app:<app_id>`，无父链（决策 D13）。
+  app('app', '应用');
 
   const PouchScopeKind(this.id, this.label);
 
@@ -79,7 +94,9 @@ enum PouchScopeFamily {
   skill('技能'),
   instruction('指令'),
   slip('玉简'),
-  flow('工作流');
+  flow('工作流'),
+  /// 应用分区，每个 app_id 一个 scope。
+  app('应用');
 
   const PouchScopeFamily(this.label);
 
@@ -140,6 +157,9 @@ class PouchScope {
         // 整个 flow: 家族（含旧 run:<rid>）单独一组，浏览器按
         // 模板 → 实例 → 运行 缩进展开。
         return PouchScopeFamily.flow;
+      case PouchScopeKind.app:
+        // 每个应用一个独立分区，不跟群/助手/工作流混在一起。
+        return PouchScopeFamily.app;
     }
   }
 
@@ -263,6 +283,15 @@ class PouchScope {
   static PouchScope slip(String id) =>
       _checked('slip:$id', PouchScopeKind.slip, id, null);
 
+  /// 应用分区：`app:<app_id>`。app_id 必须是反向域名（决策 D13），
+  /// 非法抛 `FormatException('bad_scope: ...')`，和 hub 的 parse_scope 一致。
+  static PouchScope app(String appId) {
+    if (!isValidAppId(appId)) {
+      throw FormatException('bad_scope: invalid app id $appId');
+    }
+    return PouchScope._('app:$appId', PouchScopeKind.app, appId, null);
+  }
+
   /// 三层工作流：`flow:<fid>` → `flow:<fid>:instance:<iid>` →
   /// `flow:<fid>:instance:<iid>:run:<rid>`，后两层的父 scope 分别是上一层。
   static PouchScope flow(String flowId) =>
@@ -369,6 +398,12 @@ class PouchScope {
     if (head == 'group') return _parseGroup(parts);
     if (head == 'agent') return _parseAgent(parts);
     if (head == 'flow') return _parseFlow(parts);
+    // `app:<app_id>` 只有一段 id，但 id 自带点分隔的反向域名，不能套
+    // `_oneId` 的通用规则（那里只卡关键字 + 字符集）。
+    if (head == 'app') {
+      if (parts.length != 2 || !isValidAppId(parts[1])) return null;
+      return PouchScope._(text, PouchScopeKind.app, parts[1], null);
+    }
     if (head == 'skill' ||
         head == 'instruction' ||
         head == 'slip' ||
@@ -393,6 +428,7 @@ class PouchScope {
         'skill' => PouchScopeKind.skill,
         'instruction' => PouchScopeKind.instruction,
         'run' => PouchScopeKind.run,
+        'app' => PouchScopeKind.app,
         _ => PouchScopeKind.slip,
       };
 
@@ -542,6 +578,7 @@ class PouchScopeGroup {
         PouchScopeFamily.instruction => '指令集',
         PouchScopeFamily.slip => '玉简',
         PouchScopeFamily.flow => '模板 → 实例 → 运行',
+        PouchScopeFamily.app => '每个应用一个独立分区',
       };
 }
 
