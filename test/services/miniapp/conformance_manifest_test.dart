@@ -31,6 +31,17 @@ void main() {
       final actual = sha256.convert(file.readAsBytesSync()).toString();
       if (actual != expected) problems.add('$name hash 不一致');
     }
+    final listed = lines
+        .map((l) => l.trim().split(RegExp(r'\s+')).last.replaceFirst('*', ''))
+        .toSet();
+    for (final entity in Directory('docs/schemas').listSync()) {
+      final name = entity.uri.pathSegments.last;
+      if (name.contains('conformance') &&
+          name.endsWith('.json') &&
+          !listed.contains(name)) {
+        problems.add('$name 未登记在清单里');
+      }
+    }
     expect(
       problems,
       isEmpty,
