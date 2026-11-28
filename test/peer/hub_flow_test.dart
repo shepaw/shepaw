@@ -488,6 +488,6 @@ void designModelTests() {
         'host': {'flow_id': fid, 'instance_id': iid}
       },
     });
-    expect(legacy?.instanceScope, 'flow:$fid:instance:$iid');
+    expect(legacy?.instanceScope, 'flow:$iid');
   });
 }

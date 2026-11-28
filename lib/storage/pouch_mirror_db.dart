@@ -39,7 +39,8 @@ class PouchMirrorDb {
   final String pouchId;
   final String dbPath;
 
-  static const int _schemaVersion = 1;
+  static const int _schemaVersion = 2;
+  static const int _unsetEpoch = -1;
   static bool _ffiReady = false;
 
   static DatabaseFactory _resolveFactory(DatabaseFactory? factory) {
@@ -72,6 +73,18 @@ class PouchMirrorDb {
         onCreate: (db, version) async {
           await _createSchema(db, pouchId);
         },
+        onUpgrade: (db, oldVersion, newVersion) async {
+          if (oldVersion < 2) {
+            // v1 的 applyChanges 使用了错误的 op 名导致漏写 entry_put，升级时重置游标全量重拉。
+            await db.delete('mirror_entries');
+            await db.delete('mirror_records');
+            await db.update(
+              'mirror_meta',
+              <String, Object?>{'head_seq': 0, 'epoch': _unsetEpoch},
+              where: 'id = 1',
+            );
+          }
+        },
         onOpen: (db) async {
           await db.execute('PRAGMA journal_mode = WAL');
           await db.execute('PRAGMA synchronous = NORMAL');
@@ -89,7 +102,7 @@ class PouchMirrorDb {
         'id': 1,
         'pouch_id': pouchId,
         'head_seq': 0,
-        'epoch': 0,
+        'epoch': _unsetEpoch,
         'updated_ms': DateTime.now().millisecondsSinceEpoch,
       });
     }
@@ -162,7 +175,7 @@ class PouchMirrorDb {
       'id': 1,
       'pouch_id': pouchId,
       'head_seq': 0,
-      'epoch': 0,
+      'epoch': _unsetEpoch,
       'updated_ms': DateTime.now().millisecondsSinceEpoch,
     });
   }
@@ -175,7 +188,7 @@ class PouchMirrorDb {
       return PouchMirrorState(
         pouchId: pouchId,
         headSeq: 0,
-        epoch: 0,
+        epoch: _unsetEpoch,
         updatedMs: 0,
       );
     }
@@ -183,7 +196,7 @@ class PouchMirrorDb {
     return PouchMirrorState(
       pouchId: r['pouch_id'] as String? ?? pouchId,
       headSeq: (r['head_seq'] as num?)?.toInt() ?? 0,
-      epoch: (r['epoch'] as num?)?.toInt() ?? 0,
+      epoch: (r['epoch'] as num?)?.toInt() ?? _unsetEpoch,
       updatedMs: (r['updated_ms'] as num?)?.toInt() ?? 0,
     );
   }
@@ -329,7 +342,8 @@ class PouchMirrorDb {
     PouchChangesPage page,
   ) async {
     final current = await readState();
-    final epochChanged = current.epoch != 0 && current.epoch != page.epoch;
+    final epochChanged =
+        current.epoch != _unsetEpoch && current.epoch != page.epoch;
     if (epochChanged) {
       await resetForEpoch(page.epoch);
     }
@@ -340,6 +354,7 @@ class PouchMirrorDb {
       for (final row in page.rows) {
         if (row.seq > latestSeq) latestSeq = row.seq;
         switch (row.op) {
+          case 'entry_put':
           case 'put':
             // 确保 scope 至少有一条占位记录
             await _ensureScopeRow(txn, row.scope, row.atMs);
@@ -368,6 +383,7 @@ class PouchMirrorDb {
                 'pouch://$pouchId/${row.scope}/${row.target}',
               ],
             );
+          case 'entry_del':
           case 'delete':
             await txn.delete(
               'mirror_entries',
@@ -402,6 +418,7 @@ class PouchMirrorDb {
                 ],
               );
             }
+          case 'record_del':
           case 'record_delete':
             final parts = _splitRecordTarget(row.target);
             if (parts != null) {
@@ -411,6 +428,7 @@ class PouchMirrorDb {
                 whereArgs: <Object?>[row.scope, parts.$1, parts.$2],
               );
             }
+          case 'scope_del':
           case 'scope_delete':
             await txn.delete(
               'mirror_scopes',
@@ -560,12 +578,16 @@ class PouchMirrorDb {
   }) async {
     final q = query.trim();
     if (q.isEmpty) return const <PouchRecallHit>[];
-    final like = '%$q%';
+    final escaped = q
+        .replaceAll(r'\', r'\\')
+        .replaceAll('%', r'\%')
+        .replaceAll('_', r'\_');
+    final like = '%$escaped%';
     final entryRows = await _db.query(
       'mirror_entries',
       where: scope != null && scope.isNotEmpty
-          ? 'scope = ? AND (path LIKE ? OR title LIKE ?)'
-          : '(path LIKE ? OR title LIKE ?)',
+          ? r"scope = ? AND (path LIKE ? ESCAPE '\' OR title LIKE ? ESCAPE '\')"
+          : r"(path LIKE ? ESCAPE '\' OR title LIKE ? ESCAPE '\')",
       whereArgs: scope != null && scope.isNotEmpty
           ? <Object?>[scope, like, like]
           : <Object?>[like, like],
@@ -575,8 +597,8 @@ class PouchMirrorDb {
     final recordRows = await _db.query(
       'mirror_records',
       where: scope != null && scope.isNotEmpty
-          ? 'scope = ? AND (title LIKE ? OR record_id LIKE ? OR body_json LIKE ?)'
-          : '(title LIKE ? OR record_id LIKE ? OR body_json LIKE ?)',
+          ? r"scope = ? AND (title LIKE ? ESCAPE '\' OR record_id LIKE ? ESCAPE '\' OR body_json LIKE ? ESCAPE '\')"
+          : r"(title LIKE ? ESCAPE '\' OR record_id LIKE ? ESCAPE '\' OR body_json LIKE ? ESCAPE '\')",
       whereArgs: scope != null && scope.isNotEmpty
           ? <Object?>[scope, like, like, like]
           : <Object?>[like, like, like],

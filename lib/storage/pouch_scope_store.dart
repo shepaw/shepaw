@@ -1991,7 +1991,7 @@ class PouchScopeStore {
   /// 消费 `changes.pull` 追平本地 [mirrorDb]；若 `epoch` 变化会自动重置镜像并重拉 Scope 列表。
   Future<({int appliedRows, int headSeq, bool epochReset})> syncMirror({
     int pageLimit = 500,
-    int maxPages = 20,
+    int maxPages = 50,
   }) async {
     final mirror = mirrorDb;
     final v4 = _v4;
@@ -2001,7 +2001,9 @@ class PouchScopeStore {
     var state = await mirror.readState();
     var totalApplied = 0;
     var epochReset = false;
-    for (var i = 0; i < maxPages; i++) {
+    var pages = 0;
+    while (pages < maxPages) {
+      pages++;
       final page = await v4.changesPull(
         pouchId: pouchId,
         sinceSeq: state.headSeq,
@@ -2010,10 +2012,10 @@ class PouchScopeStore {
       final res = await mirror.applyChanges(page);
       if (res.needsFullRefresh) {
         epochReset = true;
-        // epoch 漂移后重拉一次全量 scopes 列表，并从 seq=0 重新追平
         final scopes = await v4.listScopesDetailed(pouchId: pouchId);
         await mirror.cacheScopes(scopes, replaceAll: true);
         state = await mirror.readState();
+        pages = 0;
         continue;
       }
       totalApplied += res.appliedRows;

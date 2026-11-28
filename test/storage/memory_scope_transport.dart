@@ -186,7 +186,7 @@ class MemoryScopeTransport implements PouchScopeTransport, PouchV4Transport {
     changes.add(PouchChangeRow(
       seq: ++_seq,
       txId: 'tx-$_seq',
-      op: 'put',
+      op: 'entry_put',
       scope: scope.id,
       target: path,
       version: nextVer,
@@ -210,7 +210,7 @@ class MemoryScopeTransport implements PouchScopeTransport, PouchV4Transport {
     changes.add(PouchChangeRow(
       seq: ++_seq,
       txId: 'tx-$_seq',
-      op: 'delete',
+      op: 'entry_del',
       scope: scope.id,
       target: path,
       version: ++_versionClock,
@@ -349,7 +349,7 @@ class MemoryScopeTransport implements PouchScopeTransport, PouchV4Transport {
     changes.add(PouchChangeRow(
       seq: ++_seq,
       txId: 'tx-$_seq',
-      op: 'record_delete',
+      op: 'record_del',
       scope: scope.id,
       target: '$collection/$recordId',
       version: ++_versionClock,

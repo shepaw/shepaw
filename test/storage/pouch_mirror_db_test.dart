@@ -383,4 +383,42 @@ void main() {
     final after = await mirror.listEntries('files');
     expect(after.map((e) => e.path), ['new.txt']);
   });
+
+  test('服务端 epoch 从 0 漂移到 1 时也能触发镜像清空重置，且 LIKE 正确转义下划线', () async {
+    final mem = MemoryScopeTransport()..epoch = 0;
+    final store = PouchScopeStore(
+      transport: mem,
+      pouchId: 'pouch-1',
+      mirrorDb: mirror,
+    );
+
+    await store.write(
+      PouchScope.files,
+      'in_1234/report.md',
+      Uint8List.fromList(utf8.encode('r1')),
+    );
+    await store.write(
+      PouchScope.files,
+      'inX1234/other.md',
+      Uint8List.fromList(utf8.encode('r2')),
+    );
+    await store.syncMirror();
+
+    // 下划线字面匹配：只命中 in_1234，不能把 _ 当单字符通配符命中 inX1234
+    final exactHits = await mirror.searchOffline('in_1234');
+    expect(exactHits.map((h) => h.pathOrKey).toList(), ['in_1234/report.md']);
+
+    // epoch 从 0 → 1 首次漂移也必须重置镜像
+    mem.files.clear();
+    mem.changes.clear();
+    mem.epoch = 1;
+    await store.write(
+      PouchScope.files,
+      'fresh.md',
+      Uint8List.fromList(utf8.encode('fresh')),
+    );
+    final res = await store.syncMirror();
+    expect(res.epochReset, isTrue);
+    expect((await mirror.listEntries('files')).map((e) => e.path), ['fresh.md']);
+  });
 }

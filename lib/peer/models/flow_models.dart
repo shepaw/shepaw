@@ -513,12 +513,11 @@ class FlowRunView {
     };
   }
 
-  // 老的两段式 `run:<rid>` 不在三层树里，主机产物帧桥会拒；只认 flow 家族
-  // 且带 `:run:` 的 scope，并且必须能被解析器接受。
-  static bool _isRunScope(String value) =>
-      value.startsWith('flow:') &&
-      value.contains(':run:') &&
-      PouchScope.tryParse(value) != null;
+  // v4 单根工作流实例 scope（`flow:<iid>`）或兼容归一化后的 flow scope。
+  static bool _isRunScope(String value) {
+    final parsed = PouchScope.tryParse(value);
+    return parsed != null && parsed.isFlow && !parsed.isSubScope;
+  }
 
   /// 玉简绑定工作流时这次运行的来源；旧主机不下发，为 null。
   final FlowRunOrigin? origin;
@@ -564,15 +563,21 @@ class FlowRunView {
     final instanceScope =
         _stringField(response, ['instance_scope', 'instance_pouch_scope']) ??
             _stringField(hostMeta, ['instance_scope']) ??
-            (flowId != null && instanceId != null
-                ? 'flow:$flowId:instance:$instanceId'
-                : null);
+            (instanceId != null
+                ? 'flow:$instanceId'
+                : (flowId != null ? 'flow:$flowId' : null));
     var runScope = _stringField(response, ['run_scope', 'run_pouch_scope']) ??
         _stringField(hostMeta, ['run_scope', 'pouch_scope']);
-    // 主机给的字符串也可能是拼出来的畸形 scope（老 run_id 带连字符），
-    // 解析器拒就丢掉，退回下面的 buildFlowRunScope / 等下一次真值。
     if (runScope != null && PouchScope.tryParse(runScope) == null) {
-      runScope = null;
+      // 兼容老主机三段式 `flow:<fid>:instance:<iid>:run:<rid>` 归一化为 v4 `flow:<iid>`
+      final marker = runScope.indexOf(':instance:');
+      if (marker > 0) {
+        final rest = runScope.substring(marker + ':instance:'.length);
+        final iid = rest.split(':').first;
+        runScope = isValidPouchScopeId(iid) ? 'flow:$iid' : null;
+      } else {
+        runScope = null;
+      }
     }
     final genericScope =
         _stringField(response, ['scope']) ?? _stringField(hostMeta, ['scope']);
