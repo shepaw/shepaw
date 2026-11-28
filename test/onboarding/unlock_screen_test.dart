@@ -1,7 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shepaw/l10n/app_localizations.dart';
 import 'package:shepaw/onboarding/gate_entry.dart';
+import 'package:shepaw/onboarding/host_entry.dart';
+import 'package:shepaw/onboarding/known_host_store.dart';
 import 'package:shepaw/onboarding/unlock_screen.dart';
 import 'package:shepaw/onboarding/widgets/gate_widgets.dart';
 import 'package:shepaw/storage/pouch_login_client.dart';
@@ -14,11 +19,13 @@ Future<AppLocalizations> pumpUnlock(
   WidgetTester tester, {
   required UnlockArgs args,
   required shared.FakeDeps fake,
+  Brightness brightness = Brightness.light,
 }) async {
   late AppLocalizations l10n;
   await tester.pumpWidget(
     MaterialApp(
       locale: const Locale('zh'),
+      theme: ThemeData(brightness: brightness),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: Builder(
@@ -42,6 +49,10 @@ class Boom implements Exception {
 }
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
+
   testWidgets('只有一个密码框，没有袋子单选和袋子名输入', (tester) async {
     await pumpUnlock(
       tester,
@@ -152,31 +163,128 @@ void main() {
     }
   });
 
-  testWidgets('换一台主机进入已登记的欢迎流程', (tester) async {
-    late AppLocalizations l10n;
+  testWidgets('下拉里是记过的主机，末项是去连接', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      KnownHostStore.key: jsonEncode(<Object>[
+        <String, Object>{
+          'id': 'peer-1',
+          'name': 'EDENZOU-MB2',
+          'local': false,
+          'used': 2,
+        },
+        <String, Object>{
+          'id': 'peer-2',
+          'name': 'OFFICE-PC',
+          'local': false,
+          'used': 1,
+        },
+      ]),
+    });
+    final l10n = await pumpUnlock(
+      tester,
+      args: const UnlockArgs(hostPeerId: 'peer-1', localHost: true),
+      fake: Harness(current: shared.session()),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.unlock_switchHost), findsNothing);
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
+    await tester.pumpAndSettle();
+    expect(find.text('EDENZOU-MB2'), findsWidgets);
+    expect(find.text('OFFICE-PC'), findsOneWidget);
+    expect(find.text(l10n.unlock_hostLocal), findsNothing);
+    expect(find.textContaining('本机'), findsWidgets);
+    expect(find.text(l10n.unlock_hostRemote), findsOneWidget);
+    expect(find.text(l10n.welcome_thisComputer), findsNothing);
+    expect(find.text(l10n.welcome_goConnect), findsOneWidget);
+
+    await tester.tap(find.text('EDENZOU-MB2').last);
+    await tester.pump();
+    expect(find.textContaining('本机'), findsWidgets);
+    expect(find.textContaining('远端 ·'), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OFFICE-PC'));
+    await tester.pumpAndSettle();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(HostModeStore.key), HostMode.remote.name);
+
+    // 主题变了会重建。不能被路由上原来的那台主机拽回去。
+    await pumpUnlock(
+      tester,
+      args: const UnlockArgs(hostPeerId: 'peer-1', localHost: true),
+      fake: Harness(current: shared.session()),
+      brightness: Brightness.dark,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.check), findsOneWidget);
+  });
+
+  testWidgets('换到刚接入的主机后，页面重建仍选中它', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      KnownHostStore.key: jsonEncode(<Object>[
+        <String, Object>{
+          'id': 'peer-1',
+          'name': 'EDENZOU-MB2',
+          'local': true,
+          'used': 2,
+        },
+        <String, Object>{
+          'id': 'peer-2',
+          'name': 'OFFICE-PC',
+          'local': false,
+          'used': 1,
+        },
+      ]),
+    });
+    final generation = ValueNotifier<int>(0);
+    addTearDown(generation.dispose);
     await tester.pumpWidget(
       MaterialApp(
         locale: const Locale('zh'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        routes: {
-          '/welcome': (_) => const Scaffold(body: Text('welcome-ok')),
-        },
-        home: Builder(
-          builder: (context) {
-            l10n = AppLocalizations.of(context);
+        home: ValueListenableBuilder<int>(
+          valueListenable: generation,
+          builder: (context, value, child) {
             return UnlockScreen(
-              args: const UnlockArgs(hostPeerId: 'peer-1'),
+              args: UnlockArgs(hostPeerId: 'peer-1', localHost: true),
               deps: Harness(current: shared.session()).build(),
             );
           },
         ),
       ),
     );
-    await tester.pump();
-    await tester.tap(find.text(l10n.unlock_switchHost));
     await tester.pumpAndSettle();
-    expect(find.text('welcome-ok'), findsOneWidget);
-    expect(find.text('换一台主机'), findsNothing);
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OFFICE-PC'));
+    await tester.pumpAndSettle();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(HostModeStore.key), HostMode.remote.name);
+
+    generation.value = 1;
+    await tester.pumpAndSettle();
+    expect(prefs.getString(HostModeStore.key), HostMode.remote.name);
+    expect(find.text('OFFICE-PC'), findsNothing);
+  });
+
+  testWidgets('还没选主机时，下拉里可以去连接', (tester) async {
+    final l10n = await pumpUnlock(
+      tester,
+      args: const UnlockArgs(hostPeerId: '', awaitingHost: true),
+      fake: Harness(current: shared.session()),
+    );
+    expect(find.text(l10n.unlock_chooseHost), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.welcome_thisComputer), findsOneWidget);
+    expect(find.text(l10n.welcome_goConnect), findsOneWidget);
+    await tester.tap(find.text(l10n.welcome_goConnect));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.connect_title), findsOneWidget);
   });
 }

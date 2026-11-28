@@ -23,8 +23,7 @@ import 'session/last_activated_session_store.dart';
 
 /// 深链 / 通知点进来时，没有有效登录态该停在哪一页；`null` 表示可以继续。
 ///
-/// 手机没有本机密码，回主机登录页；还没配过主机就先配对。桌面回储物袋
-/// 登录页，它自己会区分本机 / 远端主机。
+/// 手机没有本机密码，回主机登录页；还没配过主机就先配对。桌面回登录页。
 ///
 /// [onLoginGate] 为真时即便 token 还有效也不放行：用户这次会话还没过登录页，
 /// 不能靠通知 / 审核条把登录页绕过去。
@@ -35,7 +34,7 @@ String? deepLinkLoginRoute({
   required String? phoneHostId,
 }) {
   if (loggedIn && !onLoginGate) return null;
-  if (isDesktop) return '/pouch';
+  if (isDesktop) return '/unlock';
   final host = phoneHostId?.trim() ?? '';
   return host.isEmpty ? '/remote-connect' : '/phone-login';
 }

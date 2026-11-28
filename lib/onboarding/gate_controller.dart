@@ -114,7 +114,8 @@ class GateDeps {
         connect: (peer, {required bool redial}) async {
           // 本机主机走 attach：顺手把地址收回环，旧端口一起修好。
           final cli = await CliHost.detect();
-          if (cli != null && sameFingerprint(cli.fingerprint, peer.fingerprint)) {
+          if (cli != null &&
+              sameFingerprint(cli.fingerprint, peer.fingerprint)) {
             await CliHost.attach(cli);
             return;
           }
@@ -127,8 +128,8 @@ class GateDeps {
           );
         },
         credentials: PouchCredentialStore.instance,
-        connectedIds: () => PeerConnectionManager.instance.events
-            .map((_) => PeerConnectionManager.instance.connectedPeerIds.toSet()),
+        connectedIds: () => PeerConnectionManager.instance.events.map(
+            (_) => PeerConnectionManager.instance.connectedPeerIds.toSet()),
         restore: (hostPeerId) async =>
             productionCredentialRestore().run(hostPeerId: hostPeerId),
         resolveLocalHost: () async {
@@ -176,6 +177,9 @@ class GateController extends ChangeNotifier {
   StreamSubscription<Set<String>>? _connectSub;
   bool _disposed = false;
 
+  /// 换主机时丢掉上一次还没回来的连接和名单。
+  int _loadGen = 0;
+
   String get hostPeerId => _hostPeerId;
   PairedPeer? get peer => _peer;
   PouchDescriptor? get pouch => _pouch;
@@ -216,31 +220,47 @@ class GateController extends ChangeNotifier {
   ///
   /// 还没有 peer id 时先认本机 CLI，再连上，最后才问袋子名单。
   /// 空地址直接去问，8 秒后只会超时，页面却把它画成「连不上主机」。
+  bool _current(int generation) => !_disposed && generation == _loadGen;
+
   Future<void> load(String hostPeerId) async {
+    final generation = ++_loadGen;
+    _restored = false;
+    _error = null;
+    _noPouch = false;
+    _pouch = null;
+    _pouchName = '';
+    _peer = null;
+    _clearLock();
+    _emit();
+
     var id = hostPeerId.trim();
     if (id.isEmpty) {
       _setReach(HostReachability.connecting);
       final local = await _deps.resolveLocalHost?.call();
-      if (_disposed) return;
+      if (!_current(generation)) return;
       final resolved = local?.id.trim() ?? '';
       if (local != null && resolved.isNotEmpty) {
         id = resolved;
         _peer = local;
       }
     }
+    if (!_current(generation)) return;
     _hostPeerId = id;
     if (_peer == null && id.isNotEmpty) {
-      _peer = await _deps.lookupPeer(id);
-      if (_disposed) return;
+      final lookedUp = await _deps.lookupPeer(id);
+      if (!_current(generation)) return;
+      _peer = lookedUp;
     }
-    _pouch = id.isEmpty ? null : await _rememberedPouch(id);
-    if (_disposed) return;
-    _watchConnectivity();
+    final remembered = id.isEmpty ? null : await _rememberedPouch(id);
+    if (!_current(generation)) return;
+    _pouch = remembered?.pouch;
+    if (remembered != null) _pouchName = remembered.name;
+    _watchConnectivity(generation);
     if (_peer != null) {
-      unawaited(_connectThenProbe(id));
+      unawaited(_connectThenProbe(id, generation));
     } else if (id.isNotEmpty) {
       // 有 id、本地还没有配对记录。问不到也不锁住输入。
-      unawaited(_probe(id));
+      unawaited(_probe(id, generation));
     } else {
       _reach = HostReachability.offline;
     }
@@ -248,11 +268,12 @@ class GateController extends ChangeNotifier {
   }
 
   /// 主机会在后台自己重连。连上的时候把登录态接回来，不用用户再点一次。
-  void _watchConnectivity() {
+  void _watchConnectivity(int generation) {
     final stream = _deps.connectedIds?.call();
     if (stream == null) return;
     _connectSub?.cancel();
     _connectSub = stream.listen((ids) {
+      if (!_current(generation)) return;
       final online = ids.contains(_hostPeerId);
       if (!online) {
         if (_reach == HostReachability.online) {
@@ -264,19 +285,19 @@ class GateController extends ChangeNotifier {
       _setReach(HostReachability.online);
       if (wasOffline) {
         _error = null;
-        unawaited(_probe(_hostPeerId));
+        unawaited(_probe(_hostPeerId, generation));
       }
-      unawaited(_tryRestore());
+      unawaited(_tryRestore(generation));
     });
   }
 
   /// 有凭据的话，连上主机就静默续期。成功时 [restored] 会响一次。
-  Future<void> _tryRestore() async {
+  Future<void> _tryRestore(int generation) async {
     final restore = _deps.restore;
     if (restore == null || _restored) return;
     try {
       final restored = await restore(_hostPeerId) == RestoreResult.restored;
-      if (_disposed || !restored) return;
+      if (!_current(generation) || !restored) return;
       _restored = true;
       _emit();
     } catch (error) {
@@ -288,45 +309,45 @@ class GateController extends ChangeNotifier {
   bool get restored => _restored;
   bool _restored = false;
 
-  Future<PouchDescriptor?> _rememberedPouch(String hostPeerId) async {
+  Future<({PouchDescriptor? pouch, String name})?> _rememberedPouch(
+    String hostPeerId,
+  ) async {
     final session = await _deps.readSession();
-    if (session != null && session.hostPeerId == hostPeerId) {
-      _pouchName = session.pouchName;
-      if (session.pouchId.isNotEmpty) {
-        return PouchDescriptor(
-          id: session.pouchId,
-          name: session.pouchName,
-          rootPath: '',
-        );
-      }
-    }
-    return null;
+    if (session == null || session.hostPeerId != hostPeerId) return null;
+    final pouch = session.pouchId.isEmpty
+        ? null
+        : PouchDescriptor(
+            id: session.pouchId,
+            name: session.pouchName,
+            rootPath: '',
+          );
+    return (pouch: pouch, name: session.pouchName);
   }
 
-  Future<void> _connectThenProbe(String hostPeerId) async {
+  Future<void> _connectThenProbe(String hostPeerId, int generation) async {
     final peer = _peer;
-    if (peer == null || _disposed) return;
+    if (peer == null || !_current(generation)) return;
     _setReach(HostReachability.connecting);
     try {
       await _deps.connect(peer, redial: false);
-      if (_disposed) return;
+      if (!_current(generation)) return;
       _setReach(HostReachability.online);
     } catch (_) {
-      if (_disposed) return;
+      if (!_current(generation)) return;
       _setReach(HostReachability.offline);
     }
-    await _probe(hostPeerId);
+    await _probe(hostPeerId, generation);
   }
 
   /// 问主机要袋子名单。失败只把主机标成离线，不清掉已经推出来的袋子。
   ///
   /// 还没记住袋子时，把这次超时写进 [error]，给离线卡片的「详情」。
   /// 页面上不要再另起一行红字：卡片已经说明连不上了。
-  Future<void> _probe(String hostPeerId) async {
-    if (hostPeerId.trim().isEmpty || _disposed) return;
+  Future<void> _probe(String hostPeerId, int generation) async {
+    if (hostPeerId.trim().isEmpty || !_current(generation)) return;
     try {
       final pouches = await _deps.listPouches(hostPeerId);
-      if (_disposed) return;
+      if (!_current(generation)) return;
       _noPouch = pouches.isEmpty;
       if (pouches.isNotEmpty) {
         _pouch = pouches.first;
@@ -334,7 +355,7 @@ class GateController extends ChangeNotifier {
       }
       _setReach(HostReachability.online);
     } catch (error) {
-      if (_disposed) return;
+      if (!_current(generation)) return;
       _deps.log?.call('pouch list failed: $error');
       if (_pouch == null) {
         _noPouch = false;
@@ -352,15 +373,18 @@ class GateController extends ChangeNotifier {
   }
 
   Future<void> retryConnect() async {
+    final generation = _loadGen;
     final peer = _peer;
-    if (peer == null || _busy) return;
+    if (peer == null || _busy || !_current(generation)) return;
     _setReach(HostReachability.connecting);
     try {
       await _deps.connect(peer, redial: true);
+      if (!_current(generation)) return;
       _setReach(HostReachability.online);
       _error = null;
-      await _probe(_hostPeerId);
+      await _probe(_hostPeerId, generation);
     } catch (error) {
+      if (!_current(generation)) return;
       _setReach(HostReachability.offline);
       _error = mapGateError(error);
     }

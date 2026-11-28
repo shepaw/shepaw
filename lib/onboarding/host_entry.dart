@@ -52,23 +52,6 @@ class ShowRemoteConnect extends HostEntry {
   const ShowRemoteConnect({super.recordMode});
 }
 
-/// 储物袋选择页的路由参数。`switching` 时不自动进入唯一的那只袋子。
-class PouchLoginArgs {
-  const PouchLoginArgs({
-    this.switching = false,
-    this.hostUnresponsive = false,
-    this.hostPeerId,
-  });
-
-  final bool switching;
-
-  /// 本机主机地址已经改回环，但 8 秒内没有连上。
-  final bool hostUnresponsive;
-
-  /// 刚配上的主机。储物袋页优先选中它。
-  final String? hostPeerId;
-}
-
 class HostModeStore {
   static const key = 'host_mode';
 
@@ -174,7 +157,6 @@ String logoutRoute({
   if (!isDesktop) {
     return phoneHasHost ? '/phone-login' : '/remote-connect';
   }
-  if (mode == HostMode.remote) return '/pouch';
-  if (!cliInstalled) return '/host-setup';
-  return pouchInitialized ? '/pouch-unlock' : '/pouch-init';
+  // 桌面只有登录页。袋子跟主机走，不再单独选。
+  return '/unlock';
 }

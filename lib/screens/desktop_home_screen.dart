@@ -47,6 +47,7 @@ import '../services/she_service.dart';
 import '../services/update_service.dart';
 import '../service_locator.dart' show getIt;
 import '../widgets/update_settings_badge.dart';
+import '../widgets/window_title_sync.dart';
 import '../widgets/add_entry_menu.dart';
 import '../widgets/desktop/desktop_shortcuts.dart';
 import '../widgets/desktop/mine_list_panel.dart';
@@ -336,6 +337,7 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
       GlobalKey<ContactsScreenState>();
 
   _LeftPanelMode _leftMode = _LeftPanelMode.conversations;
+
   /// 右栏添加 Agent 实例页预选的工作节点，主机为 null。
   String? _addAgentNodeId;
 
@@ -380,7 +382,10 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
 
   static const double _minLeftPanelWidth = 240;
   static const double _maxLeftPanelWidth = 480;
-  static const double _sidebarWidth = 56;
+
+  /// 红绿灯：左缘 4，三颗按钮各 14，间距 4。左右边距要一样，所以是
+  /// 4 + 14×3 + 4×2 + 4。
+  static const double _sidebarWidth = 58;
 
   _DeskSlot get _active => _slots[_leftMode]!;
 
@@ -831,8 +836,7 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
                     onPeerSelected: _onContactPeerSelected,
                     onCreateGroup: () =>
                         _showPanel(_RightPanelView.createGroup),
-                    onPairDevice: () =>
-                        _showPanel(_RightPanelView.pairDevice),
+                    onPairDevice: () => _showPanel(_RightPanelView.pairDevice),
                     onAddAgentInstance: (nodeId) {
                       _addAgentNodeId = nodeId;
                       _showPanel(_RightPanelView.addAgentInstance);
@@ -1169,17 +1173,14 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
         icon: Icons.chat_bubble,
         tooltip: l10n.nav_chats,
         colorBuilder: (_) =>
-            _leftMode == _LeftPanelMode.conversations
-                ? activeColor
-                : iconColor,
+            _leftMode == _LeftPanelMode.conversations ? activeColor : iconColor,
         onTap: _showConversations,
       ),
       _SidebarItemDef(
         icon: Icons.auto_stories_outlined,
         tooltip: l10n.jadeSlip_title,
-        colorBuilder: (_) => _leftMode == _LeftPanelMode.jade
-            ? activeColor
-            : iconColor,
+        colorBuilder: (_) =>
+            _leftMode == _LeftPanelMode.jade ? activeColor : iconColor,
         onTap: _showJade,
       ),
       _SidebarItemDef(
@@ -1193,17 +1194,14 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
         icon: Icons.contacts_outlined,
         tooltip: l10n.drawer_contacts,
         colorBuilder: (_) =>
-            _leftMode == _LeftPanelMode.contacts
-                ? activeColor
-                : iconColor,
+            _leftMode == _LeftPanelMode.contacts ? activeColor : iconColor,
         onTap: _showContacts,
       ),
       _SidebarItemDef(
         icon: Icons.folder_outlined,
         tooltip: storageSpaceLabel(l10n, StoreSpace.files),
-        colorBuilder: (_) => _leftMode == _LeftPanelMode.files
-            ? activeColor
-            : iconColor,
+        colorBuilder: (_) =>
+            _leftMode == _LeftPanelMode.files ? activeColor : iconColor,
         onTap: _showFiles,
       ),
     ];
@@ -1233,59 +1231,61 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
       ),
     ];
 
-    return Container(
-      width: _sidebarWidth,
-      color: sidebarBg,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          Widget buildItem(_SidebarItemDef item) {
-            final icon = _SidebarIcon(
-              icon: item.icon,
-              tooltip: item.tooltip,
-              color: item.colorBuilder(context),
-              onTap: item.onTap,
-            );
-            if (item.showUpdateBadge) {
-              return SettingsUpdateBadge(child: icon);
+    return WindowDragStrip(
+      child: Container(
+        width: _sidebarWidth,
+        color: sidebarBg,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            Widget buildItem(_SidebarItemDef item) {
+              final icon = _SidebarIcon(
+                icon: item.icon,
+                tooltip: item.tooltip,
+                color: item.colorBuilder(context),
+                onTap: item.onTap,
+              );
+              if (item.showUpdateBadge) {
+                return SettingsUpdateBadge(child: icon);
+              }
+              return icon;
             }
-            return icon;
-          }
 
-          return Column(
-            children: [
-              const SizedBox(height: 12),
-              Tooltip(
-                message: l10n.she_name,
-                preferBelow: false,
-                waitDuration: const Duration(milliseconds: 400),
-                child: InkWell(
-                  onTap: _openSheChat,
-                  borderRadius: BorderRadius.circular(10),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: Image.asset(
-                        'assets/images/shepaw_icon.png',
-                        width: 36,
-                        height: 36,
+            return Column(
+              children: [
+                const MacSidebarDragSpacer(),
+                Tooltip(
+                  message: l10n.she_name,
+                  preferBelow: false,
+                  waitDuration: const Duration(milliseconds: 400),
+                  child: InkWell(
+                    onTap: _openSheChat,
+                    borderRadius: BorderRadius.circular(10),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Image.asset(
+                          'assets/images/shepaw_icon.png',
+                          width: 36,
+                          height: 36,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              ...topItems.map(buildItem),
-              // 用 Spacer 撑开，别手算高度：条目增减时算错会把底部挤出侧栏。
-              const Spacer(),
-              for (final item in bottomItems)
-                if (item.icon == Icons.horizontal_rule)
-                  const Divider(indent: 12, endIndent: 12, height: 17)
-                else
-                  buildItem(item),
-              const SizedBox(height: 12),
-            ],
-          );
-        },
+                ...topItems.map(buildItem),
+                // 用 Spacer 撑开，别手算高度：条目增减时算错会把底部挤出侧栏。
+                const Spacer(),
+                for (final item in bottomItems)
+                  if (item.icon == Icons.horizontal_rule)
+                    const Divider(indent: 12, endIndent: 12, height: 17)
+                  else
+                    buildItem(item),
+                const SizedBox(height: 12),
+              ],
+            );
+          },
+        ),
       ),
     );
   }

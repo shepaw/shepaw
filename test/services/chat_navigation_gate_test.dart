@@ -28,7 +28,7 @@ void main() {
     );
     expect(
       route(isDesktop: true, loggedIn: true, onLoginGate: true),
-      '/pouch',
+      '/unlock',
     );
   });
 
@@ -38,7 +38,7 @@ void main() {
     expect(route(loggedIn: false, phoneHostId: null), '/remote-connect');
   });
 
-  test('桌面未登录回储物袋登录页', () {
-    expect(route(isDesktop: true, loggedIn: false), '/pouch');
+  test('桌面未登录回登录页', () {
+    expect(route(isDesktop: true, loggedIn: false), '/unlock');
   });
 }

@@ -22,10 +22,12 @@ import 'phone_host_store.dart';
 import 'joining_view.dart';
 import 'wait_host_view.dart';
 import 'widgets/gate_widgets.dart';
-import 'gate_navigator.dart';
+import 'known_host_store.dart';
 
-/// 第一次进来选主机放哪。桌面是「这台电脑 / 另一台电脑」两张卡；
-/// 手机那一半（扫码加入）在 L5 加到同一个路由上。
+/// 手机第一次进来：扫码加入，或者粘贴链接。
+///
+/// 桌面不再在这里二选一。登录页的主机下拉里有以前连过的主机，以及「去连接」。
+/// 桌面如果还是打开了这个页面，直接进入粘贴加入链接。
 class WelcomeScreen extends StatefulWidget {
   const WelcomeScreen({super.key});
 
@@ -34,8 +36,6 @@ class WelcomeScreen extends StatefulWidget {
 }
 
 class _WelcomeScreenState extends State<WelcomeScreen> {
-  bool _connecting = false;
-
   /// 切到「连接另一台电脑」那个视图。
   bool _remote = false;
 
@@ -65,43 +65,22 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         onReady: () => _goUnlock(waiting),
       );
     }
-    if (_remote) {
+    if (_remote || isDesktopPlatform) {
       return const ConnectRemoteView();
     }
-    if (!isDesktopPlatform) {
-      return _PhoneJoinView(
-        onScan: _scan,
-        onPaste: () => setState(() => _remote = true),
-        offline: _offline,
-        onRetry: () {
-          final offline = _offline;
-          if (offline == null) return;
-          setState(() {
-            _offline = null;
-            _joining = offline.info;
-          });
-        },
-      );
-    }
-    return _ChooseHostView(
-      onThisComputer: _useThisComputer,
-      onRemote: () => setState(() => _remote = true),
-      busy: _connecting,
+    return _PhoneJoinView(
+      onScan: _scan,
+      onPaste: () => setState(() => _remote = true),
+      offline: _offline,
+      onRetry: () {
+        final offline = _offline;
+        if (offline == null) return;
+        setState(() {
+          _offline = null;
+          _joining = offline.info;
+        });
+      },
     );
-  }
-
-  Future<void> _useThisComputer() async {
-    if (_connecting) return;
-    setState(() => _connecting = true);
-    try {
-      await HostModeStore.write(HostMode.thisComputer);
-      if (!mounted) return;
-      // 交给统一的进门判断：新电脑还没有袋子时要直接去「建袋子 + 设密码」，
-      // 不能先去「准备主机」——Hub 要 active_pouch 才起得来，会卡在启动那步。
-      await GateNavigator.go(context);
-    } finally {
-      if (mounted) setState(() => _connecting = false);
-    }
   }
 
   /// 扫码。`PeerScanScreen` 自己完成配对并返回设备；返回 null 时可能是权限
@@ -164,9 +143,9 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     }
     switch (outcome) {
       case JoinOutcome.entered:
-        unawaited(_goHome());
+        unawaited(_keepHost(joined, _goHome));
       case JoinOutcome.unlock:
-        unawaited(_goUnlock(joined.id));
+        unawaited(_keepHost(joined, () => _goUnlock(joined.id)));
       case JoinOutcome.waitHost:
         setState(() {
           _joining = null;
@@ -175,6 +154,26 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
       case JoinOutcome.offline:
         showOffline(joined.deviceName);
     }
+  }
+
+  /// 扫码加入成功：先记进主机名单，再离开这个页面。
+  Future<void> _keepHost(
+    PairedPeer peer,
+    Future<void> Function() next,
+  ) async {
+    try {
+      await KnownHostStore.remember(
+        peerId: peer.id,
+        name: peer.deviceName,
+        local: false,
+      );
+      await PhoneHostStore.write(peer.id);
+    } catch (error) {
+      LoggerService()
+          .warning('remember joined host failed: $error', tag: 'Welcome');
+    }
+    if (!mounted) return;
+    await next();
   }
 
   /// 免密进去了：直接去主页。
@@ -361,178 +360,6 @@ class _PhoneJoinViewState extends State<_PhoneJoinView> {
   }
 }
 
-class _ChooseHostView extends StatelessWidget {
-  const _ChooseHostView({
-    required this.onThisComputer,
-    required this.onRemote,
-    required this.busy,
-  });
-
-  final VoidCallback onThisComputer;
-  final VoidCallback onRemote;
-  final bool busy;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    final wide = MediaQuery.sizeOf(context).width >= 720;
-    final cards = <Widget>[
-      _ChoiceCard(
-        icon: Icons.computer_outlined,
-        title: l10n.welcome_thisComputer,
-        badge: l10n.welcome_recommended,
-        body: l10n.welcome_thisComputerDesc,
-        action: l10n.welcome_useThisComputer,
-        emphasized: true,
-        autofocus: true,
-        onPressed: busy ? null : onThisComputer,
-      ),
-      _ChoiceCard(
-        icon: Icons.link,
-        title: l10n.welcome_otherComputer,
-        body: l10n.welcome_otherComputerDesc,
-        action: l10n.welcome_goConnect,
-        emphasized: false,
-        onPressed: busy ? null : onRemote,
-      ),
-    ];
-    return PopScope(
-      canPop: false,
-      child: Scaffold(
-        body: SafeArea(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 640),
-              child: ListView(
-                padding: const EdgeInsets.all(24),
-                children: [
-                  const SizedBox(height: 24),
-                  Text(
-                    l10n.welcome_title,
-                    style: Theme.of(context).textTheme.headlineMedium,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    l10n.welcome_desktopIntro,
-                    style: Theme.of(context).textTheme.bodyLarge,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 32),
-                  if (wide)
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        for (final card in cards)
-                          Expanded(
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                              ),
-                              child: card,
-                            ),
-                          ),
-                      ],
-                    )
-                  else
-                    ...cards.map(
-                      (card) => Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: card,
-                      ),
-                    ),
-                  const SizedBox(height: 24),
-                  Text(
-                    l10n.welcome_changeLater,
-                    style: Theme.of(context).textTheme.bodySmall,
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ChoiceCard extends StatelessWidget {
-  const _ChoiceCard({
-    required this.icon,
-    required this.title,
-    required this.body,
-    required this.action,
-    required this.emphasized,
-    required this.onPressed,
-    this.badge,
-    this.autofocus = false,
-  });
-
-  final IconData icon;
-  final String title;
-  final String? badge;
-  final String body;
-  final String action;
-  final bool emphasized;
-  final VoidCallback? onPressed;
-  final bool autofocus;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Card(
-      color: emphasized
-          ? scheme.primaryContainer.withValues(alpha: 0.45)
-          : scheme.surfaceContainerLow,
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                if (badge != null)
-                  Text(
-                    badge!,
-                    style: TextStyle(
-                      color: scheme.primary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(body),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: emphasized
-                  ? FilledButton(
-                      autofocus: autofocus,
-                      onPressed: onPressed,
-                      child: Text(action),
-                    )
-                  : OutlinedButton(
-                      onPressed: onPressed,
-                      child: Text(action),
-                    ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 /// 连接另一台电脑上的主机：粘贴加入链接。
 ///
 /// 以前这里是 `RemoteHostGuideScreen`，只有终端命令和粘贴框；现在第一步改成
@@ -552,6 +379,7 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
   bool _busy = false;
   bool _offline = false;
   String? _offlineHost;
+  PairedPeer? _paired;
   String _error = '';
   bool _fromClipboard = false;
 
@@ -597,7 +425,6 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
       _offline = false;
     });
     try {
-      await HostModeStore.write(HostMode.remote);
       PairedPeer peer;
       try {
         peer = await PouchPairing.request(info);
@@ -619,8 +446,10 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
       if (!mounted) return;
       peer = await _preferLinkAddress(peer);
       if (!mounted) return;
+      await _remember(peer);
+      if (!mounted) return;
       if (widget.popOnPaired) {
-        Navigator.of(context).pop(peer);
+        _leave(peer);
         return;
       }
       await _openSession(peer);
@@ -636,12 +465,25 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
     }
   }
 
-  /// 配对成功：去输主机密码（L6 之后，链接带邀请就直接进主页）。
+  /// 配对成功：回到登录页，并选中刚接入的这台。
   Future<void> _enter(PairedPeer peer) async {
     if (!mounted) return;
-    await Navigator.of(context).pushReplacementNamed(
+    _leave(peer);
+  }
+
+  /// 能退回上一页就把刚接入的主机交回去；否则自己打开它的登录页。
+  void _leave(PairedPeer? peer) {
+    final result = peer ?? _paired;
+    final nav = Navigator.of(context);
+    if (nav.canPop()) {
+      nav.pop(result);
+      return;
+    }
+    nav.pushReplacementNamed(
       '/unlock',
-      arguments: UnlockArgs(hostPeerId: peer.id),
+      arguments: result == null
+          ? const UnlockArgs(hostPeerId: '', awaitingHost: true)
+          : UnlockArgs(hostPeerId: result.id),
     );
   }
 
@@ -667,6 +509,22 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
       await _openSession(peer);
     } catch (_) {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _remember(PairedPeer peer) async {
+    _paired = peer;
+    try {
+      await HostModeStore.write(HostMode.remote);
+      await KnownHostStore.remember(
+        peerId: peer.id,
+        name: peer.deviceName,
+        local: false,
+      );
+      await PhoneHostStore.write(peer.id);
+    } catch (error) {
+      LoggerService()
+          .warning('remember remote host failed: $error', tag: 'Welcome');
     }
   }
 
@@ -720,15 +578,7 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n.connect_title),
-        leading: BackButton(
-          onPressed: () {
-            if (Navigator.of(context).canPop()) {
-              Navigator.of(context).pop();
-              return;
-            }
-            Navigator.of(context).pushReplacementNamed('/welcome');
-          },
-        ),
+        leading: BackButton(onPressed: () => _leave(null)),
       ),
       body: SafeArea(
         child: Center(
@@ -786,8 +636,7 @@ class _ConnectRemoteViewState extends State<ConnectRemoteView> {
                     host: _offlineHost ?? '',
                     busy: _busy,
                     onRetry: _retry,
-                    onEnterOffline: () =>
-                        Navigator.of(context).pushReplacementNamed('/unlock'),
+                    onEnterOffline: () => _leave(_paired),
                   ),
                 ],
                 if (_error.isNotEmpty) ...[

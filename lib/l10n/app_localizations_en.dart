@@ -9781,6 +9781,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get unlock_hostThisComputer => 'This computer';
 
   @override
+  String get unlock_hostLocal => 'This computer';
+
+  @override
+  String get unlock_hostRemote => 'Remote';
+
+  @override
   String get unlock_enter => 'Sign in';
 
   @override
@@ -9814,6 +9820,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get unlock_switchHost => 'Use another host';
+
+  @override
+  String get unlock_chooseHost => 'Choose a host';
 
   @override
   String get unlock_needPassword => 'Host password needed';
@@ -9890,6 +9899,19 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get forgot_remoteBody =>
       'The password can only be reset on the host. Open Shepaw there and choose \"Forgot password\", or run shepaw password set in its terminal';
+
+  @override
+  String get forgot_remoteTitle => 'Reset it on the host';
+
+  @override
+  String get forgot_remoteLead =>
+      'The password can only be reset on the computer running the host.';
+
+  @override
+  String get forgot_remoteApp => 'Open Shepaw there and choose Forgot password.';
+
+  @override
+  String get forgot_remoteTerminal => 'Or run this in that computer\'s terminal';
 
   @override
   String get gate_cameraSettings => 'Open Settings';

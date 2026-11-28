@@ -36,10 +36,10 @@ import 'providers/notification_provider.dart';
 import 'providers/theme_provider.dart';
 import 'screens/password_setup_screen.dart';
 import 'screens/login_screen.dart';
-import 'screens/pouch_login_screen.dart';
 import 'onboarding/host_install_screen.dart';
 import 'onboarding/app_lock_screen.dart';
 import 'onboarding/gate_entry.dart';
+import 'utils/platform_utils.dart';
 import 'onboarding/unlock_screen.dart';
 import 'onboarding/welcome_screen.dart';
 import 'onboarding/gate_navigator.dart';
@@ -483,12 +483,11 @@ class _MyAppState extends State<MyApp> {
               routes: {
                 '/setup': (context) => const PasswordSetupScreen(),
                 '/login': (context) => const LoginScreen(),
-                '/pouch': (context) => const PouchLoginScreen(),
-                '/welcome': (context) => const WelcomeScreen(),
+                '/welcome': (context) => const _HostPickerRoute(),
                 '/host-install': (context) => const HostInstallScreen(),
                 '/create-password': (context) => const CreatePasswordScreen(),
                 '/setup-done': (context) => const SetupDoneScreen(),
-                '/host-setup': (context) => const WelcomeScreen(),
+                '/host-setup': (context) => const _HostPickerRoute(),
                 '/pouch-init': (context) => const CreatePasswordScreen(),
                 '/pouch-unlock': (context) => const _LegacyUnlockRoute(),
                 '/unlock': (context) => const UnlockScreen(),
@@ -505,7 +504,19 @@ class _MyAppState extends State<MyApp> {
   }
 }
 
-/// 启动页 - 检查密码状态并导航到相应页面
+/// 桌面的选主机页就是登录页上的下拉。手机仍走扫码加入。
+class _HostPickerRoute extends StatelessWidget {
+  const _HostPickerRoute();
+
+  @override
+  Widget build(BuildContext context) {
+    if (!isDesktopPlatform) return const WelcomeScreen();
+    return const UnlockScreen(
+      args: UnlockArgs(hostPeerId: '', awaitingHost: true),
+    );
+  }
+}
+
 /// 旧门页的别名：把 `/phone-login`、`/pouch-unlock` 转到新的 `/unlock`。
 ///
 /// L6 清路由时连这个类一起删。
@@ -515,13 +526,12 @@ class _LegacyUnlockRoute extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final raw = ModalRoute.of(context)?.settings.arguments;
-    final hostPeerId = raw is UnlockArgs ? raw.hostPeerId : '';
-    return UnlockScreen(
-      args: UnlockArgs(hostPeerId: hostPeerId),
-    );
+    if (raw is UnlockArgs) return UnlockScreen(args: raw);
+    return const UnlockScreen(args: UnlockArgs(hostPeerId: ''));
   }
 }
 
+/// 启动页 - 检查密码状态并导航到相应页面
 class SplashScreen extends StatefulWidget {
   const SplashScreen({Key? key}) : super(key: key);
 

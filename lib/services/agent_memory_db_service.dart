@@ -24,11 +24,15 @@ class AgentMemoryDbService {
   }
 
   /// 关闭并移除所有缓存的实例（App 退出时调用）
+  ///
+  /// 不能边遍历边 `await`：`close()` 会把自己从名单里删掉，迭代器下一跳就抛
+  /// concurrent modification，退出登录停在半路，进不了登录页。
   static Future<void> closeAll() async {
-    for (final service in _instances.values) {
+    while (_instances.isNotEmpty) {
+      final service = _instances.remove(_instances.keys.first);
+      if (service == null) continue;
       await service.close();
     }
-    _instances.clear();
   }
 
   /// 删除所有 Agent 的记忆数据库文件（用于「清除全部数据」）。

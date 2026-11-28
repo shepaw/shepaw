@@ -404,7 +404,7 @@ class ContactsScreenState extends State<ContactsScreen> {
             FilledButton.icon(
               // 走根 Navigator：主机流程内部靠命名路由跳转，嵌套导航认不得。
               onPressed: () => Navigator.of(context, rootNavigator: true)
-                  .pushNamed(isDesktopPlatform ? '/host-setup' : '/pouch'),
+                  .pushNamed(isDesktopPlatform ? '/host-setup' : '/phone-login'),
               icon: const Icon(Icons.dns_outlined),
               label: Text(l10n.contacts_connectHost),
             ),

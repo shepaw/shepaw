@@ -19,6 +19,7 @@ import 'gate_entry.dart';
 import 'host_entry.dart';
 import 'host_install_controller.dart';
 import 'host_install_screen.dart';
+import 'known_host_store.dart';
 import 'offline_entry.dart';
 import 'phone_host_store.dart';
 
@@ -176,8 +177,11 @@ class GateNavigator {
             null;
     if (generation != _activeGeneration || !context.mounted) return;
 
-    final rememberedHostId =
-        isDesktop ? session?.hostPeerId : await PhoneHostStore.read();
+    final selected = await KnownHostStore.lastSelectedId();
+    if (generation != _activeGeneration || !context.mounted) return;
+    final rememberedHostId = (selected != null && selected.isNotEmpty)
+        ? selected
+        : (isDesktop ? session?.hostPeerId : await PhoneHostStore.read());
     if (generation != _activeGeneration || !context.mounted) return;
 
     // 带解锁原因（例如主机重启）进来时，磁盘上的未过期会话已被主机拒绝，
@@ -373,13 +377,27 @@ class GateNavigator {
     required UnlockReason reason,
     required CliHostEndpoint? cli,
   }) async {
-    final id = hostPeerId.trim().isEmpty ? await _localHostId(cli) : hostPeerId;
+    final requested = hostPeerId.trim();
+    final local = requested.isEmpty;
+    final id = local ? await _localHostId(cli) : requested;
     if (generation != _activeGeneration || !context.mounted) return;
     OfflineEntry.active.value = false;
+    if (id.isNotEmpty) {
+      await KnownHostStore.remember(
+        peerId: id,
+        name: '',
+        local: local,
+      );
+    }
+    if (generation != _activeGeneration || !context.mounted) return;
     _replace(
       context,
       '/unlock',
-      arguments: UnlockArgs(hostPeerId: id, reason: reason),
+      arguments: UnlockArgs(
+        hostPeerId: id,
+        reason: reason,
+        localHost: local,
+      ),
     );
   }
 
@@ -394,6 +412,16 @@ class GateNavigator {
     required CliHostEndpoint? cli,
     required PairedPeer? host,
   }) async {
+    final id = (host?.id ?? session?.hostPeerId ?? '').trim();
+    if (id.isNotEmpty) {
+      await KnownHostStore.remember(
+        peerId: id,
+        name: host?.deviceName ?? '',
+        local:
+            cli != null && sameFingerprint(cli.fingerprint, host?.fingerprint),
+      );
+    }
+    if (generation != _activeGeneration || !context.mounted) return;
     if (hostDemandsPassword()) {
       await go(
         context,
@@ -416,8 +444,8 @@ class GateNavigator {
         if (generation != _activeGeneration || !context.mounted) return;
         _replace(
           context,
-          '/pouch',
-          arguments: const PouchLoginArgs(hostUnresponsive: true),
+          '/unlock',
+          arguments: UnlockArgs(hostPeerId: id),
         );
         return;
       }
@@ -471,8 +499,10 @@ class GateNavigator {
     if (reason == HostInstallReason.unresponsive) {
       _replace(
         context,
-        '/pouch',
-        arguments: const PouchLoginArgs(hostUnresponsive: true),
+        '/unlock',
+        arguments: UnlockArgs(
+          hostPeerId: (host?.id ?? session?.hostPeerId ?? '').trim(),
+        ),
       );
       return;
     }

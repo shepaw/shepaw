@@ -1,4 +1,7 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../l10n/app_localizations.dart';
 import '../services/window_title_service.dart';
@@ -15,6 +18,12 @@ class WindowTitleSync extends StatefulWidget {
 
 class _WindowTitleSyncState extends State<WindowTitleSync> {
   Locale? _lastLocale;
+
+  @override
+  void initState() {
+    super.initState();
+    WindowTitleService.setTitlebarHidden(true);
+  }
 
   @override
   void didChangeDependencies() {
@@ -34,5 +43,52 @@ class _WindowTitleSyncState extends State<WindowTitleSync> {
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) {
+    return MacHiddenTitlebar(child: widget.child);
+  }
+}
+
+/// 子窗口也走同一套标题栏。内容不再被整段往下推。
+class MacHiddenTitlebar extends StatelessWidget {
+  const MacHiddenTitlebar({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => child;
+}
+
+/// 侧栏顶部留给红绿灯的那一小段，同时用来拖窗口。
+class MacSidebarDragSpacer extends StatelessWidget {
+  const MacSidebarDragSpacer();
+
+  @override
+  Widget build(BuildContext context) {
+    if (!Platform.isMacOS) return const SizedBox(height: 12);
+    return const SizedBox(
+      height: 16,
+      width: double.infinity,
+      child: WindowDragStrip(),
+    );
+  }
+}
+
+/// 按住拖动窗口。本身不占额外空白。
+class WindowDragStrip extends StatelessWidget {
+  const WindowDragStrip({this.child});
+
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onPanStart: (_) async {
+        try {
+          await windowManager.startDragging();
+        } catch (_) {}
+      },
+      child: child ?? const SizedBox.expand(),
+    );
+  }
 }
