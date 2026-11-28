@@ -58,7 +58,9 @@ class MacHiddenTitlebar extends StatelessWidget {
   Widget build(BuildContext context) => child;
 }
 
-/// 侧栏顶部留给红绿灯的那一小段，同时用来拖窗口。
+/// 侧栏顶部留给红绿灯的那一段，同时用来拖窗口。
+/// 红绿灯底边约 20，再留 18（与头像下方相邻图标的间距一致），
+/// 减去头像自身 8 的上内边距，所以占位取 30。
 class MacSidebarDragSpacer extends StatelessWidget {
   const MacSidebarDragSpacer();
 
@@ -66,7 +68,7 @@ class MacSidebarDragSpacer extends StatelessWidget {
   Widget build(BuildContext context) {
     if (!Platform.isMacOS) return const SizedBox(height: 12);
     return const SizedBox(
-      height: 16,
+      height: 30,
       width: double.infinity,
       child: WindowDragStrip(),
     );
