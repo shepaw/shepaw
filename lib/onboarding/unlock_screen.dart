@@ -52,6 +52,10 @@ class _UnlockScreenState extends State<UnlockScreen> {
   String _rememberedId = '';
   String _rememberedName = '';
   String _localCheckedId = '';
+  int _menuFold = 0;
+
+  /// 后一次记下的名单才允许刷到界面上。慢的那次不能把新的本机标记盖掉。
+  int _hostsGen = 0;
 
   @override
   void initState() {
@@ -143,19 +147,23 @@ class _UnlockScreenState extends State<UnlockScreen> {
   }
 
   Future<void> _rememberCurrent(String id, String name) async {
+    final gen = ++_hostsGen;
+    // 指纹还没对过时不要猜。猜成远端会把已经核对过的本机盖掉。
+    final checked = _localCheckedId == id;
+    final local = checked ? _gate.thisComputer : null;
     try {
-      final local = _localCheckedId == id && _gate.thisComputer;
       final hosts = await KnownHostStore.remember(
         peerId: id,
         name: name,
         local: local,
       );
-      if (!mounted || _gate.hostPeerId != id) {
-        if (mounted) setState(() => _hosts = hosts);
+      if (!mounted || gen != _hostsGen) return;
+      if (_gate.hostPeerId != id) {
+        setState(() => _hosts = hosts);
         return;
       }
-      if (!local) await PhoneHostStore.write(id);
-      if (!mounted) return;
+      if (local == false) await PhoneHostStore.write(id);
+      if (!mounted || gen != _hostsGen) return;
       setState(() => _hosts = hosts);
     } catch (error) {
       LoggerService().warning('remember host failed: $error', tag: 'Gate');
@@ -239,11 +247,13 @@ class _UnlockScreenState extends State<UnlockScreen> {
             offerThisComputer: offerThisComputer(
               isDesktop: isDesktopPlatform,
               hosts: _hosts,
+              currentIsThisComputer: _gate.thisComputer,
             ),
             enabled: !_gate.busy,
             onHost: _selectHost,
             onThisComputer: _useThisComputer,
             onConnect: _connectAnother,
+            fold: _menuFold,
           ),
           if (chosen && _reasonText(l10n, reason) != null) ...[
             const SizedBox(height: 16),
@@ -331,6 +341,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
 
   /// 设密码只会改本机 shepaw。和当前主机对过指纹才给输入框，否则说明要去主机那台电脑。
   Future<void> _forgot() async {
+    setState(() => _menuFold++);
     final local = await hostRunsOnThisComputer(_gate.hostPeerId);
     if (!mounted) return;
     if (_gate.thisComputer != local) {
@@ -346,11 +357,13 @@ class _UnlockScreenState extends State<UnlockScreen> {
   }
 
   Future<void> _syncThisComputer(String id) async {
+    final gen = ++_hostsGen;
     final local = await hostRunsOnThisComputer(id);
     if (!mounted || _gate.hostPeerId.trim() != id) return;
     _gate.thisComputer = local;
+    List<KnownHost>? hosts;
     try {
-      await KnownHostStore.remember(
+      hosts = await KnownHostStore.remember(
         peerId: id,
         name: _gate.peer?.deviceName ?? '',
         local: local,
@@ -359,7 +372,13 @@ class _UnlockScreenState extends State<UnlockScreen> {
     } catch (error) {
       LoggerService().warning('sync host locality failed: $error', tag: 'Gate');
     }
-    if (mounted) setState(() {});
+    if (!mounted || _gate.hostPeerId.trim() != id) return;
+    final fresh = hosts;
+    if (gen != _hostsGen || fresh == null) {
+      setState(() {});
+      return;
+    }
+    setState(() => _hosts = fresh);
   }
 
   /// 主机连不上但本机有缓存：先看东西，连上了自动续期。
@@ -370,6 +389,11 @@ class _UnlockScreenState extends State<UnlockScreen> {
   }
 
   Future<void> _selectHost(KnownHost host) async {
+    // 再点当前这台只收起列表。名单里的本机标记可能还是旧的，不能拿它盖掉核对结果。
+    if (host.peerId.trim().isNotEmpty &&
+        host.peerId.trim() == _gate.hostPeerId.trim()) {
+      return;
+    }
     _userPicked = true;
     _password.clear();
     _entered = false;
@@ -450,6 +474,7 @@ class _HostMenu extends StatefulWidget {
     required this.onHost,
     required this.onThisComputer,
     required this.onConnect,
+    required this.fold,
   });
 
   final List<KnownHost> hosts;
@@ -462,6 +487,7 @@ class _HostMenu extends StatefulWidget {
   final ValueChanged<KnownHost> onHost;
   final VoidCallback onThisComputer;
   final VoidCallback onConnect;
+  final int fold;
 
   @override
   State<_HostMenu> createState() => _HostMenuState();
@@ -469,6 +495,12 @@ class _HostMenu extends StatefulWidget {
 
 class _HostMenuState extends State<_HostMenu> {
   bool _open = false;
+
+  @override
+  void didUpdateWidget(covariant _HostMenu oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.fold != oldWidget.fold) _open = false;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -583,8 +615,17 @@ class _HostMenuState extends State<_HostMenu> {
       HostReachability.unknown =>
         l10n.hostStatus_connecting,
     };
-    if (!widget.thisComputer) return status;
-    return '${l10n.unlock_hostThisComputer} · $status';
+    final place =
+        widget.thisComputer ? l10n.unlock_hostLocal : l10n.unlock_hostRemote;
+    return '$place · $status';
+  }
+
+  /// 当前这台以进门判断为准。其余按记下的本机标记。
+  bool _hostIsLocal(KnownHost host) {
+    if (host.peerId == widget.currentId && widget.currentId.isNotEmpty) {
+      return widget.thisComputer;
+    }
+    return host.local;
   }
 
   Color _statusColor(BuildContext context, HostReachability reach) {
@@ -610,15 +651,16 @@ class _HostMenuState extends State<_HostMenu> {
         final host = entry.host!;
         final current = host.peerId == widget.currentId;
         final name = host.name.trim().isEmpty ? host.peerId : host.name;
-        final meta = host.local && current && widget.thisComputer
-            ? l10n.unlock_hostThisComputer
-            : null;
         return _tile(
           context,
           selected: current,
           icon: Icons.computer_outlined,
           title: name,
-          subtitle: meta,
+          trailing: current
+              ? null
+              : (_hostIsLocal(host)
+                  ? l10n.unlock_hostLocal
+                  : l10n.unlock_hostRemote),
           onPressed: widget.enabled
               ? () {
                   setState(() => _open = false);
@@ -663,6 +705,7 @@ class _HostMenuState extends State<_HostMenu> {
     required String title,
     required VoidCallback? onPressed,
     String? subtitle,
+    String? trailing,
     Color? accent,
   }) {
     final scheme = Theme.of(context).colorScheme;
@@ -717,7 +760,19 @@ class _HostMenuState extends State<_HostMenu> {
                   ],
                 ),
               ),
-              if (selected) Icon(Icons.check, size: 18, color: scheme.primary),
+              if (trailing != null) ...[
+                const SizedBox(width: 8),
+                Text(
+                  trailing,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+              ],
+              if (selected) ...[
+                const SizedBox(width: 8),
+                Icon(Icons.check, size: 18, color: scheme.primary),
+              ],
             ],
           ),
         ),

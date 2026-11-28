@@ -17067,6 +17067,18 @@ abstract class AppLocalizations {
   /// **'这台电脑'**
   String get unlock_hostThisComputer;
 
+  /// No description provided for @unlock_hostLocal.
+  ///
+  /// In zh, this message translates to:
+  /// **'本机'**
+  String get unlock_hostLocal;
+
+  /// No description provided for @unlock_hostRemote.
+  ///
+  /// In zh, this message translates to:
+  /// **'远端'**
+  String get unlock_hostRemote;
+
   /// No description provided for @unlock_enter.
   ///
   /// In zh, this message translates to:
@@ -17270,6 +17282,30 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'密码只能在主机那台电脑上重设。打开那台电脑上的惜宝，点「忘记密码」；或者在那台电脑的终端执行 shepaw password set'**
   String get forgot_remoteBody;
+
+  /// No description provided for @forgot_remoteTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'在主机上重设'**
+  String get forgot_remoteTitle;
+
+  /// No description provided for @forgot_remoteLead.
+  ///
+  /// In zh, this message translates to:
+  /// **'密码只能在主机那台电脑上重设。'**
+  String get forgot_remoteLead;
+
+  /// No description provided for @forgot_remoteApp.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开那台电脑上的惜宝，点「忘记密码」。'**
+  String get forgot_remoteApp;
+
+  /// No description provided for @forgot_remoteTerminal.
+  ///
+  /// In zh, this message translates to:
+  /// **'或者在那台电脑的终端执行'**
+  String get forgot_remoteTerminal;
 
   /// No description provided for @gate_cameraSettings.
   ///

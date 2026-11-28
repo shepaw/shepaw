@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../services/biometric_service.dart';
@@ -48,11 +49,23 @@ Future<void> showForgotPassword(
   if (!localHost) {
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(l10n.unlock_forgot),
-        content: Text(l10n.forgot_remoteBody),
+      builder: (dialogContext) => _ForgotFrame(
+        icon: Icons.key_outlined,
+        title: l10n.forgot_remoteTitle,
+        body: [
+          Text(
+            l10n.forgot_remoteLead,
+            textAlign: TextAlign.center,
+            style: Theme.of(dialogContext).textTheme.bodyMedium?.copyWith(
+                  color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
+                  height: 1.4,
+                ),
+          ),
+          const SizedBox(height: 16),
+          const _RemoteSteps(),
+        ],
         actions: [
-          TextButton(
+          FilledButton(
             onPressed: () => Navigator.pop(dialogContext),
             child: Text(l10n.common_confirm),
           ),
@@ -132,8 +145,8 @@ class _ResetDialogState extends State<_ResetDialog> {
       Navigator.of(context).pop();
       unawaited(GateNavigator.go(context));
     } catch (error) {
-      LoggerService().error('password reset failed',
-          tag: 'ForgotPassword', error: error);
+      LoggerService()
+          .error('password reset failed', tag: 'ForgotPassword', error: error);
       if (mounted) {
         setState(() {
           _error = l10n.gate_errorGeneric;
@@ -146,37 +159,186 @@ class _ResetDialogState extends State<_ResetDialog> {
   @override
   Widget build(BuildContext context) {
     final l10n = widget.l10n;
-    return AlertDialog(
-      title: Text(l10n.forgot_localTitle),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(l10n.forgot_localBody),
-          const SizedBox(height: 12),
-          PasswordField(
-            controller: _password,
-            enabled: !_busy,
-            onSubmitted: (_) => _submit(),
-          ),
-          if (_error.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(
-              _error,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
+    final scheme = Theme.of(context).colorScheme;
+    return _ForgotFrame(
+      icon: Icons.lock_reset,
+      title: l10n.forgot_localTitle,
+      body: [
+        Text(
+          l10n.forgot_localBody,
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+                height: 1.4,
+              ),
+        ),
+        const SizedBox(height: 16),
+        PasswordField(
+          controller: _password,
+          enabled: !_busy,
+          onSubmitted: (_) => _submit(),
+        ),
+        if (_error.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(_error, style: TextStyle(color: scheme.error)),
+        ],
+      ],
+      actions: [
+        Row(
+          children: [
+            Expanded(
+              child: TextButton(
+                onPressed: _busy ? null : () => Navigator.of(context).pop(),
+                child: Text(l10n.common_cancel),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: FilledButton(
+                onPressed: _busy ? null : _submit,
+                child: Text(l10n.common_confirm),
+              ),
             ),
           ],
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: _busy ? null : () => Navigator.of(context).pop(),
-          child: Text(l10n.common_cancel),
-        ),
-        FilledButton(
-          onPressed: _busy ? null : _submit,
-          child: Text(l10n.common_confirm),
         ),
       ],
+    );
+  }
+}
+
+/// 和登录页同一套圆角、暖色。不用系统默认的标题左对齐、按钮缩在右下角。
+class _ForgotFrame extends StatelessWidget {
+  const _ForgotFrame({
+    required this.icon,
+    required this.title,
+    required this.body,
+    required this.actions,
+  });
+
+  final IconData icon;
+  final String title;
+  final List<Widget> body;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Dialog(
+      backgroundColor: scheme.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 28, 24, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 56,
+                  height: 56,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: Icon(icon, color: scheme.primary, size: 26),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+              const SizedBox(height: 12),
+              ...body,
+              const SizedBox(height: 20),
+              ...actions,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RemoteSteps extends StatelessWidget {
+  const _RemoteSteps();
+
+  static const command = 'shepaw password set';
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.computer_outlined, size: 18, color: scheme.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  l10n.forgot_remoteApp,
+                  style: text.bodyMedium?.copyWith(height: 1.35),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            l10n.forgot_remoteTerminal,
+            style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 8),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: scheme.surface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: scheme.outlineVariant),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+                    child: Text(
+                      command,
+                      style: text.bodyMedium?.copyWith(
+                        fontFamily: 'monospace',
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () {
+                    Clipboard.setData(const ClipboardData(text: command));
+                  },
+                  icon: Icon(Icons.copy, size: 16, color: scheme.primary),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

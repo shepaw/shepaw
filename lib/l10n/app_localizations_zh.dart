@@ -9407,6 +9407,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get unlock_hostThisComputer => '这台电脑';
 
   @override
+  String get unlock_hostLocal => '本机';
+
+  @override
+  String get unlock_hostRemote => '远端';
+
+  @override
   String get unlock_enter => '进入';
 
   @override
@@ -9512,6 +9518,18 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get forgot_remoteBody =>
       '密码只能在主机那台电脑上重设。打开那台电脑上的惜宝，点「忘记密码」；或者在那台电脑的终端执行 shepaw password set';
+
+  @override
+  String get forgot_remoteTitle => '在主机上重设';
+
+  @override
+  String get forgot_remoteLead => '密码只能在主机那台电脑上重设。';
+
+  @override
+  String get forgot_remoteApp => '打开那台电脑上的惜宝，点「忘记密码」。';
+
+  @override
+  String get forgot_remoteTerminal => '或者在那台电脑的终端执行';
 
   @override
   String get gate_cameraSettings => '去设置开启';

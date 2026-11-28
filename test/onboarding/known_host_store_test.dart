@@ -47,7 +47,22 @@ void main() {
     expect(await KnownHostStore.lastSelectedId(), 'a');
   });
 
-  test('下拉在主机后面加去连接，桌面没本机时补这台电脑', () {
+  test('没带本机标记时保留原来的', () async {
+    await KnownHostStore.remember(
+      peerId: 'b',
+      name: 'Beta',
+      local: true,
+      select: false,
+    );
+    final untouched = await KnownHostStore.remember(
+      peerId: 'b',
+      name: 'Beta',
+      select: false,
+    );
+    expect(untouched.single.local, isTrue);
+  });
+
+  test('下拉在主机后面加去连接，有设备后不再单列这台电脑', () {
     const remote = KnownHost(
       peerId: 'b',
       name: 'Beta',
@@ -59,7 +74,13 @@ void main() {
         KnownHost(peerId: 'a', name: 'Alpha', local: true, usedAtMs: 2),
         remote,
       ],
-      offerThisComputer: false,
+      offerThisComputer: offerThisComputer(
+        isDesktop: true,
+        hosts: const [
+          KnownHost(peerId: 'a', name: 'Alpha', local: true, usedAtMs: 2),
+          remote,
+        ],
+      ),
     );
     expect(withLocal.map((entry) => entry.kind), [
       HostMenuKind.host,
@@ -67,18 +88,34 @@ void main() {
       HostMenuKind.connect,
     ]);
 
-    final needsLocal = hostMenuEntries(
+    final onlyRemote = hostMenuEntries(
       hosts: const [remote],
       offerThisComputer:
           offerThisComputer(isDesktop: true, hosts: const [remote]),
     );
-    expect(needsLocal.map((entry) => entry.kind), [
+    expect(onlyRemote.map((entry) => entry.kind), [
       HostMenuKind.host,
+      HostMenuKind.connect,
+    ]);
+
+    final firstRun = hostMenuEntries(
+      hosts: const [],
+      offerThisComputer: offerThisComputer(isDesktop: true, hosts: const []),
+    );
+    expect(firstRun.map((entry) => entry.kind), [
       HostMenuKind.thisComputer,
       HostMenuKind.connect,
     ]);
     expect(
-      offerThisComputer(isDesktop: false, hosts: const [remote]),
+      offerThisComputer(isDesktop: false, hosts: const []),
+      isFalse,
+    );
+    expect(
+      offerThisComputer(
+        isDesktop: true,
+        hosts: const [],
+        currentIsThisComputer: true,
+      ),
       isFalse,
     );
   });

@@ -169,7 +169,7 @@ void main() {
         <String, Object>{
           'id': 'peer-1',
           'name': 'EDENZOU-MB2',
-          'local': true,
+          'local': false,
           'used': 2,
         },
         <String, Object>{
@@ -191,8 +191,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('EDENZOU-MB2'), findsWidgets);
     expect(find.text('OFFICE-PC'), findsOneWidget);
+    expect(find.text(l10n.unlock_hostLocal), findsNothing);
+    expect(find.textContaining('本机'), findsWidgets);
+    expect(find.text(l10n.unlock_hostRemote), findsOneWidget);
+    expect(find.text(l10n.welcome_thisComputer), findsNothing);
     expect(find.text(l10n.welcome_goConnect), findsOneWidget);
 
+    await tester.tap(find.text('EDENZOU-MB2').last);
+    await tester.pump();
+    expect(find.textContaining('本机'), findsWidgets);
+    expect(find.textContaining('远端 ·'), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('OFFICE-PC'));
     await tester.pumpAndSettle();
     final prefs = await SharedPreferences.getInstance();

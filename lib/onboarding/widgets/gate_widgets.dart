@@ -124,8 +124,8 @@ class GateScaffold extends StatelessWidget {
                 ],
               ),
               const Positioned(
-                top: 4,
-                right: 12,
+                top: 10,
+                right: 16,
                 child: _GateLanguageButton(),
               ),
             ],

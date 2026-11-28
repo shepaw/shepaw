@@ -86,11 +86,12 @@ class KnownHostStore {
   ///
   /// [select] 为真才把它当成「当前要登录的那台」，并排到名单最前。
   /// 只是记下一台、用户还没确定时用 `select: false`。
-  /// [local] 以这次为准。远端主机被误标成「这台电脑」时，对过指纹后要能改回来。
+  /// [local] 以这次为准。不传则保留原来的标记，新主机当作远端。
+  /// 远端主机被误标成「这台电脑」时，对过指纹后要能改回来。
   static Future<List<KnownHost>> remember({
     required String peerId,
     required String name,
-    required bool local,
+    bool? local,
     bool select = true,
     int? usedAtMs,
   }) {
@@ -110,7 +111,7 @@ class KnownHostStore {
   static Future<List<KnownHost>> _remember({
     required String peerId,
     required String name,
-    required bool local,
+    required bool? local,
     required bool select,
     int? usedAtMs,
   }) async {
@@ -131,7 +132,7 @@ class KnownHostStore {
       next.add(
         host.copyWith(
           name: trimmed.isEmpty ? host.name : trimmed,
-          local: local,
+          local: local ?? host.local,
           usedAtMs: select ? now : host.usedAtMs,
         ),
       );
@@ -141,7 +142,7 @@ class KnownHostStore {
         KnownHost(
           peerId: id,
           name: name.trim(),
-          local: local,
+          local: local ?? false,
           usedAtMs: select ? now : 0,
         ),
       );
@@ -180,7 +181,9 @@ class HostMenuEntry {
   final KnownHost? host;
 }
 
-/// 记过的主机，再加上「去连接」。桌面还没把本机当过主机时，补一行「这台电脑」。
+/// 记过的主机，再加上「去连接」。
+/// 一台都还没记过时，桌面才补一行「这台电脑」，用来第一次把主机放在本机。
+/// 名单里已经有设备时，本机和远端标在各自那一行上。
 List<HostMenuEntry> hostMenuEntries({
   required List<KnownHost> hosts,
   required bool offerThisComputer,
@@ -195,6 +198,8 @@ List<HostMenuEntry> hostMenuEntries({
 bool offerThisComputer({
   required bool isDesktop,
   required List<KnownHost> hosts,
+  bool currentIsThisComputer = false,
 }) {
-  return isDesktop && !hosts.any((host) => host.local);
+  if (!isDesktop || currentIsThisComputer || hosts.isNotEmpty) return false;
+  return true;
 }
