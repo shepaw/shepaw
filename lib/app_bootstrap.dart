@@ -252,6 +252,7 @@ class AppBootstrap {
       if (session != null &&
           session.isLoggedIn(DateTime.now().millisecondsSinceEpoch)) {
         PouchChannel.install(session);
+        unawaited(_syncPouchMirrorInBackground());
       } else {
         PouchChannel.clear();
       }
@@ -313,10 +314,23 @@ class AppBootstrap {
       }
       await StoreService.instance.start();
       PouchContextSwitcher.markRuntimeReady();
+      if (hasActivePouch) {
+        unawaited(_syncPouchMirrorInBackground());
+      }
       _log.info('P2P client started', tag: 'App');
     } catch (e) {
       _log.error('P2P connection manager start failed', tag: 'App', error: e);
     }
+  }
+
+  /// 后台消费 Hub 的 `changes.pull` 追平本地只读元数据镜像（`mirror.sqlite`）。
+  static Future<void> _syncPouchMirrorInBackground() async {
+    try {
+      final store = await StoreService.instance.scopeStoreOrNull();
+      if (store != null) {
+        await store.syncMirror();
+      }
+    } catch (_) {}
   }
 
   /// 通讯录目录预热。

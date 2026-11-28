@@ -4,19 +4,13 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
-import '../peer/services/peer_storage_service.dart';
 import '../services/app_data_reset_service.dart';
 import '../services/vault_service.dart';
-import '../storage/device_identity.dart';
-import '../storage/local_store.dart';
 import '../storage/restore_service.dart';
 import '../storage/scheduled_snapshot_service.dart';
 import '../storage/snapshot_crypto.dart';
 import '../storage/snapshot_service.dart';
-import '../storage/store_protocol.dart';
-import '../storage/store_service.dart';
 import '../storage/sync_engine.dart';
-import '../widgets/storage/storage_mirrored_devices_card.dart';
 import '../widgets/storage/storage_pending_sync_card.dart';
 import 'storage_pending_sync_screen.dart';
 import 'storage_shared.dart';
@@ -43,10 +37,7 @@ class _StorageSnapshotsScreenState extends State<StorageSnapshotsScreen> {
   int _passwordChangedAtMs = 0;
 
   StreamSubscription<SyncStatus>? _syncSub;
-  StreamSubscription<void>? _usageSub;
   SyncStatus _syncStatus = SyncStatus.empty;
-  bool _isMaster = false;
-  List<MirroredDeviceRow> _mirrored = const [];
 
   /// 后台校验代数。刷新时递增，丢掉还在跑的上一轮哈希。
   int _verifyGen = 0;
@@ -59,7 +50,6 @@ class _StorageSnapshotsScreenState extends State<StorageSnapshotsScreen> {
       if (mounted) setState(() => _syncStatus = s);
     });
     unawaited(SyncEngine.instance.currentStatus());
-    unawaited(_listenUsage());
     _future = _load();
   }
 
@@ -67,18 +57,7 @@ class _StorageSnapshotsScreenState extends State<StorageSnapshotsScreen> {
   void dispose() {
     _verifyGen++;
     _syncSub?.cancel();
-    _usageSub?.cancel();
     super.dispose();
-  }
-
-  Future<void> _listenUsage() async {
-    try {
-      final store = await StoreService.instance.localStore();
-      _usageSub?.cancel();
-      _usageSub = store.usageUpdates.listen((_) {
-        if (mounted) unawaited(_reloadMirrored());
-      });
-    } catch (_) {}
   }
 
   Future<List<SnapshotInfo>> _load() async {
@@ -88,30 +67,8 @@ class _StorageSnapshotsScreenState extends State<StorageSnapshotsScreen> {
         await ScheduledSnapshotService.instance.passwordChangedAtMs();
     _vaultCount = (await _vaultService.listVaults()).length;
 
-    _isMaster = await StoreService.instance.isMaster();
-    if (_isMaster) {
-      await _reloadMirrored();
-    } else {
-      _mirrored = const [];
-    }
     _startVerify(list);
     return list;
-  }
-
-  /// 镜像设备占用先读缓存。缓存不完整时 stats 会在后台重算，完成后经 usageUpdates 再刷。
-  Future<void> _reloadMirrored() async {
-    if (!_isMaster) return;
-    final self = await DeviceIdentity.deviceId();
-    final store = await StoreService.instance.localStore();
-    final stats = await store.stats(blocking: false);
-    final peers = await PeerStorageService().loadAllPeers();
-    final mirrored = await loadMirroredDevices(
-      selfId: self,
-      peers: peers,
-      stats: stats,
-    );
-    if (!mounted) return;
-    setState(() => _mirrored = mirrored);
   }
 
   void _startVerify(List<SnapshotInfo> list) {
@@ -389,65 +346,6 @@ class _StorageSnapshotsScreenState extends State<StorageSnapshotsScreen> {
     }
   }
 
-  Future<void> _purgeMirror(MirroredDeviceRow device) async {
-    final l10n = AppLocalizations.of(context);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(l10n.storage_purgeDeviceTitle),
-        content: Text(
-          l10n.storage_purgeDeviceConfirm(
-            device.name,
-            fmtStorageBytes(device.bytes),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(l10n.common_cancel),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-                backgroundColor: Theme.of(ctx).colorScheme.error),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(l10n.storage_purgeDevice),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    setState(() => _busy = true);
-    try {
-      final freed =
-          await StoreService.instance.purgeMirroredDevice(device.deviceId);
-      await _refresh();
-      if (mounted) {
-        storageToast(
-          context,
-          l10n.storage_purgeDeviceDone(
-            device.name,
-            fmtStorageBytes(freed),
-          ),
-        );
-      }
-    } on StoreException catch (e) {
-      if (!mounted) return;
-      storageToast(
-        context,
-        e.code == StoreError.notMaster
-            ? l10n.storage_purgeDeviceMasterOnly
-            : l10n.storage_purgeDeviceFailed(
-                e.message.isEmpty ? e.code : e.message),
-      );
-    } catch (e) {
-      if (mounted) {
-        storageToast(context, l10n.storage_purgeDeviceFailed('$e'));
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
   // ------------------------------------------------------------ UI
 
   Widget _iconBox(IconData icon, {Color? color}) {
@@ -508,14 +406,6 @@ class _StorageSnapshotsScreenState extends State<StorageSnapshotsScreen> {
                             ),
                           );
                         },
-                      ),
-                    ],
-                    if (_isMaster) ...[
-                      const SizedBox(height: 12),
-                      StorageMirroredDevicesCard(
-                        devices: _mirrored,
-                        busy: _busy,
-                        onPurge: _purgeMirror,
                       ),
                     ],
                     const SizedBox(height: 20),

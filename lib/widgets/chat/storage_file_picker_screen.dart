@@ -4,17 +4,11 @@ import 'package:flutter/material.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../screens/pouch_scope_browser_screen.dart';
-import '../../screens/storage_browser_screen.dart';
-import '../../storage/host_pouch_target.dart';
 import '../../storage/pouch_scope.dart';
 import '../../storage/pouch_scope_store.dart';
 import '../../storage/store_service.dart';
 
-/// 从当前登录的储物袋（v3 分区）里选文件，供聊天附件、玉简附件使用。
-///
-/// 有可用的 v3 袋子时按 scope 浏览，选中的文件以
-/// `pouch://<pouch_id>/<scope>/<path>` 三段式地址返回；没登录袋子（或只有
-/// 本机 v2 文件）时退回原来的 `space/device` 浏览，不能让选附件变成空页。
+/// 从当前登录的 Pouch v4 储物袋里选文件，供聊天附件、玉简附件使用。
 class StorageFilePickerScreen extends StatefulWidget {
   const StorageFilePickerScreen({super.key, this.maxSelection = 9});
 
@@ -27,9 +21,8 @@ class StorageFilePickerScreen extends StatefulWidget {
 }
 
 class _StorageFilePickerScreenState extends State<StorageFilePickerScreen> {
-  bool? _hasScope;
+  bool _resolved = false;
   PouchScopeStore? _store;
-  HostPouchTarget? _pouch;
 
   @override
   void initState() {
@@ -39,17 +32,14 @@ class _StorageFilePickerScreenState extends State<StorageFilePickerScreen> {
 
   Future<void> _resolve() async {
     final scoped = await StoreService.instance.scopeStoreOrNull();
-    final target = await HostPouchTarget.resolve();
     if (!mounted) return;
     setState(() {
       _store = scoped;
-      _pouch = target;
-      _hasScope = scoped != null;
+      _resolved = true;
     });
   }
 
-  /// 聊天附件都在会话 scope 里，而 scope 浏览器顶层会滤掉 session 家族。
-  /// 选附件是跨会话的，所以把袋子里所有会话 scope 都补进左栏。
+  /// 选附件需要能跨会话挑选，把所有二级会话 scope 补进左栏。
   Future<List<PouchScope>> _sessionScopes(PouchScopeStore store) async {
     try {
       final ids = await store.scopes('');
@@ -68,29 +58,30 @@ class _StorageFilePickerScreenState extends State<StorageFilePickerScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final hasScope = _hasScope;
-    final store = _store;
-    final pouch = _pouch;
-    if (hasScope == null || pouch == null) {
+    if (!_resolved) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-    if (hasScope && store != null) {
-      return PouchScopeBrowserScreen(
-        store: store,
-        pickForAttachment: true,
-        maxPickCount: widget.maxSelection,
-        title: l10n.chat_storageFilePickerTitle,
-        scopeLoader: () => _sessionScopes(store),
+    final store = _store;
+    if (store == null) {
+      return Scaffold(
+        appBar: AppBar(title: Text(l10n.chat_storageFilePickerTitle)),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              l10n.storage_notPaired,
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
       );
     }
-    return StorageBrowserScreen(
+    return PouchScopeBrowserScreen(
+      store: store,
       pickForAttachment: true,
       maxPickCount: widget.maxSelection,
       title: l10n.chat_storageFilePickerTitle,
-      readOnly: true,
-      deviceId: pouch.isRemote ? pouch.deviceId : null,
-      peerId: pouch.peerId,
-      ownHostPouch: pouch.isRemote,
+      scopeLoader: () => _sessionScopes(store),
     );
   }
 }
