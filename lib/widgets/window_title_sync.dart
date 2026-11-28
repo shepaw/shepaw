@@ -75,18 +75,20 @@ class MacSidebarDragSpacer extends StatelessWidget {
 
 /// 按住拖动窗口。本身不占额外空白。
 class WindowDragStrip extends StatelessWidget {
-  const WindowDragStrip();
+  const WindowDragStrip({this.child});
+
+  final Widget? child;
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
-      behavior: HitTestBehavior.translucent,
+      behavior: HitTestBehavior.opaque,
       onPanStart: (_) async {
         try {
           await windowManager.startDragging();
         } catch (_) {}
       },
-      child: const SizedBox.expand(),
+      child: child ?? const SizedBox.expand(),
     );
   }
 }

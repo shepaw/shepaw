@@ -382,7 +382,10 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
 
   static const double _minLeftPanelWidth = 240;
   static const double _maxLeftPanelWidth = 480;
-  static const double _sidebarWidth = 56;
+
+  /// 红绿灯：左缘 4，三颗按钮各 14，间距 4。左右边距要一样，所以是
+  /// 4 + 14×3 + 4×2 + 4。
+  static const double _sidebarWidth = 58;
 
   _DeskSlot get _active => _slots[_leftMode]!;
 
@@ -1228,59 +1231,61 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
       ),
     ];
 
-    return Container(
-      width: _sidebarWidth,
-      color: sidebarBg,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          Widget buildItem(_SidebarItemDef item) {
-            final icon = _SidebarIcon(
-              icon: item.icon,
-              tooltip: item.tooltip,
-              color: item.colorBuilder(context),
-              onTap: item.onTap,
-            );
-            if (item.showUpdateBadge) {
-              return SettingsUpdateBadge(child: icon);
+    return WindowDragStrip(
+      child: Container(
+        width: _sidebarWidth,
+        color: sidebarBg,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            Widget buildItem(_SidebarItemDef item) {
+              final icon = _SidebarIcon(
+                icon: item.icon,
+                tooltip: item.tooltip,
+                color: item.colorBuilder(context),
+                onTap: item.onTap,
+              );
+              if (item.showUpdateBadge) {
+                return SettingsUpdateBadge(child: icon);
+              }
+              return icon;
             }
-            return icon;
-          }
 
-          return Column(
-            children: [
-              const MacSidebarDragSpacer(),
-              Tooltip(
-                message: l10n.she_name,
-                preferBelow: false,
-                waitDuration: const Duration(milliseconds: 400),
-                child: InkWell(
-                  onTap: _openSheChat,
-                  borderRadius: BorderRadius.circular(10),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: Image.asset(
-                        'assets/images/shepaw_icon.png',
-                        width: 36,
-                        height: 36,
+            return Column(
+              children: [
+                const MacSidebarDragSpacer(),
+                Tooltip(
+                  message: l10n.she_name,
+                  preferBelow: false,
+                  waitDuration: const Duration(milliseconds: 400),
+                  child: InkWell(
+                    onTap: _openSheChat,
+                    borderRadius: BorderRadius.circular(10),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Image.asset(
+                          'assets/images/shepaw_icon.png',
+                          width: 36,
+                          height: 36,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              ...topItems.map(buildItem),
-              // 用 Spacer 撑开，别手算高度：条目增减时算错会把底部挤出侧栏。
-              const Spacer(),
-              for (final item in bottomItems)
-                if (item.icon == Icons.horizontal_rule)
-                  const Divider(indent: 12, endIndent: 12, height: 17)
-                else
-                  buildItem(item),
-              const SizedBox(height: 12),
-            ],
-          );
-        },
+                ...topItems.map(buildItem),
+                // 用 Spacer 撑开，别手算高度：条目增减时算错会把底部挤出侧栏。
+                const Spacer(),
+                for (final item in bottomItems)
+                  if (item.icon == Icons.horizontal_rule)
+                    const Divider(indent: 12, endIndent: 12, height: 17)
+                  else
+                    buildItem(item),
+                const SizedBox(height: 12),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
