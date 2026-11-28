@@ -610,7 +610,9 @@ class HubPouchScopeTransport
       fields: <String, dynamic>{
         'collection': collection,
         'record_id': recordId,
-        'expected_version': _encodeExpectedVersion(expectedVersion),
+        'expected_version': expectedVersion == null
+            ? 'any'
+            : _encodeExpectedVersion(expectedVersion),
         'retain_trash': retainTrash,
       },
     );
@@ -769,13 +771,11 @@ Map<String, dynamic> pouchRequestFrame({
       ...fields,
     };
 
-/// 编码 `expected_version`：
-/// - `null` → `"any"`（兼容无 CAS 覆盖写）
-/// - `0` → `"missing"`（仅新建）
+/// 编码 `expected_version`（对齐 Rust `v4::protocol.rs::parse_expected_version`）：
+/// - `null` 或 `<= 0` → `"missing"`（Rust 对 Doc/Blob 禁止 `"any"`，必须声明期望版本）
 /// - `> 0` → 精确版本整数
 Object _encodeExpectedVersion(int? expectedVersion) {
-  if (expectedVersion == null) return 'any';
-  if (expectedVersion <= 0) return 'missing';
+  if (expectedVersion == null || expectedVersion <= 0) return 'missing';
   return expectedVersion;
 }
 
@@ -1224,7 +1224,9 @@ class LocalPouchSocketTransport
       fields: <String, dynamic>{
         'collection': collection,
         'record_id': recordId,
-        'expected_version': _encodeExpectedVersion(expectedVersion),
+        'expected_version': expectedVersion == null
+            ? 'any'
+            : _encodeExpectedVersion(expectedVersion),
         'retain_trash': retainTrash,
       },
     );
@@ -1801,29 +1803,48 @@ class PouchScopeStore {
     bool? retainTrash,
   }) async {
     final normalized = scopeStorePath(path);
-    final v4 = _v4;
-    if (v4 != null) {
-      await v4.writeEntry(
-        pouchId: pouchId,
-        scope: scope,
-        path: normalized,
-        bytes: bytes,
-        expectedVersion: expectedVersion,
-        pouchClass: pouchClass,
-        kind: kind,
-        title: title,
-        mime: mime,
-        metaJson: metaJson,
-        retainTrash: retainTrash,
-      );
-    } else {
-      await transport.write(
-        pouchId: pouchId,
-        scope: scope,
-        path: normalized,
-        bytes: bytes,
-        expectedVersion: expectedVersion,
-      );
+    Future<void> doWrite(int? ver) async {
+      final v4 = _v4;
+      if (v4 != null) {
+        await v4.writeEntry(
+          pouchId: pouchId,
+          scope: scope,
+          path: normalized,
+          bytes: bytes,
+          expectedVersion: ver,
+          pouchClass: pouchClass,
+          kind: kind,
+          title: title,
+          mime: mime,
+          metaJson: metaJson,
+          retainTrash: retainTrash,
+        );
+      } else {
+        await transport.write(
+          pouchId: pouchId,
+          scope: scope,
+          path: normalized,
+          bytes: bytes,
+          expectedVersion: ver,
+        );
+      }
+    }
+
+    try {
+      await doWrite(expectedVersion);
+    } on StoreException catch (e) {
+      // 调用方未显式传 expectedVersion（null）时，首次按 missing 写入若发现文件已存在，
+      // 自动拉一次 meta 版本再执行 CAS 覆盖；显式传了版本号则原样抛冲突。
+      if (expectedVersion == null && e.code == StoreError.versionConflict) {
+        final current = await meta(scope, normalized);
+        if (current != null) {
+          await doWrite(current.version);
+        } else {
+          rethrow;
+        }
+      } else {
+        rethrow;
+      }
     }
     final cache = blobCache;
     if (cache != null) {
