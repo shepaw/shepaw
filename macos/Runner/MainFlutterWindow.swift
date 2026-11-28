@@ -24,6 +24,19 @@ class MainFlutterWindow: NSWindow {
     )
     windowChannel.setMethodCallHandler { [weak self] call, result in
       switch call.method {
+      case "setTitlebarHidden":
+        guard let hidden = call.arguments as? Bool else {
+          result(FlutterError(
+            code: "INVALID_ARGS",
+            message: "Expected Bool",
+            details: nil
+          ))
+          return
+        }
+        DispatchQueue.main.async {
+          self?.applyTitlebarHidden(hidden)
+        }
+        result(nil)
       case "setTitle":
         guard let title = call.arguments as? String else {
           result(FlutterError(
@@ -62,6 +75,21 @@ class MainFlutterWindow: NSWindow {
   override func performClose(_ sender: Any?) {
     closedByUser = true
     orderOut(nil)
+  }
+
+  /// 登录页不要标题文字那一条。红绿灯还在，内容铺到窗口顶上。
+  private func applyTitlebarHidden(_ hidden: Bool) {
+    titleVisibility = hidden ? .hidden : .visible
+    titlebarAppearsTransparent = hidden
+    if hidden {
+      styleMask.insert(.fullSizeContentView)
+    } else {
+      styleMask.remove(.fullSizeContentView)
+    }
+    isMovableByWindowBackground = hidden
+    if #available(macOS 11.0, *) {
+      titlebarSeparatorStyle = hidden ? .none : .automatic
+    }
   }
 
   func revealToUser() {

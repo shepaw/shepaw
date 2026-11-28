@@ -19,4 +19,17 @@ class WindowTitleService {
       // Native handler may be unavailable during tests or on unsupported builds.
     }
   }
+
+  static bool? _titlebarHidden;
+
+  /// 登录页收起 macOS 标题栏，红绿灯留在内容上。主页再还原。
+  static Future<void> setTitlebarHidden(bool hidden) async {
+    if (!Platform.isMacOS || _titlebarHidden == hidden) return;
+    _titlebarHidden = hidden;
+    try {
+      await _channel.invokeMethod<void>('setTitlebarHidden', hidden);
+    } catch (_) {
+      _titlebarHidden = null;
+    }
+  }
 }
