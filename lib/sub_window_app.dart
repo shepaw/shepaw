@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'l10n/app_localizations.dart';
+import 'widgets/window_title_sync.dart';
 import 'providers/theme_provider.dart';
 import 'screens/inference_log_screen.dart';
 import 'screens/log_viewer_screen.dart';
@@ -55,7 +56,7 @@ class SubWindowApp extends StatelessWidget {
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,
       themeMode: ThemeProvider.parseMode(themeMode),
-      home: _buildScreen(),
+      home: MacHiddenTitlebar(child: _buildScreen()),
     );
   }
 

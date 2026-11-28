@@ -316,8 +316,8 @@ class GateNavigator {
         if (!context.mounted) return;
         _replace(
           context,
-          '/pouch',
-          arguments: const PouchLoginArgs(hostUnresponsive: true),
+          '/unlock',
+          arguments: UnlockArgs(hostPeerId: id),
         );
         return;
       }
@@ -355,8 +355,10 @@ class GateNavigator {
     if (reason == HostInstallReason.unresponsive) {
       _replace(
         context,
-        '/pouch',
-        arguments: const PouchLoginArgs(hostUnresponsive: true),
+        '/unlock',
+        arguments: UnlockArgs(
+          hostPeerId: (host?.id ?? session?.hostPeerId ?? '').trim(),
+        ),
       );
       return;
     }

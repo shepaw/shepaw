@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../l10n/app_localizations.dart';
-import '../services/route_gate.dart';
 import '../services/window_title_service.dart';
 
 /// Keeps the native desktop window title aligned with [AppLocalizations.appTitle].
@@ -23,19 +22,7 @@ class _WindowTitleSyncState extends State<WindowTitleSync> {
   @override
   void initState() {
     super.initState();
-    RouteGateObserver.onGate.addListener(_syncChrome);
-    WindowTitleService.setTitlebarHidden(RouteGateObserver.onGate.value);
-  }
-
-  @override
-  void dispose() {
-    RouteGateObserver.onGate.removeListener(_syncChrome);
-    super.dispose();
-  }
-
-  void _syncChrome() {
-    WindowTitleService.setTitlebarHidden(RouteGateObserver.onGate.value);
-    if (mounted) setState(() {});
+    WindowTitleService.setTitlebarHidden(true);
   }
 
   @override
@@ -57,27 +44,38 @@ class _WindowTitleSyncState extends State<WindowTitleSync> {
 
   @override
   Widget build(BuildContext context) {
-    final drag = Platform.isMacOS && RouteGateObserver.onGate.value;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        widget.child,
-        if (drag)
-          const Positioned(
-            top: 0,
-            left: 0,
-            right: 160,
-            height: 36,
-            child: _LoginDragStrip(),
-          ),
-      ],
+    return MacHiddenTitlebar(child: widget.child);
+  }
+}
+
+/// 子窗口也走同一套标题栏。内容不再被整段往下推。
+class MacHiddenTitlebar extends StatelessWidget {
+  const MacHiddenTitlebar({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => child;
+}
+
+/// 侧栏顶部留给红绿灯的那一小段，同时用来拖窗口。
+class MacSidebarDragSpacer extends StatelessWidget {
+  const MacSidebarDragSpacer();
+
+  @override
+  Widget build(BuildContext context) {
+    if (!Platform.isMacOS) return const SizedBox(height: 12);
+    return const SizedBox(
+      height: 16,
+      width: double.infinity,
+      child: WindowDragStrip(),
     );
   }
 }
 
-/// 标题栏收起后，顶部空白还能拖窗口。右边留给语言按钮。
-class _LoginDragStrip extends StatelessWidget {
-  const _LoginDragStrip();
+/// 按住拖动窗口。本身不占额外空白。
+class WindowDragStrip extends StatelessWidget {
+  const WindowDragStrip();
 
   @override
   Widget build(BuildContext context) {

@@ -4,9 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import 'dart:io' show Platform;
+
 import '../../l10n/app_localizations.dart';
 import '../../providers/locale_provider.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/window_title_sync.dart';
 
 /// 门页的骨架。
 ///
@@ -123,6 +126,14 @@ class GateScaffold extends StatelessWidget {
                     ),
                 ],
               ),
+              if (Platform.isMacOS)
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 160,
+                  height: 20,
+                  child: WindowDragStrip(),
+                ),
               const Positioned(
                 top: 10,
                 right: 16,

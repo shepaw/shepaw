@@ -33,7 +33,6 @@ import 'providers/notification_provider.dart';
 import 'providers/theme_provider.dart';
 import 'screens/password_setup_screen.dart';
 import 'screens/login_screen.dart';
-import 'screens/pouch_login_screen.dart';
 import 'onboarding/host_install_screen.dart';
 import 'onboarding/app_lock_screen.dart';
 import 'onboarding/gate_entry.dart';
@@ -446,7 +445,6 @@ class _MyAppState extends State<MyApp> {
               routes: {
                 '/setup': (context) => const PasswordSetupScreen(),
                 '/login': (context) => const LoginScreen(),
-                '/pouch': (context) => const PouchLoginScreen(),
                 '/welcome': (context) => const _HostPickerRoute(),
                 '/host-install': (context) => const HostInstallScreen(),
                 '/create-password': (context) => const CreatePasswordScreen(),

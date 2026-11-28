@@ -46,7 +46,7 @@ void main() {
         pouchInitialized: true,
         phoneHasHost: false,
       ),
-      '/pouch-unlock',
+      '/unlock',
     );
     expect(
       logoutRoute(
@@ -56,7 +56,7 @@ void main() {
         pouchInitialized: false,
         phoneHasHost: false,
       ),
-      '/pouch-init',
+      '/unlock',
     );
     expect(
       logoutRoute(
@@ -66,7 +66,7 @@ void main() {
         pouchInitialized: true,
         phoneHasHost: false,
       ),
-      '/pouch',
+      '/unlock',
     );
     expect(
       logoutRoute(

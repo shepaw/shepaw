@@ -6,6 +6,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import '../../l10n/app_localizations.dart';
 import '../../onboarding/host_entry.dart';
 import '../../onboarding/gate_entry.dart';
+import '../../onboarding/known_host_store.dart';
 import '../../onboarding/phone_host_store.dart';
 import '../../onboarding/phone_pouch_memory.dart';
 import '../../peer/services/peer_storage_service.dart';
@@ -214,10 +215,12 @@ class SettingsModel extends ChangeNotifier {
     if (confirmed != true || !context.mounted) return;
     await _clearActiveSession();
     if (!context.mounted) return;
+    final hostId = await KnownHostStore.lastSelectedId();
+    if (!context.mounted) return;
     Navigator.of(context, rootNavigator: true).pushNamedAndRemoveUntil(
-      '/pouch',
+      '/unlock',
       (_) => false,
-      arguments: const PouchLoginArgs(switching: true),
+      arguments: UnlockArgs(hostPeerId: hostId ?? ''),
     );
   }
 
@@ -278,10 +281,13 @@ class SettingsModel extends ChangeNotifier {
       pouchInitialized: initialized,
       phoneHasHost: phoneHost != null,
     );
+    final hostId = desktop
+        ? await KnownHostStore.lastSelectedId()
+        : phoneHost;
     nav.pushNamedAndRemoveUntil(
       route,
       (_) => false,
-      arguments: phoneHost == null ? null : UnlockArgs(hostPeerId: phoneHost),
+      arguments: hostId == null ? null : UnlockArgs(hostPeerId: hostId),
     );
   }
 }

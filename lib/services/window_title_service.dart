@@ -22,7 +22,7 @@ class WindowTitleService {
 
   static bool? _titlebarHidden;
 
-  /// 登录页收起 macOS 标题栏，红绿灯留在内容上。主页再还原。
+  /// macOS 收起标题栏，红绿灯留在内容上。登录页和主窗口都走这里。
   static Future<void> setTitlebarHidden(bool hidden) async {
     if (!Platform.isMacOS || _titlebarHidden == hidden) return;
     _titlebarHidden = hidden;

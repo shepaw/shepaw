@@ -37,7 +37,7 @@ void main() {
         '/',
         '/setup',
         '/login',
-        '/pouch',
+        '/unlock',
         '/host-setup',
         '/pouch-init',
         '/pouch-unlock',

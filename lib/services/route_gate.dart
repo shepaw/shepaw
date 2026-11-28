@@ -8,7 +8,6 @@ const loginGateRoutes = <String>{
   '/',
   '/setup',
   '/login',
-  '/pouch',
   '/host-setup',
   '/welcome',
   '/host-install',
@@ -30,7 +29,6 @@ const loginGateRoutes = <String>{
 const appNamedRoutes = <String>{
   '/setup',
   '/login',
-  '/pouch',
   '/welcome',
   '/host-install',
   '/create-password',

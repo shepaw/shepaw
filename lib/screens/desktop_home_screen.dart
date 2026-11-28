@@ -47,6 +47,7 @@ import '../services/she_service.dart';
 import '../services/update_service.dart';
 import '../service_locator.dart' show getIt;
 import '../widgets/update_settings_badge.dart';
+import '../widgets/window_title_sync.dart';
 import '../widgets/add_entry_menu.dart';
 import '../widgets/desktop/desktop_shortcuts.dart';
 import '../widgets/desktop/mine_list_panel.dart';
@@ -336,6 +337,7 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
       GlobalKey<ContactsScreenState>();
 
   _LeftPanelMode _leftMode = _LeftPanelMode.conversations;
+
   /// 右栏添加 Agent 实例页预选的工作节点，主机为 null。
   String? _addAgentNodeId;
 
@@ -831,8 +833,7 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
                     onPeerSelected: _onContactPeerSelected,
                     onCreateGroup: () =>
                         _showPanel(_RightPanelView.createGroup),
-                    onPairDevice: () =>
-                        _showPanel(_RightPanelView.pairDevice),
+                    onPairDevice: () => _showPanel(_RightPanelView.pairDevice),
                     onAddAgentInstance: (nodeId) {
                       _addAgentNodeId = nodeId;
                       _showPanel(_RightPanelView.addAgentInstance);
@@ -1169,17 +1170,14 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
         icon: Icons.chat_bubble,
         tooltip: l10n.nav_chats,
         colorBuilder: (_) =>
-            _leftMode == _LeftPanelMode.conversations
-                ? activeColor
-                : iconColor,
+            _leftMode == _LeftPanelMode.conversations ? activeColor : iconColor,
         onTap: _showConversations,
       ),
       _SidebarItemDef(
         icon: Icons.auto_stories_outlined,
         tooltip: l10n.jadeSlip_title,
-        colorBuilder: (_) => _leftMode == _LeftPanelMode.jade
-            ? activeColor
-            : iconColor,
+        colorBuilder: (_) =>
+            _leftMode == _LeftPanelMode.jade ? activeColor : iconColor,
         onTap: _showJade,
       ),
       _SidebarItemDef(
@@ -1193,17 +1191,14 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
         icon: Icons.contacts_outlined,
         tooltip: l10n.drawer_contacts,
         colorBuilder: (_) =>
-            _leftMode == _LeftPanelMode.contacts
-                ? activeColor
-                : iconColor,
+            _leftMode == _LeftPanelMode.contacts ? activeColor : iconColor,
         onTap: _showContacts,
       ),
       _SidebarItemDef(
         icon: Icons.folder_outlined,
         tooltip: storageSpaceLabel(l10n, StoreSpace.files),
-        colorBuilder: (_) => _leftMode == _LeftPanelMode.files
-            ? activeColor
-            : iconColor,
+        colorBuilder: (_) =>
+            _leftMode == _LeftPanelMode.files ? activeColor : iconColor,
         onTap: _showFiles,
       ),
     ];
@@ -1253,7 +1248,7 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
 
           return Column(
             children: [
-              const SizedBox(height: 12),
+              const MacSidebarDragSpacer(),
               Tooltip(
                 message: l10n.she_name,
                 preferBelow: false,
