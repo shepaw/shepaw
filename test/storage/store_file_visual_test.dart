@@ -214,6 +214,13 @@ void main() {
       expect(name, contains('…'));
       expect(name, contains(sha.substring(0, 8)));
     });
+
+    test('会话 scope 根下的 attachments/<sha> 也识别为聊天附件', () {
+      final name = StoreFileVisual.displayFriendlyName(
+          l10n, 'agent:a1:session:s1', 'attachments/$sha');
+      expect(name, contains('聊天'));
+      expect(name, contains(sha.substring(0, 8)));
+    });
   });
 
   group('isWebPage', () {

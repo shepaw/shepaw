@@ -9,7 +9,9 @@ import 'package:shepaw/screens/pouch_scope_browser_screen.dart';
 import 'package:shepaw/storage/group_shared_files.dart';
 import 'package:shepaw/storage/local_store.dart';
 import 'package:shepaw/storage/pouch_scope.dart';
+import 'package:shepaw/storage/pouch_scope_label.dart';
 import 'package:shepaw/storage/pouch_scope_store.dart';
+import 'package:shepaw/storage/storage_folder_label.dart';
 import 'package:shepaw/storage/store_protocol.dart';
 
 class _Transport implements PouchScopeTransport {
@@ -82,10 +84,14 @@ Widget _screen(
   PouchScopeStore store, {
   PouchScope? initialScope,
   bool lockToInitialScope = false,
+  String initialPath = '',
   bool Function(PouchScope scope)? scopeFilter,
   bool pickForAttachment = false,
   int maxPickCount = 9,
   Future<List<PouchScope>> Function()? scopeLoader,
+  Future<PouchScopeLabel?> Function(PouchScope scope)? scopeLabelResolver,
+  Future<StorageFolderLabel> Function(String name)? folderLabelResolver,
+  Map<String, String> attachmentNames = const <String, String>{},
 }) =>
     MaterialApp(
       // 页面文案走 l10n，测试树必须自己装上委托，否则 AppLocalizations.of
@@ -97,12 +103,26 @@ Widget _screen(
         store: store,
         initialScope: initialScope,
         lockToInitialScope: lockToInitialScope,
+        initialPath: initialPath,
         scopeFilter: scopeFilter,
         scopeLoader: scopeLoader,
+        scopeLabelResolver: scopeLabelResolver,
+        folderLabelResolver: folderLabelResolver,
+        attachmentNames: attachmentNames,
         pickForAttachment: pickForAttachment,
         maxPickCount: maxPickCount,
       ),
     );
+
+/// 测试用 scope 名称：按 ownerId 查表，命中才返回可读标签。
+Future<PouchScopeLabel?> Function(PouchScope scope) _scopeNames(
+  Map<String, String> names,
+) =>
+    (scope) async {
+      final name = names[scope.ownerId];
+      if (name == null) return null;
+      return PouchScopeLabel(title: name, subtitle: scope.kind.label);
+    };
 
 /// 文件页的一条假数据：docs 下两层 + 根目录一个文件 + 一个内部占位文件。
 List<StoreEntry> _fileEntries() => <StoreEntry>[
@@ -138,16 +158,27 @@ void main() {
       ),
       pouchId: 'p1',
     );
-    await tester.pumpWidget(_screen(store));
+    await tester.pumpWidget(_screen(
+      store,
+      scopeLabelResolver: _scopeNames(const {
+        'agent_a': '阿尔法',
+        'group_a': '产品群',
+        'writer': '写作助手',
+        'sl_1': '周记',
+      }),
+    ));
     await tester.pumpAndSettle();
 
-    expect(find.text('玉简 sl_1'), findsOneWidget);
-    expect(find.text('助手 agent_a'), findsOneWidget);
-    expect(find.text('群 group_a'), findsOneWidget);
-    expect(find.text('群 group_a · 共享'), findsOneWidget);
-    expect(find.text('技能 writer'), findsOneWidget);
+    expect(find.text('周记'), findsOneWidget);
+    expect(find.text('阿尔法'), findsOneWidget);
+    expect(find.text('产品群'), findsNWidgets(2));
+    expect(find.text('写作助手'), findsOneWidget);
+    // 原始 scope id 不再露给用户。
+    expect(find.textContaining('agent_a'), findsNothing);
+    expect(find.textContaining('group_a'), findsNothing);
+    expect(find.textContaining('sl_1'), findsNothing);
     // 会话不占顶层。
-    expect(find.text('会话 s_1'), findsNothing);
+    expect(find.textContaining('s_1'), findsNothing);
   });
 
   testWidgets('从聊天直接进 scope 根：不再叠第二层导航条', (tester) async {
@@ -159,19 +190,24 @@ void main() {
       pouchId: 'p1',
     );
     await tester.pumpWidget(
-      _screen(store, initialScope: PouchScope.agent('a1')),
+      _screen(
+        store,
+        initialScope: PouchScope.agent('a1'),
+        scopeLabelResolver: _scopeNames(const {'a1': '阿尔法'}),
+      ),
     );
     await tester.pumpAndSettle();
 
     // 标题栏一份 scope 名、一个返回键就够了；根目录的路径栏只是重复这两样。
-    expect(find.text('助手 a1'), findsOneWidget);
+    expect(find.text('阿尔法'), findsOneWidget);
     expect(find.byIcon(Icons.arrow_back), findsOneWidget);
     expect(find.widgetWithText(ListTile, 'notes'), findsOneWidget);
 
     // 进了子目录面包屑和返回入口还在，能照旧回上级。
     await tester.tap(find.widgetWithText(ListTile, 'notes'));
     await tester.pumpAndSettle();
-    expect(find.text('助手 a1'), findsOneWidget);
+    expect(find.text('阿尔法'), findsOneWidget);
+    expect(find.text('阿尔法 / notes'), findsOneWidget);
     expect(find.text('notes'), findsOneWidget);
     expect(find.byIcon(Icons.arrow_back), findsNWidgets(2));
   });
@@ -191,6 +227,143 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('模板 1 · 实例 1 · 运行 2'), findsOneWidget);
+  });
+
+  testWidgets('群目录与聊天附件显示可读名，不展示原始 id', (tester) async {
+    _setViewport(tester, w: 1400, h: 1000);
+    final hash = 'a' * 64;
+    final store = PouchScopeStore(
+      transport: _Transport(entries: <StoreEntry>[
+        StoreEntry(
+            path: 'group_g1/inside.md', size: 3, sha256: '', mtimeMs: 100),
+        StoreEntry(path: 'chat/$hash', size: 1024, sha256: '', mtimeMs: 200),
+      ]),
+      pouchId: 'p1',
+    );
+    await tester.pumpWidget(_screen(
+      store,
+      initialScope: PouchScope.files,
+      lockToInitialScope: true,
+      folderLabelResolver: (name) async => name == 'group_g1'
+          ? const StorageFolderLabel(
+              label: '产品群',
+              avatar: '',
+              isGroup: true,
+              resolved: true,
+            )
+          : StorageFolderLabel.unresolved(name),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(ListTile, '产品群'), findsOneWidget);
+    expect(find.text('group_g1'), findsNothing);
+    expect(find.widgetWithText(ListTile, '聊天附件'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ListTile, '产品群'));
+    await tester.pumpAndSettle();
+    // 面包屑同样用群名。
+    expect(find.text('产品群'), findsOneWidget);
+    expect(find.text('inside.md'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, '聊天附件'));
+    await tester.pumpAndSettle();
+    // 聊天附件在袋子里只按 sha256 存：至少给出类型 + 短 hash，而不是整串 id。
+    expect(find.textContaining('聊天文件'), findsOneWidget);
+    expect(find.text(hash), findsNothing);
+  });
+
+  testWidgets('会话 attachments 下的 hash 用消息里的原始文件名', (tester) async {
+    _setViewport(tester, w: 1400, h: 1000);
+    final hash = 'b' * 64;
+    final store = PouchScopeStore(
+      transport: _Transport(entries: <StoreEntry>[
+        StoreEntry(
+            path: 'attachments/$hash', size: 2048, sha256: '', mtimeMs: 200),
+      ]),
+      pouchId: 'p1',
+    );
+    await tester.pumpWidget(_screen(
+      store,
+      initialScope: PouchScope.agentSession('a1', 's1'),
+      lockToInitialScope: true,
+      initialPath: 'attachments',
+      attachmentNames: <String, String>{hash: '会议截图.png'},
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(ListTile, '会议截图.png'), findsOneWidget);
+    expect(find.text(hash), findsNothing);
+  });
+
+  testWidgets('附件原名参与列表排序，不按 hash 排', (tester) async {
+    _setViewport(tester, w: 1400, h: 1000);
+    final zHash = 'd' * 64;
+    final aHash = 'e' * 64;
+    final store = PouchScopeStore(
+      transport: _Transport(entries: <StoreEntry>[
+        StoreEntry(
+            path: 'attachments/$zHash', size: 1, sha256: '', mtimeMs: 100),
+        StoreEntry(
+            path: 'attachments/$aHash', size: 1, sha256: '', mtimeMs: 200),
+      ]),
+      pouchId: 'p1',
+    );
+    await tester.pumpWidget(_screen(
+      store,
+      initialScope: PouchScope.agentSession('a1', 's1'),
+      lockToInitialScope: true,
+      initialPath: 'attachments',
+      attachmentNames: <String, String>{
+        zHash: 'z-报告.pdf',
+        aHash: 'a-会议.png',
+      },
+    ));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.getTopLeft(find.text('a-会议.png')).dy,
+      lessThan(tester.getTopLeft(find.text('z-报告.pdf')).dy),
+    );
+  });
+
+  testWidgets('v3 搜索在当前 scope 内匹配文件名和附件原名', (tester) async {
+    _setViewport(tester, w: 1400, h: 1000);
+    final hash = 'c' * 64;
+    final store = PouchScopeStore(
+      transport: _Transport(entries: <StoreEntry>[
+        StoreEntry(
+            path: 'docs/报告.pdf', size: 1200, sha256: '', mtimeMs: 100),
+        StoreEntry(
+            path: 'attachments/$hash', size: 2048, sha256: '', mtimeMs: 200),
+      ]),
+      pouchId: 'p1',
+    );
+    await tester.pumpWidget(_screen(
+      store,
+      initialScope: PouchScope.files,
+      lockToInitialScope: true,
+      attachmentNames: <String, String>{hash: '会议截图.png'},
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('pouch-search')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '会议');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(ValueKey<String>('pouch-search-attachments/$hash')),
+      findsOneWidget,
+    );
+    expect(find.text('会议截图.png'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), '报告');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(find.text('报告.pdf'), findsOneWidget);
   });
 
   testWidgets('空 scope 说「还没有文件」，不是报错', (tester) async {
@@ -238,6 +411,7 @@ void main() {
   });
 
   testWidgets('给了旧数据入口就显示 space 页的入口', (tester) async {
+    _setViewport(tester, w: 800, h: 1000);
     final store = PouchScopeStore(
       transport: _Transport(),
       pouchId: 'p1',
@@ -494,7 +668,7 @@ void main() {
     );
   });
 
-  testWidgets('文件页左栏是「最近 / 全部文件 / 文件夹」，不再只列一个 files', (tester) async {
+  testWidgets('文件页左栏只放位置，根目录文件夹只在右栏出现', (tester) async {
     _setViewport(tester, w: 1400, h: 1000);
     final store = PouchScopeStore(
       transport: _Transport(entries: _fileEntries()),
@@ -506,13 +680,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('最近'), findsOneWidget);
-    expect(find.text('全部文件'), findsOneWidget);
-    expect(find.text('文件夹'), findsOneWidget);
-    // 根目录下的文件夹当快捷入口列在左栏；内容区也有一份。
-    expect(find.widgetWithText(ListTile, 'docs'), findsNWidgets(2));
+    // 左栏一份、右栏面包屑一份。
+    expect(find.text('全部文件'), findsNWidgets(2));
+    // 左栏不再重复根目录下的文件夹。
+    expect(find.text('文件夹'), findsNothing);
+    expect(find.widgetWithText(ListTile, 'docs'), findsOneWidget);
   });
 
-  testWidgets('进到子目录后，点路径栏的「文件」回到根目录', (tester) async {
+  testWidgets('进到子目录后，点面包屑的「全部文件」回到根目录', (tester) async {
     _setViewport(tester, w: 1400, h: 1000);
     final store = PouchScopeStore(
       transport: _Transport(entries: _fileEntries()),
@@ -523,15 +698,15 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 内容区那个 docs（左栏还有一个同名快捷入口，排在前面）。
-    await tester.tap(find.widgetWithText(ListTile, 'docs').last);
+    await tester.tap(find.widgetWithText(ListTile, 'docs'));
     await tester.pumpAndSettle();
-    expect(find.text('文件 / docs'), findsOneWidget);
+    expect(find.text('docs'), findsOneWidget);
     expect(find.widgetWithText(ListTile, 'report.pdf'), findsOneWidget);
 
-    await tester.tap(find.text('文件'));
+    // 面包屑在左栏之后，取最后一个「全部文件」。
+    await tester.tap(find.text('全部文件').last);
     await tester.pumpAndSettle();
-    expect(find.text('文件 / docs'), findsNothing);
+    expect(find.text('report.pdf'), findsNothing);
     expect(find.widgetWithText(ListTile, 'note.md'), findsOneWidget);
   });
 
@@ -551,7 +726,7 @@ void main() {
     // 根目录：返回键直接关掉整页。
     expect(popScope().canPop, isTrue);
 
-    await tester.tap(find.widgetWithText(ListTile, 'docs').last);
+    await tester.tap(find.widgetWithText(ListTile, 'docs'));
     await tester.pumpAndSettle();
     expect(popScope().canPop, isFalse);
 
@@ -562,9 +737,31 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(popped, isTrue, reason: '返回被 PopScope 拦下，不再往路由外面冒');
-    expect(find.text('文件 / docs'), findsNothing, reason: '应该往上走了一级');
-    expect(find.text('全部文件'), findsOneWidget, reason: '整页还在，没被关掉');
+    expect(find.text('report.pdf'), findsNothing, reason: '应该往上走了一级');
+    expect(find.text('全部文件'), findsNWidgets(2), reason: '整页还在，没被关掉');
     expect(popScope().canPop, isTrue);
+  });
+
+  testWidgets('系统目录换成友好名称，工具栏显示数量摘要', (tester) async {
+    _setViewport(tester, w: 1400, h: 1000);
+    final store = PouchScopeStore(
+      transport: _Transport(entries: <StoreEntry>[
+        StoreEntry(path: 'chat/a.png', size: 2048, sha256: '', mtimeMs: 600),
+        StoreEntry(path: 'uploads/b.pdf', size: 4096, sha256: '', mtimeMs: 500),
+        StoreEntry(path: 'note.md', size: 10, sha256: '', mtimeMs: 100),
+      ]),
+      pouchId: 'p1',
+    );
+    await tester.pumpWidget(
+      _screen(store, initialScope: PouchScope.files, lockToInitialScope: true),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('聊天附件'), findsOneWidget);
+    expect(find.text('我上传的'), findsOneWidget);
+    expect(find.text('chat'), findsNothing);
+    expect(find.text('uploads'), findsNothing);
+    expect(find.text('2 个文件夹 · 1 个文件'), findsOneWidget);
   });
 
   testWidgets('窄屏根目录顶部有「最近」，查看全部进最近视图', (tester) async {
@@ -625,6 +822,11 @@ void main() {
     );
     await tester.pumpWidget(_screen(
       store,
+      scopeLabelResolver: _scopeNames(const {
+        'a1': '阿尔法',
+        'a2': '贝塔',
+        's1': '需求讨论',
+      }),
       scopeFilter: (scope) =>
           scope.id == 'agent:a1' || scope.id.startsWith('agent:a1:'),
       // 会话 scope 由聊天页显式补进来，不然顶层会被过滤掉。
@@ -634,10 +836,11 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.text('助手 a1'), findsOneWidget);
-    expect(find.text('助手 a2'), findsNothing);
-    expect(find.text('群 g1 · 共享'), findsNothing);
-    expect(find.text('会话 s1'), findsOneWidget);
+    expect(find.text('阿尔法'), findsOneWidget);
+    expect(find.text('贝塔'), findsNothing);
+    expect(find.text('共享'), findsNothing);
+    expect(find.text('需求讨论'), findsOneWidget);
+    expect(find.textContaining('agent:a1'), findsNothing);
   });
 
   testWidgets('选附件返回带三段式地址的 scoped 引用', (tester) async {
@@ -745,12 +948,13 @@ void main() {
     await tester.pumpWidget(_screen(
       store,
       initialScope: PouchScope.agent('a1'),
+      scopeLabelResolver: _scopeNames(const {'a1': '阿尔法'}),
       scopeFilter: (scope) => scope.id.startsWith('agent:a1'),
     ));
     await tester.pumpAndSettle();
 
     // hub 返回不了 scope 名单，也不能把入口指定的私有区弄丢。
-    expect(find.text('助手 a1'), findsAtLeastNWidgets(1));
+    expect(find.text('阿尔法'), findsAtLeastNWidgets(1));
   });
 
   testWidgets('顶层 1 跳能看到用量、回收站和快照，菜单里也能进', (tester) async {

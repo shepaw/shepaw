@@ -113,8 +113,21 @@ abstract class PouchScopeTransport {
   });
 }
 
+/// 主机侧索引搜索能力。老 host 不支持这个 op 时，[PouchScopeStore.search]
+/// 会回落到翻 `list` 的客户端匹配。
+abstract class PouchScopeSearchTransport {
+  Future<List<Map<String, dynamic>>> search({
+    required String pouchId,
+    required PouchScope scope,
+    required String query,
+    String? prefix,
+    int limit = 200,
+  });
+}
+
 /// 走配对通道给 hub 发 `pouch` 帧（协议 v2：scope + pouch_id）。
-class HubPouchScopeTransport implements PouchScopeTransport {
+class HubPouchScopeTransport
+    implements PouchScopeTransport, PouchScopeSearchTransport {
   HubPouchScopeTransport({
     required this.peerId,
     required Future<bool> Function(String peerId, Map<String, dynamic> frame)
@@ -155,6 +168,27 @@ class HubPouchScopeTransport implements PouchScopeTransport {
       },
     );
     return _pageOf(data);
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> search({
+    required String pouchId,
+    required PouchScope scope,
+    required String query,
+    String? prefix,
+    int limit = 200,
+  }) async {
+    final data = await _call(
+      op: StoreOp.search,
+      pouchId: pouchId,
+      scope: scope,
+      fields: <String, dynamic>{
+        'q': query,
+        if (prefix != null && prefix.isNotEmpty) 'path': prefix,
+        'limit': limit,
+      },
+    );
+    return _searchResultsOf(data);
   }
 
   @override
@@ -450,12 +484,30 @@ PouchListPage _pageOf(Map<String, dynamic> data) {
   );
 }
 
+/// `search` 的 "data" → 命中条目（元数据 + uri/score）。
+List<Map<String, dynamic>> _searchResultsOf(Map<String, dynamic> data) {
+  final raw = data['results'] as List? ?? const [];
+  return <Map<String, dynamic>>[
+    for (final item in raw)
+      if (item is Map) Map<String, dynamic>.from(item),
+  ];
+}
+
+int _pathSearchScore(String name, String path, String token) {
+  if (name == token) return 500;
+  if (name.startsWith(token)) return 400;
+  if (name.contains(token)) return 300;
+  if (path.contains(token)) return 100;
+  return 0;
+}
+
 /// 走本机 hub 的 Unix socket（未配对、App 就装在 hub 那台机器上）。
 ///
 /// 帧和配对通道是同一套，只有传输不同：一条连接一次请求，回包按换行分隔，
 /// 带同一个 `req_id`。socket 不在时调用方根本拿不到这个 transport
 /// （见 [findLocalPouchEndpoint]）；运行中连不上按 `masterOffline` 报。
-class LocalPouchSocketTransport implements PouchScopeTransport {
+class LocalPouchSocketTransport
+    implements PouchScopeTransport, PouchScopeSearchTransport {
   LocalPouchSocketTransport({
     required this.socketPath,
     required this.pouchId,
@@ -488,6 +540,26 @@ class LocalPouchSocketTransport implements PouchScopeTransport {
       },
     );
     return _pageOf(data);
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> search({
+    required String pouchId,
+    required PouchScope scope,
+    required String query,
+    String? prefix,
+    int limit = 200,
+  }) async {
+    final data = await _call(
+      StoreOp.search,
+      scope,
+      fields: <String, dynamic>{
+        'q': query,
+        if (prefix != null && prefix.isNotEmpty) 'path': prefix,
+        'limit': limit,
+      },
+    );
+    return _searchResultsOf(data);
   }
 
   @override
@@ -755,6 +827,18 @@ class PouchScopeStore {
   /// 当前袋子的 id（帧里的 `pouch_id`，也是地址的第一段）。
   final String pouchId;
 
+  /// 老 host 回 `bad_op` 后就不再每敲一次都试一遍索引搜索。
+  bool _searchOpUnsupported = false;
+
+  /// 老 host 回落搜索用的扁平清单；30 秒内复用，上传/删除时清掉。
+  final Map<String, ({List<StoreEntry> files, int atMs})> _fallbackSearchLists =
+      <String, ({List<StoreEntry> files, int atMs})>{};
+  static const int _fallbackSearchTtlMs = 30 * 1000;
+  static const int _fallbackSearchCacheLimit = 4;
+
+  /// 文件夹内容变了（上传/删除）时让老 host 的回落搜索重新拉清单。
+  void clearSearchCache() => _fallbackSearchLists.clear();
+
   /// 列 `scope` 下 [path] 这一层的子项（目录折叠成一条）。
   ///
   /// hub 的 `list` 是分页的（[limit] 一页、`next_cursor` 接下一页）：这里把
@@ -812,6 +896,129 @@ class PouchScopeStore {
       cursor = page.nextCursor;
     } while (cursor != null && cursor.isNotEmpty);
     return recentScopeFiles(flat, limit: limit);
+  }
+
+  /// 平铺列出 scope 里的文件，供客户端搜索 / 统计用。
+  ///
+  /// v3 的 `list` 本身就是扁平路径（不带目录记录），这里只负责翻页并截断
+  /// 扫描量，不折叠目录。默认最多扫 5000 条，和旧版搜索的上限一致。
+  Future<List<StoreEntry>> listFiles(
+    PouchScope scope, {
+    int scanLimit = 5000,
+  }) async {
+    final cap = scanLimit < 1 ? 1 : scanLimit;
+    final out = <StoreEntry>[];
+    String? cursor;
+    while (out.length < cap) {
+      final page = await transport.list(
+        pouchId: pouchId,
+        scope: scope,
+        limit: 1000,
+        cursor: cursor,
+      );
+      for (final entry in page.entries) {
+        if (entry.isDir) continue;
+        out.add(entry);
+        if (out.length >= cap) break;
+      }
+      cursor = page.nextCursor;
+      if (cursor == null || cursor.isEmpty) break;
+    }
+    return out;
+  }
+
+  /// 在 host 的 SQLite 索引里搜当前 scope 的路径。
+  ///
+  /// 新 host 走 `search` op：SQL 里先按 token 过滤，只回命中条目。老 host
+  /// 不认这个 op（`bad_op`）时回落到 [listFiles] + 客户端路径匹配。
+  Future<List<StoreEntry>> search(
+    PouchScope scope, {
+    required String query,
+    String prefix = '',
+    int limit = 200,
+  }) async {
+    final q = query.trim();
+    if (q.isEmpty) return const <StoreEntry>[];
+    final cap = limit.clamp(1, 500);
+    final searchTransport = transport is PouchScopeSearchTransport
+        ? transport as PouchScopeSearchTransport
+        : null;
+    if (!_searchOpUnsupported && searchTransport != null) {
+      try {
+        final rows = await searchTransport.search(
+          pouchId: pouchId,
+          scope: scope,
+          query: q,
+          prefix: prefix,
+          limit: cap,
+        );
+        return <StoreEntry>[
+          for (final row in rows)
+            if ((row['path'] as String? ?? '').trim().isNotEmpty)
+              StoreEntry.fromJson(row),
+        ];
+      } on StoreException catch (e) {
+        if (e.code != StoreError.badOp) rethrow;
+        _searchOpUnsupported = true;
+      }
+    }
+
+    // 老 host / 假 transport：把同一个 scope 的扁平清单拉回来再过滤。
+    final tokens = q
+        .toLowerCase()
+        .split(RegExp(r'\s+'))
+        .where((token) => token.isNotEmpty)
+        .take(8)
+        .toList();
+    if (tokens.isEmpty) return const <StoreEntry>[];
+    final normalizedPrefix = prefix.trim().replaceAll(RegExp(r'^/+|/+$'), '');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final cached = _fallbackSearchLists[scope.id];
+    var files = cached != null && now - cached.atMs < _fallbackSearchTtlMs
+        ? cached.files
+        : null;
+    if (files == null) {
+      files = await listFiles(scope);
+      _rememberFallbackList(scope.id, files);
+    }
+    final scored = <({StoreEntry entry, int score})>[];
+    for (final entry in files) {
+      if (normalizedPrefix.isNotEmpty &&
+          entry.path != normalizedPrefix &&
+          !entry.path.startsWith('$normalizedPrefix/')) {
+        continue;
+      }
+      final path = entry.path.toLowerCase();
+      final name = path.split('/').last;
+      var score = 0;
+      var matched = true;
+      for (final token in tokens) {
+        final tokenScore = _pathSearchScore(name, path, token);
+        if (tokenScore <= 0) {
+          matched = false;
+          break;
+        }
+        score += tokenScore;
+      }
+      if (matched) scored.add((entry: entry, score: score));
+    }
+    scored.sort((a, b) {
+      final byScore = b.score.compareTo(a.score);
+      if (byScore != 0) return byScore;
+      return b.entry.mtimeMs.compareTo(a.entry.mtimeMs);
+    });
+    return <StoreEntry>[for (final item in scored.take(cap)) item.entry];
+  }
+
+  void _rememberFallbackList(String scopeId, List<StoreEntry> files) {
+    _fallbackSearchLists.remove(scopeId);
+    _fallbackSearchLists[scopeId] = (
+      files: files,
+      atMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    while (_fallbackSearchLists.length > _fallbackSearchCacheLimit) {
+      _fallbackSearchLists.remove(_fallbackSearchLists.keys.first);
+    }
   }
 
   /// 读一份文件；不存在返回 null。

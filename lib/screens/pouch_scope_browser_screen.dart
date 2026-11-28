@@ -8,17 +8,22 @@ import 'package:path/path.dart' as p;
 
 import '../l10n/app_localizations.dart';
 import '../models/store_attachment_ref.dart';
+import '../services/local_database_service.dart';
 import '../utils/layout_utils.dart';
 import '../services/store_open_service.dart';
 import '../widgets/storage/store_file_list_avatar.dart';
 import '../storage/group_shared_files.dart';
 import '../storage/local_store.dart';
+import '../storage/pouch_attachment_names.dart';
 import '../storage/pouch_scope.dart';
+import '../storage/pouch_scope_label.dart';
 import '../storage/pouch_scope_store.dart';
 import '../storage/store_file_visual.dart';
 import '../storage/store_protocol.dart';
 import '../storage/store_service.dart';
+import '../storage/storage_folder_label.dart';
 import '../widgets/flow/flow_artifact_card.dart';
+import '../widgets/storage/pouch_scope_search_delegate.dart';
 import 'storage_shared.dart';
 import 'storage_snapshots_screen.dart';
 import 'storage_space_settings_screen.dart';
@@ -34,6 +39,9 @@ class PouchScopeBrowserScreen extends StatefulWidget {
     super.key,
     this.extraScopes = const <PouchScope>[],
     this.scopeLoader,
+    this.scopeLabelResolver,
+    this.folderLabelResolver,
+    this.attachmentNames = const <String, String>{},
     this.store,
     this.title,
     this.initialScope,
@@ -51,6 +59,15 @@ class PouchScopeBrowserScreen extends StatefulWidget {
 
   /// 进页面时补一批 scope（群列表之类）；失败忽略，不影响固定分区。
   final Future<List<PouchScope>> Function()? scopeLoader;
+
+  /// 测试注入：scope 的可读名称；null 时读本地库。
+  final Future<PouchScopeLabel?> Function(PouchScope scope)? scopeLabelResolver;
+
+  /// 测试注入：文件夹名的可读名称；null 时读本地库。
+  final Future<StorageFolderLabel> Function(String name)? folderLabelResolver;
+
+  /// 已知的聊天附件原名（sha256 → 文件名）；测试注入，生产从本地消息库读。
+  final Map<String, String> attachmentNames;
 
   /// 测试注入；null 时用 [StoreService.instance]。
   final PouchScopeStore? store;
@@ -121,6 +138,9 @@ enum _FilesNav {
   recent,
 }
 
+/// 右栏目录的排序方式。
+enum _EntrySort { name, modified, size }
+
 class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   final _scopes = <PouchScope>[];
   bool _loadingScopes = true;
@@ -128,16 +148,32 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   /// 顶层列 scope 失败的原因（带错误码）；固定四个分区照常显示。
   String? _scopesError;
 
+  /// scope id → 可读名称（群名 / 会话标题 / 助手名）。
+  ///
+  /// 本地库能查到的才进这张表；查不到时列表回落到种类名，绝不把
+  /// `group_...` 这类原始 id 摆给用户。
+  final Map<String, PouchScopeLabel> _scopeLabels = {};
+
+  /// 文件夹名 → 可读名称（群 / 助手目录的 id 解析结果）。
+  final Map<String, StorageFolderLabel> _folderLabels = {};
+
+  /// 聊天附件 sha256 → 原始文件名（来自本地消息 metadata）。
+  final Map<String, Map<String, String>> _attachmentNamesByScope = {};
+
+  /// 测试注入 / 旧调用方给的无 scope 映射；生产数据只写按 scope 分层的表。
+  final Map<String, String> _attachmentNames = {};
+  bool _loadingAttachmentNames = false;
+  bool _attachmentNamesLoaded = false;
+
+  /// 正在解析的 id，避免同一批列表重建时重复查库。
+  final Set<String> _pendingScopeLabels = {};
+  final Set<String> _pendingFolderLabels = {};
+
   /// 当前登录袋子的 id：缩略图物化和选附件引用都要拼三段式地址。
   String? _pouchId;
   PouchScopeStore? _storeCache;
 
   PouchScope? _scope;
-
-  /// 当前 scope 根目录下的一层文件夹（锁定模式左栏的快捷入口）。
-  ///
-  /// 只存一层：更深的地方靠右栏路径栏走，不在这里展开树。
-  List<StoreEntry> _rootFolders = const <StoreEntry>[];
 
   /// 宽屏左栏宽度（可拖拽），和玉简页保持一致。
   double _listPaneWidth = 280;
@@ -157,6 +193,9 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
 
   /// 锁定模式左栏选中的那一项。
   _FilesNav _nav = _FilesNav.all;
+
+  /// 右栏目录的排序方式；只影响展示，不改存储顺序。
+  _EntrySort _sort = _EntrySort.name;
 
   /// 这个 scope 里最近改过的文件（新→旧）。
   List<StoreEntry> _recentFiles = const <StoreEntry>[];
@@ -193,7 +232,41 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.attachmentNames.isNotEmpty) {
+      _attachmentNames.addAll(widget.attachmentNames);
+      _attachmentNamesLoaded = true;
+    }
     _loadScopes();
+    // 附件原名只从本机消息库来，和 scope 加载并行，不挡首屏。
+    unawaited(_loadAttachmentNames());
+  }
+
+  /// 读最近的聊天附件引用，把 sha256 路径映射回原始文件名。
+  ///
+  /// 只取最近一批消息；老附件仍回落到「聊天图片 · 短 hash」，不会因为
+  /// 查不到就挡住文件列表。
+  Future<void> _loadAttachmentNames() async {
+    if (_loadingAttachmentNames || _attachmentNamesLoaded) return;
+    _loadingAttachmentNames = true;
+    try {
+      final rows = await LocalDatabaseService()
+          .getRecentPouchAttachmentMessages(limit: 2000);
+      final names = pouchAttachmentNames(rows);
+      if (!mounted) return;
+      _attachmentNamesLoaded = true;
+      if (names.isEmpty) return;
+      setState(() {
+        for (final entry in names.entries) {
+          _attachmentNamesByScope
+              .putIfAbsent(entry.key, () => <String, String>{})
+              .addAll(entry.value);
+        }
+      });
+    } catch (_) {
+      // 数据库还没起来 / 测试环境没有 sqflite：保留短 hash 兜底，下次进来再试。
+    } finally {
+      _loadingAttachmentNames = false;
+    }
   }
 
   Future<void> _loadScopes() async {
@@ -237,6 +310,8 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
       _scopesError = failure;
       _loadingScopes = false;
     });
+    // 名单先出来，群名 / 会话标题随后补上，不挡首屏。
+    unawaited(_resolveScopeLabels(visible));
     if (initial != null) {
       await _openScope(initial, path: widget.initialPath);
     }
@@ -264,6 +339,77 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     return store;
   }
 
+  /// 把 scope 解析成群名 / 会话标题 / 助手名。
+  ///
+  /// 解析失败不写缓存，下次打开或刷新名单时可以再试；成功的结果留在
+  /// [_scopeLabels] 里，列表重建不会反复查库。
+  Future<void> _resolveScopeLabels(Iterable<PouchScope> scopes) async {
+    final resolver = widget.scopeLabelResolver ?? resolvePouchScopeLabel;
+    final missing = <PouchScope>[];
+    for (final scope in scopes) {
+      if (_scopeLabels.containsKey(scope.id) ||
+          !_pendingScopeLabels.add(scope.id)) {
+        continue;
+      }
+      missing.add(scope);
+    }
+    if (missing.isEmpty) return;
+    final resolved = <String, PouchScopeLabel>{};
+    await Future.wait(missing.map((scope) async {
+      try {
+        final label = await resolver(scope);
+        if (label != null && label.title.trim().isNotEmpty) {
+          resolved[scope.id] = label;
+        }
+      } catch (_) {
+        // 本地库暂时读不到：保留种类名兜底，不打断浏览。
+      }
+    }));
+    for (final scope in missing) {
+      _pendingScopeLabels.remove(scope.id);
+    }
+    if (!mounted || resolved.isEmpty) return;
+    setState(() => _scopeLabels.addAll(resolved));
+  }
+
+  /// 目录名像 id（`group_xxx`、`agent_xxx`、uuid）时才查库解析。
+  static final _idLikeName = RegExp(
+    r'^(group_|psess_|agent_|sess_|member_)[A-Za-z0-9_.-]+$|'
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+    r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$|'
+    r'^[0-9a-f]{32}$',
+  );
+
+  bool _resolvableFolderName(String name) => _idLikeName.hasMatch(name);
+
+  /// 把像 id 的文件夹名解析成群名 / 助手名，结果供面包屑和行标题共用。
+  Future<void> _resolveFolderLabels(Iterable<String> names) async {
+    final resolver = widget.folderLabelResolver ?? resolveStorageNameLabel;
+    final missing = <String>[];
+    for (final name in names) {
+      if (!_resolvableFolderName(name)) continue;
+      if (_folderLabels.containsKey(name) || !_pendingFolderLabels.add(name)) {
+        continue;
+      }
+      missing.add(name);
+    }
+    if (missing.isEmpty) return;
+    final resolved = <String, StorageFolderLabel>{};
+    await Future.wait(missing.map((name) async {
+      try {
+        final label = await resolver(name);
+        if (label.resolved && label.label.trim().isNotEmpty) {
+          resolved[name] = label;
+        }
+      } catch (_) {}
+    }));
+    for (final name in missing) {
+      _pendingFolderLabels.remove(name);
+    }
+    if (!mounted || resolved.isEmpty) return;
+    setState(() => _folderLabels.addAll(resolved));
+  }
+
   Future<void> _openScope(PouchScope scope, {String path = ''}) async {
     // 换了一层目录，原来勾上的那些路径就不在这一层了。
     final clearsSelection = _batchMode && path != _path;
@@ -275,6 +421,9 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
       _loadingEntries = true;
       if (clearsSelection) _selected.clear();
     });
+    unawaited(_loadAttachmentNames());
+    unawaited(_resolveScopeLabels(<PouchScope>[scope]));
+    unawaited(_resolveFolderLabels(path.split('/')));
     try {
       final store = await _store();
       final entries = await store.listChildren(scope, path: path);
@@ -282,10 +431,12 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
       setState(() {
         _entries = entries;
         _loadingEntries = false;
-        if (path.isEmpty) {
-          _rootFolders = entries.where((entry) => entry.isDir).toList();
-        }
       });
+      unawaited(_resolveFolderLabels(
+        entries
+            .where((entry) => entry.isDir)
+            .map((entry) => p.basename(entry.path)),
+      ));
       // 回到根目录时顺手刷新「最近」：刚传上来、刚删掉的文件要体现出来。
       if (_lockedNav && path.isEmpty) unawaited(_loadRecent(scope));
     } catch (e) {
@@ -311,6 +462,9 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
         _recentFiles = files;
         _loadingRecent = false;
       });
+      unawaited(_resolveFolderLabels(
+        files.map((entry) => p.basename(p.dirname(entry.path))),
+      ));
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -334,14 +488,6 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     } else if (_path.isNotEmpty) {
       unawaited(_openScope(scope));
     }
-  }
-
-  /// 左栏点某个文件夹：切回目录视图并进到那一层。
-  void _openFolder(StoreEntry folder) {
-    final scope = _scope;
-    if (scope == null) return;
-    setState(() => _nav = _FilesNav.all);
-    _openScope(scope, path: folder.path);
   }
 
   /// 读失败时给人的话 + 错误码。空列表和读不到必须能分开：前者是数据状态，
@@ -444,6 +590,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     } else {
       _toast('上传失败——${failures.join('；')}');
     }
+    if (uploaded > 0) (await _store()).clearSearchCache();
     await _openScope(scope, path: _path);
   }
 
@@ -566,6 +713,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     } else {
       _toast('删除失败——${failures.join('；')}');
     }
+    if (deleted > 0) (await _store()).clearSearchCache();
     await _openScope(scope, path: _path);
     // 从「最近」里删的时候当前目录不一定刷得到那一条，单独再取一次。
     if (_lockedNav && (_showRecent || _path.isEmpty)) {
@@ -719,6 +867,80 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     ];
   }
 
+  Widget _searchButton(AppLocalizations l10n, PouchScope scope) => IconButton(
+        key: const ValueKey('pouch-search'),
+        icon: const Icon(Icons.search),
+        tooltip: l10n.storage_searchFiles,
+        onPressed: () => _openSearch(scope),
+      );
+
+  /// 在**当前 scope** 内按文件名搜索（含聊天附件的原始文件名）。
+  ///
+  /// 走 v3 的扁平 `list`；不跨 scope，也不回落到 v2 的 space/device 搜索。
+  Future<void> _openSearch(PouchScope scope) async {
+    final l10n = AppLocalizations.of(context);
+    final picked = await showSearch<StoreEntry?>(
+      context: context,
+      delegate: PouchScopeSearchDelegate(
+        hint: l10n.storage_browserSearchHint,
+        nameOf: (entry) => _fileName(l10n, scope, entry),
+        search: (query) => _searchScope(scope, query),
+      ),
+    );
+    if (!mounted || picked == null) return;
+    if (widget.pickForAttachment) {
+      await _togglePicked(scope, picked);
+    } else {
+      await _openFile(scope, picked);
+    }
+  }
+
+  Future<List<StoreEntry>> _searchScope(
+    PouchScope scope,
+    String query,
+  ) async {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return const <StoreEntry>[];
+    final store = await _store();
+    final results = <StoreEntry>[];
+    final seen = <String>{};
+    void addAll(Iterable<StoreEntry> entries) {
+      for (final entry in entries) {
+        if (seen.add(entry.path)) results.add(entry);
+      }
+    }
+
+    // 主机在 index.db 里过滤并排序，只回命中项。
+    addAll(await store.search(scope, query: q));
+    if (!mounted) return const <StoreEntry>[];
+    final tokens = q
+        .split(RegExp(r'\s+'))
+        .where((token) => token.isNotEmpty)
+        .take(8)
+        .toList();
+
+    // 附件在索引里只有 sha256；本地消息里拿到原名命中的 hash 后，再按 hash
+    // 查一次索引，避免为了原名把整个 scope 的清单拉回来。路径已经命中很多
+    // 时不再补这一轮，避免普通搜索额外打一串网络请求。
+    if (results.length < 20) {
+      final hashes = <String>{};
+      final scoped =
+          _attachmentNamesByScope[scope.id] ?? const <String, String>{};
+      for (final entry in <MapEntry<String, String>>[
+        ...scoped.entries,
+        ..._attachmentNames.entries,
+      ]) {
+        final name = entry.value.toLowerCase();
+        if (tokens.every(name.contains)) hashes.add(entry.key);
+      }
+      for (final hash in hashes.take(8)) {
+        addAll(await store.search(scope, query: hash, limit: 200));
+        if (results.length >= 200 || !mounted) break;
+      }
+    }
+    return results.take(200).toList();
+  }
+
   List<Widget> _manageEntries(AppLocalizations l10n) {
     if (widget.pickForAttachment) return const [];
     return [
@@ -768,13 +990,18 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final wide = _wideFor(context, constraints);
+          // 宽屏文件页把当前位置交给内容区工具栏，标题只留页面名，
+          // 避免同一段路径在标题栏和面包屑里各出现一次。
+          final pageTitle = wide && _lockedNav && !_batchMode && scope != null
+              ? _scopeTitle(scope)
+              : title;
           // 宽屏两栏：左边常驻列表，右边是当前 scope 的内容，和玉简页
           // 一个布局。窄屏仍是「顶层列表 → 点进 scope」的两级导航。
           return Scaffold(
             appBar: AppBar(
               elevation: 0,
               scrolledUnderElevation: 0,
-              title: Text(title),
+              title: Text(pageTitle),
               leading: (wide || scope == null)
                   ? null
                   : IconButton(
@@ -785,6 +1012,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
                     ),
               actions: widget.pickForAttachment
                   ? <Widget>[
+                      if (scope != null) _searchButton(l10n, scope),
                       // 退回到 scope 列表时也要留着确认入口：_picked 还在，
                       // 否则一次系统返回就把已选文件静默丢掉。
                       TextButton(
@@ -796,6 +1024,8 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
                     ]
                   : <Widget>[
                       ..._bagMenuButton(l10n),
+                      if (scope != null && !_batchMode)
+                        _searchButton(l10n, scope),
                       if (scope != null)
                         ...(_batchMode
                             ? _buildBatchActions(l10n, scope)
@@ -832,7 +1062,8 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
             floatingActionButton: scope == null ||
                     _showRecent ||
                     _batchMode ||
-                    widget.pickForAttachment
+                    widget.pickForAttachment ||
+                    (_lockedNav && wide)
                 ? null
                 : FloatingActionButton.small(
                     tooltip: l10n.storage_upload,
@@ -859,7 +1090,10 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (showPathBar) _buildPathBar(l10n, scope),
+        if (_lockedNav && wide)
+          _buildFilesToolbar(l10n, scope)
+        else if (showPathBar)
+          _buildPathBar(l10n, scope),
         Expanded(
           child: _showRecent
               ? _buildRecentView(l10n, scope)
@@ -876,7 +1110,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   Widget _buildPathBar(AppLocalizations l10n, PouchScope scope) {
     final segments = <({String label, VoidCallback? onTap})>[
       (
-        label: scope.displayName,
+        label: _scopeTitle(scope),
         // 在「最近」视图里，根这一段就是回到全部文件的入口。
         onTap: _showRecent
             ? () => _selectNav(_FilesNav.all)
@@ -889,7 +1123,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
       acc = acc.isEmpty ? parts[i] : '$acc/${parts[i]}';
       final target = acc;
       segments.add((
-        label: parts[i],
+        label: _folderDisplayName(l10n, parts[i]),
         onTap: i == parts.length - 1
             ? null
             : () => _openScope(scope, path: target),
@@ -1037,16 +1271,59 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     if (_batchMode) return l10n.storage_selectedCount(_selected.length);
     if (scope == null) return widget.title ?? l10n.storage_scopeTitle;
     if (_showRecent) return l10n.storage_recentTitle;
-    final name = _path.isEmpty ? '' : ' / ${_path.split('/').last}';
-    return '${scope.displayName}$name';
+    final name = _path.isEmpty
+        ? ''
+        : ' / ${_folderDisplayName(l10n, _path.split('/').last)}';
+    return '${_scopeTitle(scope)}$name';
   }
 
-  /// 锁定模式（一级「文件」入口）的左栏：最近 / 全部文件 / 根目录下的文件夹。
+  /// scope 的展示名：优先用本地库解析出的群名 / 会话标题 / 助手名。
   ///
-  /// 这一栏不再列 scope 名单——锁在 files 上时那份名单只有一项，留着只会
-  /// 让人以为还能切到别处。
+  /// 解析不到时只给种类名（「群」「会话」…），不回落到带原始 id 的
+  /// `PouchScope.displayName`。
+  String _scopeTitle(PouchScope scope) {
+    final title = _scopeLabels[scope.id]?.title.trim();
+    if (title != null && title.isNotEmpty) return title;
+    // 技能 / 指令 / 应用的 ownerId 本身就是可读名字（`writer`、
+    // `com.example.app`），保留；其余种类只给种类名，不摆原始 id。
+    return switch (scope.kind) {
+      PouchScopeKind.skill ||
+      PouchScopeKind.instruction ||
+      PouchScopeKind.app =>
+        '${scope.kind.label} ${scope.ownerId}',
+      _ => scope.kind.label,
+    };
+  }
+
+  /// scope 的副标题：名称已解析时是父级 / 种类，未解析时提示名称没同步。
+  String? _scopeSubtitle(AppLocalizations l10n, PouchScope scope) {
+    final subtitle = _scopeLabels[scope.id]?.subtitle?.trim();
+    if (subtitle != null && subtitle.isNotEmpty) return subtitle;
+    // 名称还在解析：先别挂「未同步」的提示，避免首屏闪一下错误状态。
+    if (_pendingScopeLabels.contains(scope.id)) return null;
+    return switch (scope.kind) {
+      PouchScopeKind.pouch ||
+      PouchScopeKind.system ||
+      PouchScopeKind.public ||
+      PouchScopeKind.files ||
+      PouchScopeKind.skill ||
+      PouchScopeKind.instruction ||
+      PouchScopeKind.app =>
+        null,
+      _ => l10n.storage_scopeNameUnknown,
+    };
+  }
+
+  Widget? _scopeSubtitleText(AppLocalizations l10n, PouchScope scope) {
+    final subtitle = _scopeSubtitle(l10n, scope);
+    return subtitle == null ? null : Text(subtitle);
+  }
+
+  /// 锁定模式（一级「文件」入口）的左栏：最近 / 全部文件 / 管理。
+  ///
+  /// 根目录的文件夹只在右栏内容区出现，左栏不再重复一份；锁在 files 上时
+  /// scope 名单只有一项，也不再列。
   Widget _buildFilesNavPane(AppLocalizations l10n) {
-    final primary = Theme.of(context).colorScheme.primary;
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 8),
       children: [
@@ -1059,29 +1336,10 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
         ListTile(
           leading: const Icon(Icons.folder_outlined),
           title: Text(l10n.storage_filesAllFiles),
-          selected: _nav == _FilesNav.all && _path.isEmpty,
+          // 进子目录时也保持选中：左栏是「位置」，不该因为往下走一层就丢高亮。
+          selected: _nav == _FilesNav.all,
           onTap: () => _selectNav(_FilesNav.all),
         ),
-        if (_rootFolders.isNotEmpty) ...[
-          const Divider(height: 24),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-            child: Text(
-              l10n.storage_filesFolders,
-              style: Theme.of(context)
-                  .textTheme
-                  .labelLarge
-                  ?.copyWith(color: primary),
-            ),
-          ),
-          for (final folder in _rootFolders)
-            ListTile(
-              leading: const Icon(Icons.folder_open_outlined),
-              title: Text(folder.path.split('/').last),
-              selected: _nav == _FilesNav.all && _path == folder.path,
-              onTap: () => _openFolder(folder),
-            ),
-        ],
         ..._manageEntries(l10n),
         if (widget.onOpenLegacy != null) ...[
           const Divider(height: 24),
@@ -1094,6 +1352,222 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
           ),
         ],
       ],
+    );
+  }
+
+  /// 系统目录名 → 用户能看懂的标签；不认识的目录保留原名。
+  String _folderDisplayName(AppLocalizations l10n, String raw) {
+    final system = switch (raw.toLowerCase()) {
+      'chat' => l10n.storage_folderChat,
+      'general' => l10n.storage_folderGeneral,
+      'imported' => l10n.storage_folderImported,
+      'imported-artifacts' => l10n.storage_folderImportedArtifacts,
+      'imported-attachments' => l10n.storage_folderImportedAttachments,
+      'uploads' => l10n.storage_folderUploads,
+      'attachments' => l10n.storage_runtimeAttachments,
+      'artifacts' => l10n.storage_spaceArtifacts,
+      'files' => l10n.storage_spaceFiles,
+      _ => null,
+    };
+    if (system != null) return system;
+    // 群 / 助手目录名是 id，解析到名称才替换；用户自建目录原样保留。
+    final resolved = _folderLabels[raw]?.label.trim();
+    if (resolved != null && resolved.isNotEmpty) return resolved;
+    return raw;
+  }
+
+  /// 文件展示名：聊天附件优先用本地消息里记下的原始文件名。
+  String _fileName(AppLocalizations l10n, PouchScope scope, StoreEntry entry) {
+    final leaf = p.basename(entry.path);
+    if (StoreFileVisual.isChatAttachmentPath(entry.path)) {
+      final named = (_attachmentNamesByScope[scope.id]?[leaf.toLowerCase()] ??
+              _attachmentNames[leaf.toLowerCase()])
+          ?.trim();
+      if (named != null && named.isNotEmpty) return named;
+    }
+    return StoreFileVisual.displayFriendlyName(l10n, scope.id, entry.path);
+  }
+
+  /// 按当前排序方式复制一份列表；目录始终排在文件前面。
+  ///
+  /// 排序用展示名而不是原始路径：聊天附件显示的是消息里的原名，按 hash
+  /// 排会让同一目录里的文件看起来毫无顺序。
+  List<StoreEntry> _sortedEntries(
+    AppLocalizations l10n,
+    PouchScope scope,
+  ) {
+    final displayNames = <String, String>{
+      for (final entry in _entries)
+        entry.path: (entry.isDir
+                ? _folderDisplayName(l10n, p.basename(entry.path))
+                : _fileName(l10n, scope, entry))
+            .toLowerCase(),
+    };
+    int byName(StoreEntry a, StoreEntry b) => (displayNames[a.path] ?? a.path)
+        .compareTo(displayNames[b.path] ?? b.path);
+    final list = List<StoreEntry>.of(_entries);
+    list.sort((a, b) {
+      if (a.isDir != b.isDir) return a.isDir ? -1 : 1;
+      final order = switch (_sort) {
+        _EntrySort.name => 0,
+        _EntrySort.modified => b.mtimeMs.compareTo(a.mtimeMs),
+        _EntrySort.size => b.size.compareTo(a.size),
+      };
+      return order != 0 ? order : byName(a, b);
+    });
+    return list;
+  }
+
+  /// 宽屏文件页内容区顶部：常驻面包屑 + 数量摘要 + 排序 + 上传。
+  Widget _buildFilesToolbar(AppLocalizations l10n, PouchScope scope) {
+    final scheme = Theme.of(context).colorScheme;
+    final muted = scheme.onSurfaceVariant;
+    final folderCount = _entries.where((entry) => entry.isDir).length;
+    final fileCount = _entries.length - folderCount;
+    final crumbs = <({String label, VoidCallback? onTap})>[
+      (
+        label: l10n.storage_filesAllFiles,
+        onTap: _showRecent || _path.isNotEmpty
+            ? () => _selectNav(_FilesNav.all)
+            : null,
+      ),
+    ];
+    if (_showRecent) {
+      crumbs.add((label: l10n.storage_recentTitle, onTap: null));
+    } else if (_path.isNotEmpty) {
+      final parts = _path.split('/').where((part) => part.isNotEmpty).toList();
+      var acc = '';
+      for (var i = 0; i < parts.length; i++) {
+        acc = acc.isEmpty ? parts[i] : '$acc/${parts[i]}';
+        final target = acc;
+        crumbs.add((
+          label: _folderDisplayName(l10n, parts[i]),
+          onTap: i == parts.length - 1
+              ? null
+              : () => _openScope(scope, path: target),
+        ));
+      }
+    }
+
+    return Material(
+      key: const ValueKey('files-toolbar'),
+      color: scheme.surfaceContainerLowest,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 560;
+          final showActions = !_showRecent && !_batchMode;
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(4, 4, 8, 4),
+            child: Row(
+              children: [
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.arrow_back, size: 18),
+                  tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                  onPressed: _path.isEmpty && !_showRecent
+                      ? null
+                      : _showRecent
+                          ? () => _selectNav(_FilesNav.all)
+                          : _upOneLevel,
+                ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < crumbs.length; i++) ...[
+                          if (i > 0)
+                            Text(
+                              ' / ',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(color: muted),
+                            ),
+                          InkWell(
+                            onTap: crumbs[i].onTap,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 4, vertical: 6),
+                              child: Text(
+                                crumbs[i].label,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      fontWeight: crumbs[i].onTap == null
+                                          ? FontWeight.w600
+                                          : FontWeight.normal,
+                                      color: crumbs[i].onTap == null
+                                          ? scheme.primary
+                                          : null,
+                                    ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                if (showActions &&
+                    !_loadingEntries &&
+                    _error == null &&
+                    !compact) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    l10n.storage_filesSummary(folderCount, fileCount),
+                    style: Theme.of(context)
+                        .textTheme
+                        .labelSmall
+                        ?.copyWith(color: muted),
+                  ),
+                ],
+                if (showActions) ...[
+                  PopupMenuButton<_EntrySort>(
+                    tooltip: l10n.storage_sortBy,
+                    icon: const Icon(Icons.sort, size: 20),
+                    initialValue: _sort,
+                    onSelected: (value) => setState(() => _sort = value),
+                    itemBuilder: (context) => [
+                      CheckedPopupMenuItem(
+                        value: _EntrySort.name,
+                        checked: _sort == _EntrySort.name,
+                        child: Text(l10n.storage_sortName),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: _EntrySort.modified,
+                        checked: _sort == _EntrySort.modified,
+                        child: Text(l10n.storage_sortModified),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: _EntrySort.size,
+                        checked: _sort == _EntrySort.size,
+                        child: Text(l10n.storage_sortSize),
+                      ),
+                    ],
+                  ),
+                  if (compact)
+                    IconButton.filledTonal(
+                      tooltip: l10n.storage_upload,
+                      onPressed: _busy ? null : _uploadFiles,
+                      icon: const Icon(Icons.file_upload_outlined, size: 18),
+                    )
+                  else
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4),
+                      child: FilledButton.tonalIcon(
+                        onPressed: _busy ? null : _uploadFiles,
+                        icon: const Icon(Icons.file_upload_outlined, size: 18),
+                        label: Text(l10n.storage_upload),
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -1178,8 +1652,8 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
               child: ListTile(
                 selected: _scope?.id == scope.id,
                 leading: Icon(_iconFor(scope.kind)),
-                title: Text(scope.displayName),
-                subtitle: Text(scope.id),
+                title: Text(_scopeTitle(scope)),
+                subtitle: _scopeSubtitleText(l10n, scope),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _openScope(scope),
               ),
@@ -1230,7 +1704,8 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     final strip = (_lockedNav && _path.isEmpty && !wide)
         ? _buildRecentStrip(l10n, scope)
         : null;
-    if (_entries.isEmpty) {
+    final entries = _sortedEntries(l10n, scope);
+    if (entries.isEmpty) {
       // 空态：这一层确实没有条目（读失败走上面的 error 分支，带错误码）。
       final empty = Padding(
         padding: const EdgeInsets.all(24),
@@ -1261,10 +1736,10 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     }
     final offset = strip == null ? 0 : 1;
     return ListView.builder(
-      itemCount: _entries.length + offset,
+      itemCount: entries.length + offset,
       itemBuilder: (context, index) {
         if (strip != null && index == 0) return strip;
-        return _buildEntryTile(l10n, scope, _entries[index - offset]);
+        return _buildEntryTile(l10n, scope, entries[index - offset]);
       },
     );
   }
@@ -1278,7 +1753,11 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     PouchScope scope,
     StoreEntry entry,
   ) {
-    final name = entry.path.split('/').last;
+    final rawName = entry.path.split('/').last;
+    final name = entry.isDir
+        ? _folderDisplayName(l10n, rawName)
+        : _fileName(l10n, scope, entry);
+    final stamp = _formatStamp(entry.mtimeMs);
     final selected = _selected.contains(entry.path);
     final picking = widget.pickForAttachment;
     final pickedUri = _entryUri(scope, entry);
@@ -1299,8 +1778,17 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
                       onChanged: (_) => unawaited(_togglePicked(scope, entry)),
                     )
                   : _scopedAvatar(scope, entry),
-      title: Text(name),
-      subtitle: entry.isDir ? null : Text(_formatSize(entry.size)),
+      title: name != rawName
+          ? Tooltip(message: rawName, child: Text(name))
+          : Text(name),
+      subtitle: entry.isDir
+          ? (stamp.isEmpty
+              ? null
+              : Text(l10n.storage_browserLastModified(stamp)))
+          : Text([
+              _formatSize(entry.size),
+              if (stamp.isNotEmpty) stamp,
+            ].join(' · ')),
       onTap: entry.isDir
           ? () => _enterDirectory(entry)
           : _batchMode
@@ -1367,7 +1855,11 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
         pouchId: pouchId,
         scope: scope.id,
         path: entry.path,
-        displayName: entry.path.split('/').last,
+        displayName: _fileName(
+          AppLocalizations.of(context),
+          scope,
+          entry,
+        ),
         sizeBytes: entry.size,
       );
       final index = _picked.indexWhere((item) => item.storeUri == ref.storeUri);
@@ -1500,10 +1992,14 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     PouchScope scope,
     StoreEntry entry,
   ) {
-    final name = entry.path.split('/').last;
+    final rawName = entry.path.split('/').last;
+    final name = _fileName(l10n, scope, entry);
     final dir = p.dirname(entry.path);
     final parts = <String>[
-      dir.isEmpty ? scope.displayName : dir.split('/').last
+      dir.isEmpty
+          ? _scopeTitle(scope)
+          : _folderDisplayName(
+              AppLocalizations.of(context), dir.split('/').last)
     ];
     final stamp = _formatStamp(entry.mtimeMs);
     if (stamp.isNotEmpty) parts.add(stamp);
@@ -1513,7 +2009,9 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
       leading: _batchMode
           ? Checkbox(value: selected, onChanged: (_) => _toggleSelected(entry))
           : const Icon(Icons.description_outlined),
-      title: Text(name),
+      title: name != rawName
+          ? Tooltip(message: rawName, child: Text(name))
+          : Text(name),
       subtitle: Text(parts.join(' · ')),
       onTap: _batchMode
           ? () => _toggleSelected(entry)
@@ -1570,6 +2068,9 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   String _formatSize(int bytes) {
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
   }
 }

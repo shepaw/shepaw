@@ -3619,6 +3619,27 @@
   "storage_recentEmpty": "No recent files yet",
   "storage_filesAllFiles": "All files",
   "storage_filesFolders": "Folders",
+  "storage_filesSummary": "{folders} folders · {files} files",
+  "@storage_filesSummary": {
+    "placeholders": {
+      "folders": {
+        "type": "int"
+      },
+      "files": {
+        "type": "int"
+      }
+    }
+  },
+  "storage_sortBy": "Sort",
+  "storage_sortName": "Name",
+  "storage_sortModified": "Modified",
+  "storage_sortSize": "Size",
+  "storage_folderChat": "Chat attachments",
+  "storage_folderGeneral": "General",
+  "storage_folderImported": "Imported",
+  "storage_folderImportedArtifacts": "Imported artifacts",
+  "storage_folderImportedAttachments": "Imported attachments",
+  "storage_folderUploads": "My uploads",
   "storage_continueTitle": "Continue",
   "storage_spaceWorkspaces": "Workspace",
   "storage_categoryMine": "Mine",
@@ -4153,6 +4174,8 @@
   "storage_browseByScope": "Browse by scope",
   "storage_scopeTitle": "Pouch scopes",
   "storage_pickScopeHint": "Pick a space on the left",
+  "storage_scopeNameUnknown": "Name not synced",
+  "storage_searchFiles": "Search files",
   "storage_deleteFileTitle": "Delete file",
   "storage_deleteFileConfirm": "Delete \"{name}\"?",
   "storage_upload": "Upload file",

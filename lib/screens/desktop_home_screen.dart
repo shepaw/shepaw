@@ -873,7 +873,10 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
                 cursor: SystemMouseCursors.resizeColumn,
                 child: SizedBox(
                   width: 12,
-                  child: Center(
+                  // 线贴住列表右缘，滚动条才不会和分隔线之间留一道缝。
+                  // 热区仍保留 12 宽，向右侧内容里延伸。
+                  child: Align(
+                    alignment: Alignment.centerLeft,
                     child: Container(
                       width: 1,
                       color:
