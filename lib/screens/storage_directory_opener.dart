@@ -2,19 +2,15 @@ import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
 import '../peer/services/hub_group_sessions.dart';
-import '../peer/services/peer_storage_service.dart';
 import '../services/store_open_service.dart';
 import '../storage/chat_storage_open.dart';
-import '../storage/device_identity.dart';
-import '../storage/group_workspace_service.dart';
-import '../storage/local_store.dart';
+import '../storage/group_shared_files.dart';
+import '../storage/group_workspace_scopes.dart';
 import '../storage/pouch_scope.dart';
 import '../storage/pouch_scope_store.dart';
-import '../storage/store_device_target.dart';
 import '../storage/store_protocol.dart';
 import '../storage/store_service.dart';
 import 'pouch_scope_browser_screen.dart';
-import 'storage_browser_screen.dart';
 
 /// Register the pouch-browser jump used by chat `pouch://` folder links.
 ///
@@ -141,17 +137,10 @@ Future<void> openGroupWorkspaceBag(
     MaterialPageRoute<void>(
       builder: (_) => PouchScopeBrowserScreen(
         store: scoped,
-        initialScope: PouchScope.groupShared(groupId),
+        initialScope: PouchScope.group(groupId),
+        initialPath: GroupSharedFiles.filesDir,
         title: title,
-        // 群聊天附件可能在群族 scope，也可能在子群 channel scope（上传按
-        // 当前会话的 channel_id 归位）。两边都补进左栏，免得图片落在
-        // 另一个 gid 下就再也翻不到。
         scopeLoader: () => _groupChatScopes(scoped, groupId, channelId),
-        onOpenLegacy: () => openGroupWorkspaceLegacyBag(
-          context,
-          groupId: groupId,
-          title: title,
-        ),
       ),
     ),
   );
@@ -189,29 +178,15 @@ Future<List<PouchScope>> _groupChatScopes(
 }
 
 /// 群的 v2 目录视图（`workspaces/group_<gid>/`）：元数据与 `members/`。
+/// 打开群工作区（统一路由到 Pouch v4 `group:<gid>`）。
 Future<void> openGroupWorkspaceLegacyBag(
   BuildContext context, {
   required String groupId,
   String? title,
-}) async {
-  final ws = GroupWorkspaceService.instance;
-  // 旧 workspaces/ 目录视图仍按本机设备展示；群元数据已不再决定 home device。
-  final deviceId = await DeviceIdentity.deviceId();
-  if (!context.mounted) return;
-  await openStorageDirectoryInBrowser(
-    context,
-    space: StoreSpace.workspaces,
-    deviceId: deviceId,
-    path: ws.workspaceRoot(groupId),
-    title: title,
-  );
-}
+}) =>
+    openGroupWorkspaceBag(context, groupId: groupId, title: title);
 
-/// Push the storage browser at [space]/[path] on the device named in the URI.
-///
-/// [peerIdHint] is the pairing row for a peer agent when the URI device
-/// fingerprint is missing from local peer records (still open via that
-/// connection, using the peer's store fingerprint).
+/// 将旧式 `(space, path)` 目录跳转收敛到 Pouch v4 [PouchScopeBrowserScreen]。
 Future<void> openStorageDirectoryInBrowser(
   BuildContext context, {
   required String space,
@@ -220,33 +195,48 @@ Future<void> openStorageDirectoryInBrowser(
   String? peerIdHint,
   String? title,
 }) async {
-  var target = await StoreDeviceResolver.resolve(deviceId);
-  if (!target.isLocal &&
-      target.peerId == null &&
-      peerIdHint != null &&
-      peerIdHint.isNotEmpty) {
-    final peer = await PeerStorageService().getPeerById(peerIdHint);
-    if (peer != null) {
-      target = StoreDeviceTarget(
-        deviceId: peer.fingerprint,
-        isLocal: false,
-        peerId: peer.id,
-        displayName: peer.deviceName.isNotEmpty ? peer.deviceName : null,
-      );
+  final scoped = await StoreService.instance.scopeStoreOrNull();
+  if (!context.mounted) return;
+  if (scoped == null) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(AppLocalizations.of(context).storage_notPaired)),
+    );
+    return;
+  }
+  PouchScope targetScope = PouchScope.files;
+  var targetPath = path.trim().replaceAll(RegExp(r'^/+|/+$'), '');
+  if (space == StoreSpace.workspaces && targetPath.isNotEmpty) {
+    final mapped = GroupWorkspaceScopes.map(targetPath);
+    if (mapped != null) {
+      targetScope = mapped.scope;
+      targetPath = mapped.path;
+    } else {
+      final first = targetPath.split('/').first;
+      if (isValidPouchScopeId(first)) {
+        targetScope = PouchScope.group(first);
+        targetPath = targetPath.length > first.length + 1
+            ? targetPath.substring(first.length + 1)
+            : '';
+      }
+    }
+  } else if (space == StoreSpace.slips) {
+    targetScope = PouchScope.slipApp;
+  } else if ((space == StoreSpace.runtime || space == StoreSpace.cognition) &&
+      targetPath.isNotEmpty) {
+    final first = targetPath.split('/').first;
+    if (isValidPouchScopeId(first)) {
+      targetScope = PouchScope.agent(first);
+      targetPath = targetPath.length > first.length + 1
+          ? targetPath.substring(first.length + 1)
+          : '';
     }
   }
-  if (!context.mounted) return;
   await Navigator.of(context).push<void>(
     MaterialPageRoute<void>(
-      builder: (_) => StorageBrowserScreen(
-        deviceId: target.deviceId,
-        deviceName: target.displayName,
-        peerId: target.peerId,
-        readOnly: !target.isLocal,
-        preferLocalCache: false,
-        initialSpace: space,
-        initialPath: path.isEmpty ? null : path,
-        lockToInitialEntry: true,
+      builder: (_) => PouchScopeBrowserScreen(
+        store: scoped,
+        initialScope: targetScope,
+        initialPath: targetPath,
         title: title,
       ),
     ),

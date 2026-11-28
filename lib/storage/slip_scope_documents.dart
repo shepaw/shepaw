@@ -1,22 +1,21 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'host_pouch_documents.dart';
-import 'local_store.dart';
 import 'pouch_scope.dart';
 import 'pouch_scope_store.dart';
 import 'store_protocol.dart';
 
-/// 玉简的 v3 权威读写面（[G4]）：一条玉简一个 scope `slip:<id>`。
+/// 玉简的 Pouch v4 权威读写面（ADR-3 / ADR-5）：
 ///
-/// 落点（hub 的 `layout::slip_path` / `slip_file_path`）：
-/// - 记录：`slip:<id>` / `slip.json`
-/// - 附件：`slip:<id>` / `files/<file>`
+/// 统一收口到第一方系统应用 `app:com.shepaw.slip`：
+/// - 玉简记录：`records(collection = "slips", record_id = <id>)`（1 次 RPC 返回全部列表，
+///   消灭 N+1 全盘扫描）；
+/// - 玉简附件：`entries` 路径 `data/slips/<id>/files/<file>`。
 ///
-/// 调用方仍按 v2 的 slips 分区相对路径说话（`<id>.json`、
-/// `<id>/files/<file>`）：映射只在这一层做，所以 JadeSlipService 的读改写
-/// 逻辑和已有记录里的 path 字段都不用动。地址经 uri() 出，是 v3 三段式
-/// （`pouch://<pouch_id>/slip:<id>/files/<file>`）。
+/// 对上层仍保持 `HostPouchDocuments` 相对路径契约（`<id>.json`、`<id>/files/<file>`），
+/// `JadeSlipService` 无需改动业务逻辑。
 class SlipScopeDocuments implements HostPouchDocuments {
   SlipScopeDocuments({
     required PouchScopeStore store,
@@ -25,47 +24,61 @@ class SlipScopeDocuments implements HostPouchDocuments {
   })  : _store = store,
         _cacheLimit = cacheEntries;
 
+  static const collection = 'slips';
+
   final PouchScopeStore _store;
   final int _cacheLimit;
 
-  /// 最近读过的记录（相对路径 → 字节）。
-  ///
-  /// 列表是「先列 scope 再读每条记录」：读到的字节顺手留着，紧接着的
-  /// `read` 不必再走一趟帧。任何写入/删除都清空（内容可能已变）。
+  /// 最近读过的记录或附件（相对路径 → 字节）。
   final Map<String, Uint8List> _cache = <String, Uint8List>{};
 
-  /// 权威副本所在设备（v3 里只作为玉简记录里的 device_id 元数据）。
   @override
   final String deviceId;
 
   @override
   String uri(String space, String path) {
     final target = _target(space, path);
-    return _store.uriFor(target.scope, target.path).format();
+    if (target.isRecord) {
+      return _store
+          .uriFor(PouchScope.slipApp, 'records/$collection/${target.slipId}')
+          .format();
+    }
+    return _store.uriFor(PouchScope.slipApp, target.entryPath!).format();
   }
 
   @override
   Future<List<StoreEntry>> list(String space, {String? prefix}) async {
     _requireSlips(space);
-    final scopes = await _store.scopes('slip:');
+    final trimmedPrefix = (prefix ?? '').replaceFirst(RegExp(r'^/+'), '');
     final out = <StoreEntry>[];
-    for (final scopeId in scopes) {
-      final slipId = scopeId.substring('slip:'.length);
-      if (slipId.isEmpty) continue;
-      final rel = '$slipId.json';
-      final trimmedPrefix = (prefix ?? '').replaceFirst(RegExp(r'^/+'), '');
-      if (trimmedPrefix.isNotEmpty && !rel.startsWith(trimmedPrefix)) {
-        continue;
+    String? cursor;
+    do {
+      final page = await _store.recordQuery(
+        PouchScope.slipApp,
+        collection,
+        limit: 200,
+        cursor: cursor,
+      );
+      for (final rec in page.records) {
+        final slipId = rec.recordId.trim();
+        if (slipId.isEmpty) continue;
+        final rel = '$slipId.json';
+        if (trimmedPrefix.isNotEmpty && !rel.startsWith(trimmedPrefix)) {
+          continue;
+        }
+        final encoded = Uint8List.fromList(utf8.encode(jsonEncode(rec.bodyJson)));
+        _remember(rel, encoded);
+        out.add(StoreEntry(
+          path: rel,
+          size: encoded.length,
+          sha256: '',
+          mtimeMs: rec.updatedMs,
+          title: rec.title,
+          version: rec.version,
+        ));
       }
-      final bytes = await _readRecord(PouchScope.slip(slipId));
-      if (bytes == null) continue;
-      out.add(StoreEntry(
-        path: rel,
-        size: bytes.length,
-        sha256: '',
-        mtimeMs: 0,
-      ));
-    }
+      cursor = page.nextCursor;
+    } while (cursor != null && cursor.isNotEmpty);
     out.sort((a, b) => a.path.compareTo(b.path));
     return out;
   }
@@ -78,11 +91,27 @@ class SlipScopeDocuments implements HostPouchDocuments {
     int? knownSize,
   }) async {
     final target = _target(space, path);
-    final cached = _cache[path];
+    final key = path.replaceFirst(RegExp(r'^/+'), '').trim();
+    final cached = _cache[key];
     if (cached != null) return cached;
-    final bytes = await _store.read(target.scope, target.path);
+    if (target.isRecord) {
+      final rec = await _store.recordGet(
+        PouchScope.slipApp,
+        collection,
+        target.slipId,
+      );
+      if (rec == null) return null;
+      final bytes = Uint8List.fromList(utf8.encode(jsonEncode(rec.bodyJson)));
+      _remember(key, bytes);
+      return bytes;
+    }
+    final bytes = await _store.read(
+      PouchScope.slipApp,
+      target.entryPath!,
+      knownSha256: knownHash,
+    );
     if (bytes == null) return null;
-    _remember(path, bytes);
+    _remember(key, bytes);
     return bytes;
   }
 
@@ -91,21 +120,43 @@ class SlipScopeDocuments implements HostPouchDocuments {
     _cache.remove(path.replaceFirst(RegExp(r'^/+'), '').trim());
   }
 
-  /// 写一份文档：先读当前版本再写（v3 的 `put` 必须声明期望版本）。
-  ///
-  /// 帧里带的是刚读到的 `expected_version`：真被别人改过就当冲突报错，
-  /// 不静默覆盖。文件本来不存在时按新建（`Missing`）写。
   @override
   Future<void> writeBytes(String space, String path, Uint8List bytes) async {
     final target = _target(space, path);
-    final current = await _store.meta(target.scope, target.path);
+    final key = path.replaceFirst(RegExp(r'^/+'), '').trim();
+    if (target.isRecord) {
+      final decoded = jsonDecode(utf8.decode(bytes));
+      final map = decoded is Map ? decoded : const <String, dynamic>{};
+      final title = (map['title'] as String?)?.trim() ?? '';
+      final status = (map['status'] as String?)?.trim() ?? 'open';
+      final updatedAt = (map['updated_at'] as num?)?.toInt();
+      final existing = await _store.recordGet(
+        PouchScope.slipApp,
+        collection,
+        target.slipId,
+      );
+      await _store.recordPut(
+        PouchScope.slipApp,
+        collection,
+        target.slipId,
+        decoded as Object,
+        expectedVersion: existing?.version ?? 0,
+        status: status,
+        title: title,
+        sortKey: updatedAt,
+      );
+      _cache.remove(key);
+      return;
+    }
+    final current = await _store.meta(PouchScope.slipApp, target.entryPath!);
     await _store.write(
-      target.scope,
-      target.path,
+      PouchScope.slipApp,
+      target.entryPath!,
       bytes,
-      expectedVersion: current?.version,
+      expectedVersion: current?.version ?? 0,
+      pouchClass: PouchClass.blob,
     );
-    _cache.remove(path);
+    _cache.remove(key);
   }
 
   @override
@@ -118,25 +169,44 @@ class SlipScopeDocuments implements HostPouchDocuments {
   @override
   Future<void> delete(String space, String path, {bool folder = false}) async {
     final target = _target(space, path);
-    if (!folder) {
+    final key = path.replaceFirst(RegExp(r'^/+'), '').trim();
+    if (target.isRecord) {
       try {
-        await _store.delete(target.scope, target.path);
+        await _store.recordDelete(
+          PouchScope.slipApp,
+          collection,
+          target.slipId,
+        );
       } on StoreException catch (e) {
         if (e.code != StoreError.notFound) rethrow;
       }
-      _cache.remove(path);
+      _cache.remove(key);
       return;
     }
-    // 目录删除：先按前缀列这一层，再逐个删。玉简只在清附件时用得到。
-    final children = await _store.listChildren(target.scope, path: target.path);
+    final entryPath = target.entryPath!;
+    if (!folder) {
+      try {
+        await _store.delete(PouchScope.slipApp, entryPath);
+      } on StoreException catch (e) {
+        if (e.code != StoreError.notFound) rethrow;
+      }
+      _cache.remove(key);
+      return;
+    }
+    final children = await _store.listChildren(
+      PouchScope.slipApp,
+      path: entryPath,
+    );
     for (final child in children) {
-      await _store.delete(target.scope, child.path);
+      await _store.delete(PouchScope.slipApp, child.path);
       _cache.remove(child.path);
     }
   }
 
-  /// `slips` 分区相对路径 → `(scope, scope 内路径)`。
-  ({PouchScope scope, String path}) _target(String space, String path) {
+  ({bool isRecord, String slipId, String? entryPath}) _target(
+    String space,
+    String path,
+  ) {
     _requireSlips(space);
     final rel = path.replaceFirst(RegExp(r'^/+'), '').trim();
     if (rel.isEmpty) {
@@ -144,20 +214,22 @@ class SlipScopeDocuments implements HostPouchDocuments {
     }
     final slash = rel.indexOf('/');
     if (slash < 0) {
-      // 记录：`<id>.json`
       if (!rel.endsWith('.json') || rel.length <= '.json'.length) {
         throw ArgumentError('not a jade slip record: $path');
       }
       final id = rel.substring(0, rel.length - '.json'.length);
-      return (scope: PouchScope.slip(id), path: 'slip.json');
+      return (isRecord: true, slipId: id, entryPath: null);
     }
-    // 附件：`<id>/files/<file>`
     final id = rel.substring(0, slash);
     final rest = rel.substring(slash + 1);
     if (!rest.startsWith('files/')) {
       throw ArgumentError('not a jade slip attachment: $path');
     }
-    return (scope: PouchScope.slip(id), path: rest);
+    return (
+      isRecord: false,
+      slipId: id,
+      entryPath: 'data/slips/$id/$rest',
+    );
   }
 
   void _requireSlips(String space) {
@@ -166,20 +238,9 @@ class SlipScopeDocuments implements HostPouchDocuments {
     }
   }
 
-  Future<Uint8List?> _readRecord(PouchScope scope) async {
-    final rel = '${scope.ownerId}.json';
-    final cached = _cache[rel];
-    if (cached != null) return cached;
-    final bytes = await _store.read(scope, 'slip.json');
-    if (bytes == null) return null;
-    _remember(rel, bytes);
-    return bytes;
-  }
-
-  void _remember(String path, Uint8List bytes) {
-    if (_cacheLimit <= 0) return;
-    _cache.remove(path);
-    _cache[path] = bytes;
+  void _remember(String key, Uint8List bytes) {
+    _cache.remove(key);
+    _cache[key] = bytes;
     while (_cache.length > _cacheLimit) {
       _cache.remove(_cache.keys.first);
     }

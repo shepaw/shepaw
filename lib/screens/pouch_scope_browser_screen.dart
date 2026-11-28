@@ -13,7 +13,6 @@ import '../utils/layout_utils.dart';
 import '../services/store_open_service.dart';
 import '../widgets/storage/store_file_list_avatar.dart';
 import '../storage/group_shared_files.dart';
-import '../storage/local_store.dart';
 import '../storage/pouch_attachment_names.dart';
 import '../storage/pouch_scope.dart';
 import '../storage/pouch_scope_label.dart';
@@ -47,7 +46,6 @@ class PouchScopeBrowserScreen extends StatefulWidget {
     this.initialScope,
     this.lockToInitialScope = false,
     this.initialPath = '',
-    this.onOpenLegacy,
     this.sharedFiles,
     this.scopeFilter,
     this.pickForAttachment = false,
@@ -86,11 +84,6 @@ class PouchScopeBrowserScreen extends StatefulWidget {
   /// 配合 [initialScope] 的起始路径。
   final String initialPath;
 
-  /// 「旧数据（space 目录）」入口：给调用方决定怎么退回 v2 的浏览页。
-  ///
-  /// 为 null 时不显示这一项（例如群会话里没有可退的地方）。
-  final VoidCallback? onOpenLegacy;
-
   /// 群共享面的写入口；null 时用 [GroupSharedFiles.resolve]。
   ///
   /// 共享文件的读写都走它（`files/` 前缀、版本号在那里统一处理），
@@ -116,12 +109,10 @@ class PouchScopeBrowserScreen extends StatefulWidget {
   static String uploadDirFor(PouchScope scope, String currentPath) {
     final path = currentPath.trim().replaceAll(RegExp(r'^/+|/+$'), '');
     if (path.isNotEmpty) return path;
-    return switch (scope.kind) {
-      PouchScopeKind.slip => 'files',
-      PouchScopeKind.session => 'attachments',
-      PouchScopeKind.agent => 'files/attachments',
-      _ => '',
-    };
+    if (scope.isSession) return 'attachments';
+    if (scope.isAgent) return 'files/attachments';
+    if (scope.isGroup) return GroupSharedFiles.filesDir;
+    return '';
   }
 
   @override
@@ -278,10 +269,12 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     String? failure;
     String? activePouchId;
     try {
-      // hub 按前缀列 scope（op=scopes）：固定四个之外，agent/group/skill/
-      // instruction/slip 的 id 都从袋子里来，不再靠本地库猜。
       final store = await _store();
       activePouchId = store.pouchId;
+      // 联网时后台消费 changes.pull 追平本地只读镜像，不阻塞首屏。
+      unawaited(store.syncMirror().catchError(
+            (_) => (appliedRows: 0, headSeq: 0, epochReset: false),
+          ));
       final ids = await store.scopes('');
       for (final id in ids) {
         final parsed = PouchScope.tryParse(id);
@@ -317,17 +310,9 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     }
   }
 
-  /// 顶层只列「可以直接点进去看文件」的 scope：
-  /// 固定四个 + agent 根 + 群根 + 群共享 + 技能/指令/玉简。
-  /// 会话、任务、成员这些由各自的功能入口进（群会话面板、任务页），
-  /// 否则群一多顶层就被会话淹没。
-  bool _listedAtTop(PouchScope scope) => switch (scope.kind) {
-        PouchScopeKind.session ||
-        PouchScopeKind.task ||
-        PouchScopeKind.member =>
-          false,
-        _ => true,
-      };
+  /// 顶层只列一级根 scope（固定分区 + agent 根 + 群根 + 工作流实例 + 应用沙箱）；
+  /// 会话等二级子 scope 由各自业务入口进入，避免顶层被海量会话淹没。
+  bool _listedAtTop(PouchScope scope) => !scope.isSubScope;
 
   Future<PouchScopeStore> _store() async {
     final injected = widget.store;
@@ -594,13 +579,20 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     await _openScope(scope, path: _path);
   }
 
-  /// 写一份文件：群共享面只有 [GroupSharedFiles] 一个入口，其余直接写 scope。
+  bool _isGroupSharedPath(PouchScope scope, String path) {
+    if (!scope.isGroup || scope.isSubScope) return false;
+    final norm = path.trim().replaceAll(RegExp(r'^/+'), '');
+    return norm == GroupSharedFiles.filesDir ||
+        norm.startsWith('${GroupSharedFiles.filesDir}/');
+  }
+
+  /// 写一份文件：群共享目录走 [GroupSharedFiles]，其余直接写 scope。
   Future<void> _writeBytes(
     PouchScope scope,
     String path,
     Uint8List bytes,
   ) async {
-    if (scope.kind == PouchScopeKind.shared) {
+    if (_isGroupSharedPath(scope, path)) {
       await (await _shared()).write(scope.ownerId, path, bytes);
       return;
     }
@@ -694,7 +686,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     try {
       for (final path in paths) {
         try {
-          if (scope.kind == PouchScopeKind.shared) {
+          if (_isGroupSharedPath(scope, path)) {
             await (await _shared()).delete(scope.ownerId, path);
           } else {
             await (await _store()).delete(scope, path);
@@ -874,25 +866,97 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
         onPressed: () => _openSearch(scope),
       );
 
-  /// 在**当前 scope** 内按文件名搜索（含聊天附件的原始文件名）。
-  ///
-  /// 走 v3 的扁平 `list`；不跨 scope，也不回落到 v2 的 space/device 搜索。
+  /// 在当前 scope 内搜索或切换「全袋召回」（Rust Hub `recall.search` + 离线镜像兜底）。
   Future<void> _openSearch(PouchScope scope) async {
     final l10n = AppLocalizations.of(context);
-    final picked = await showSearch<StoreEntry?>(
+    final store = await _store();
+    if (!mounted) return;
+    final selection = await showSearch<PouchSearchSelection?>(
       context: context,
       delegate: PouchScopeSearchDelegate(
         hint: l10n.storage_browserSearchHint,
+        scopeLabel: _scopeTitle(scope),
         nameOf: (entry) => _fileName(l10n, scope, entry),
         search: (query) => _searchScope(scope, query),
+        globalRecall: widget.lockToInitialScope
+            ? null
+            : (query) => store.recallSearch(
+                  PouchRecallQuery(query: query, limit: 50),
+                ),
       ),
     );
-    if (!mounted || picked == null) return;
-    if (widget.pickForAttachment) {
-      await _togglePicked(scope, picked);
-    } else {
-      await _openFile(scope, picked);
+    if (!mounted || selection == null) return;
+    final picked = selection.entry;
+    if (picked != null) {
+      if (widget.pickForAttachment) {
+        await _togglePicked(scope, picked);
+      } else {
+        await _openFile(scope, picked);
+      }
+      return;
     }
+    final hit = selection.recallHit;
+    if (hit == null) return;
+    if (hit.isRecord) {
+      await _showRecallRecordDialog(store, hit);
+      return;
+    }
+    final targetScope = PouchScope.tryParse(hit.scope) ?? scope;
+    final entry = StoreEntry(
+      path: hit.pathOrKey,
+      size: 0,
+      sha256: '',
+      mtimeMs: hit.mtimeMs,
+      title: hit.title,
+      uri: hit.uri,
+    );
+    if (widget.pickForAttachment) {
+      await _togglePicked(targetScope, entry);
+    } else {
+      await _openFile(targetScope, entry);
+    }
+  }
+
+  Future<void> _showRecallRecordDialog(
+    PouchScopeStore store,
+    PouchRecallHit hit,
+  ) async {
+    String body = hit.summary ?? hit.snippet;
+    try {
+      final summary = await store.recallSummary(hit.uri);
+      if (summary.summary.isNotEmpty) {
+        body = summary.summary;
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    final scopeTitle =
+        PouchScope.tryParse(hit.scope)?.displayName ?? hit.scope;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(hit.title.isNotEmpty ? hit.title : hit.pathOrKey),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '$scopeTitle · ${hit.pathOrKey}',
+                style: Theme.of(ctx).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              SelectableText(body.isNotEmpty ? body : hit.uri),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<List<StoreEntry>> _searchScope(
@@ -1284,14 +1348,15 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   String _scopeTitle(PouchScope scope) {
     final title = _scopeLabels[scope.id]?.title.trim();
     if (title != null && title.isNotEmpty) return title;
-    // 技能 / 指令 / 应用的 ownerId 本身就是可读名字（`writer`、
-    // `com.example.app`），保留；其余种类只给种类名，不摆原始 id。
-    return switch (scope.kind) {
-      PouchScopeKind.skill ||
-      PouchScopeKind.instruction ||
-      PouchScopeKind.app =>
-        '${scope.kind.label} ${scope.ownerId}',
-      _ => scope.kind.label,
+    if (scope.isSystem || scope.isFiles || scope.isApp) {
+      return scope.displayName;
+    }
+    if (scope.isSession) return '会话';
+    return switch (scope.rootDomain) {
+      'group' => '群',
+      'agent' => '助手',
+      'flow' => '工作流',
+      _ => scope.displayName,
     };
   }
 
@@ -1299,19 +1364,11 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   String? _scopeSubtitle(AppLocalizations l10n, PouchScope scope) {
     final subtitle = _scopeLabels[scope.id]?.subtitle?.trim();
     if (subtitle != null && subtitle.isNotEmpty) return subtitle;
-    // 名称还在解析：先别挂「未同步」的提示，避免首屏闪一下错误状态。
     if (_pendingScopeLabels.contains(scope.id)) return null;
-    return switch (scope.kind) {
-      PouchScopeKind.pouch ||
-      PouchScopeKind.system ||
-      PouchScopeKind.public ||
-      PouchScopeKind.files ||
-      PouchScopeKind.skill ||
-      PouchScopeKind.instruction ||
-      PouchScopeKind.app =>
-        null,
-      _ => l10n.storage_scopeNameUnknown,
-    };
+    if (scope.isSystem || scope.isFiles || scope.isApp) {
+      return null;
+    }
+    return l10n.storage_scopeNameUnknown;
   }
 
   Widget? _scopeSubtitleText(AppLocalizations l10n, PouchScope scope) {
@@ -1341,16 +1398,6 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
           onTap: () => _selectNav(_FilesNav.all),
         ),
         ..._manageEntries(l10n),
-        if (widget.onOpenLegacy != null) ...[
-          const Divider(height: 24),
-          ListTile(
-            leading: const Icon(Icons.inventory_2_outlined),
-            title: Text(l10n.storage_legacyData),
-            subtitle: Text(l10n.storage_legacyDataSub),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: widget.onOpenLegacy,
-          ),
-        ],
       ],
     );
   }
@@ -1633,9 +1680,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(
-              group.family == PouchScopeFamily.flow
-                  ? '${group.subtitle}\n${flowScopeCountsLabel(group.scopes)}'
-                  : group.subtitle,
+              group.subtitle,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
@@ -1643,15 +1688,12 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
           ),
           for (final scope in group.scopes)
             Padding(
-              // 工作流三层按 模板 → 实例 → 运行 缩进，别把运行平铺在顶层。
               padding: EdgeInsets.only(
-                left: group.family == PouchScopeFamily.flow
-                    ? 16.0 * scope.flowDepth
-                    : 0,
+                left: scope.isSubScope ? 16.0 : 0,
               ),
               child: ListTile(
                 selected: _scope?.id == scope.id,
-                leading: Icon(_iconFor(scope.kind)),
+                leading: Icon(_iconFor(scope)),
                 title: Text(_scopeTitle(scope)),
                 subtitle: _scopeSubtitleText(l10n, scope),
                 trailing: const Icon(Icons.chevron_right),
@@ -1660,16 +1702,6 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
             ),
         ],
         ..._manageEntries(l10n),
-        if (widget.onOpenLegacy != null) ...[
-          const Divider(height: 24),
-          ListTile(
-            leading: const Icon(Icons.inventory_2_outlined),
-            title: Text(l10n.storage_legacyData),
-            subtitle: Text(l10n.storage_legacyDataSub),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: widget.onOpenLegacy,
-          ),
-        ],
       ],
     );
   }
@@ -2045,25 +2077,26 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     return '${t.month}/${t.day} $time';
   }
 
-  IconData _iconFor(PouchScopeKind kind) => switch (kind) {
-        PouchScopeKind.pouch => Icons.inventory_2_outlined,
-        PouchScopeKind.system => Icons.settings_outlined,
-        PouchScopeKind.public => Icons.public,
-        PouchScopeKind.files => Icons.folder_outlined,
-        PouchScopeKind.group => Icons.groups_outlined,
-        PouchScopeKind.shared => Icons.folder_shared_outlined,
-        PouchScopeKind.member => Icons.person_outline,
-        PouchScopeKind.session => Icons.forum_outlined,
-        PouchScopeKind.task => Icons.task_alt_outlined,
-        PouchScopeKind.agent => Icons.smart_toy_outlined,
-        PouchScopeKind.skill => Icons.auto_awesome_outlined,
-        PouchScopeKind.instruction => Icons.menu_book_outlined,
-        PouchScopeKind.slip => Icons.sticky_note_2_outlined,
-        PouchScopeKind.flow => Icons.account_tree_outlined,
-        PouchScopeKind.instance => Icons.layers_outlined,
-        PouchScopeKind.run => Icons.play_arrow_outlined,
-        PouchScopeKind.app => Icons.apps_outlined,
+  IconData _iconFor(PouchScope scope) {
+    if (scope.isSystem) return Icons.settings_outlined;
+    if (scope.isFiles) return Icons.folder_outlined;
+    if (scope.isSession) return Icons.forum_outlined;
+    if (scope.isApp) {
+      return switch (scope.ownerId) {
+        'com.shepaw.slip' => Icons.sticky_note_2_outlined,
+        'com.shepaw.instruction' => Icons.menu_book_outlined,
+        'com.shepaw.skill' => Icons.auto_awesome_outlined,
+        'com.shepaw.flow' => Icons.account_tree_outlined,
+        _ => Icons.apps_outlined,
       };
+    }
+    return switch (scope.rootDomain) {
+      'group' => Icons.groups_outlined,
+      'agent' => Icons.smart_toy_outlined,
+      'flow' => Icons.account_tree_outlined,
+      _ => Icons.inventory_2_outlined,
+    };
+  }
 
   String _formatSize(int bytes) {
     if (bytes < 1024) return '$bytes B';

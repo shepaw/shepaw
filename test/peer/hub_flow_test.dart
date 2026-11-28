@@ -477,7 +477,7 @@ void designModelTests() {
     expect(run!.flowId, fid);
     expect(run.instanceId, iid);
     expect(run.instanceScope, 'flow:$fid:instance:$iid');
-    expect(run.runScope, 'flow:$fid:instance:$iid:run:$rid');
+    expect(run.runScope, 'flow:$iid');
     // 旧主机只给 ctx.host 里的 fid/iid 时也能补出坐标。
     final legacy = FlowRunView.fromResponse({
       'success': true,
@@ -488,6 +488,6 @@ void designModelTests() {
         'host': {'flow_id': fid, 'instance_id': iid}
       },
     });
-    expect(legacy?.instanceScope, 'flow:$fid:instance:$iid');
+    expect(legacy?.instanceScope, 'flow:$iid');
   });
 }

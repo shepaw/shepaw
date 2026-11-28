@@ -105,18 +105,18 @@ void main() {
   });
 
   group('GroupWorkspaceScopes', () {
-    test('shared/<rel> 挂到 group:<gid>:shared', () {
+    test('shared/<rel> 拍平到 group:<gid>/shared/<rel>', () {
       final target = GroupWorkspaceScopes.map('$groupId/shared/memory/latest.md');
       expect(target, isNotNull);
-      expect(target!.scope, PouchScope.groupShared(groupId));
-      expect(target.path, 'memory/latest.md');
+      expect(target!.scope, PouchScope.group(groupId));
+      expect(target.path, 'shared/memory/latest.md');
     });
 
-    test('members/<aid>/<rel> 挂到 group:<gid>:member:<aid>', () {
+    test('members/<aid>/<rel> 拍平到 group:<gid>/members/<aid>/<rel>', () {
       final target = GroupWorkspaceScopes.map('$groupId/members/a1/x.md');
       expect(target, isNotNull);
-      expect(target!.scope, PouchScope.groupMember(groupId, 'a1'));
-      expect(target.path, 'x.md');
+      expect(target!.scope, PouchScope.group(groupId));
+      expect(target.path, 'members/a1/x.md');
     });
 
     test('group-workspace.json 暂不映射（仍是 v2）', () {
@@ -160,10 +160,10 @@ void main() {
       );
 
       expect(transport.writes.map((w) => '${w.scope}/${w.path}'), [
-        'group:$groupId:shared/memory/s1.md',
-        'group:$groupId:shared/memory/latest.md',
+        'group:$groupId/shared/memory/s1.md',
+        'group:$groupId/shared/memory/latest.md',
       ]);
-      expect(uri, 'pouch://$pouchId/group:$groupId:shared/memory/latest.md');
+      expect(uri, 'pouch://$pouchId/group:$groupId/shared/memory/latest.md');
       expect(
         GroupWorkspaceService.instance.readSharedMemoryLatest(groupId),
         completion('round done'),
@@ -179,15 +179,15 @@ void main() {
       );
 
       expect(transport.writes.map((w) => '${w.scope}/${w.path}'), [
-        'group:$groupId:member:agent-a/notes/report.md',
+        'group:$groupId/members/agent-a/notes/report.md',
       ]);
       expect(
         uri,
-        'pouch://$pouchId/group:$groupId:member:agent-a/notes/report.md',
+        'pouch://$pouchId/group:$groupId/members/agent-a/notes/report.md',
       );
       expect(
         utf8.decode(
-          transport.files['group:$groupId:member:agent-a/notes/report.md']!,
+          transport.files['group:$groupId/members/agent-a/notes/report.md']!,
         ),
         'mine',
       );
@@ -214,11 +214,11 @@ void main() {
       expect(result!['group'], groupId);
       expect(
         result!['uri'],
-        'pouch://$pouchId/group:$groupId:member:agent-a/report.md',
+        'pouch://$pouchId/group:$groupId/members/agent-a/report.md',
       );
       expect(
         utf8.decode(
-          transport.files['group:$groupId:member:agent-a/report.md']!,
+          transport.files['group:$groupId/members/agent-a/report.md']!,
         ),
         '成员产物',
       );
@@ -235,11 +235,11 @@ void main() {
       expect(uris, isNotNull);
       expect(
         uris!.jsonUri,
-        'pouch://$pouchId/group:$groupId:shared/handoffs/h1.json',
+        'pouch://$pouchId/group:$groupId/shared/handoffs/h1.json',
       );
       expect(
         uris.mdUri,
-        'pouch://$pouchId/group:$groupId:shared/handoffs/h1.md',
+        'pouch://$pouchId/group:$groupId/shared/handoffs/h1.md',
       );
     });
 
@@ -249,7 +249,7 @@ void main() {
         relPath: GroupWorkspaceService.instance
             .taskJsonRelPath(groupId, 'orch1'),
       );
-      expect(uri, contains('group:$groupId:shared/tasks/orch1/task.json'));
+      expect(uri, contains('group:$groupId/shared/tasks/orch1/task.json'));
       expect(uri, startsWith('pouch://$pouchId/'));
     });
 
@@ -270,7 +270,7 @@ void main() {
       expect(written, isNotNull);
       expect(
         written!.uri,
-        'pouch://$pouchId/group:$groupId:shared/tasks/orch2/requirement.md',
+        'pouch://$pouchId/group:$groupId/shared/tasks/orch2/requirement.md',
       );
       expect(written.task.requirementUri, written.uri);
       expect(
@@ -297,8 +297,8 @@ void main() {
       );
 
       expect(transport.writes.map((w) => '${w.scope}/${w.path}'), [
-        'group:$groupId:shared/orchestration/s1/events/000002.json',
-        'group:$groupId:shared/orchestration/s1/events/000001.json',
+        'group:$groupId/shared/orchestration/s1/events/000002.json',
+        'group:$groupId/shared/orchestration/s1/events/000001.json',
       ]);
       final logs = await GroupWorkspaceService.instance.readEventLogs(
         groupId: groupId,
@@ -342,8 +342,8 @@ void main() {
 
       expect(
         await StoreService.instance.readScope(
-          PouchScope.groupShared(groupId),
-          'memory/latest.md',
+          PouchScope.group(groupId),
+          'shared/memory/latest.md',
         ),
         isNull,
         reason: '袋子里还没有这份文件',

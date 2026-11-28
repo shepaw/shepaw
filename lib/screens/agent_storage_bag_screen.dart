@@ -10,13 +10,11 @@ import '../services/logger_service.dart';
 import '../storage/device_identity.dart';
 import '../storage/memory_paths.dart';
 import '../storage/pouch_scope.dart';
-import '../storage/runtime_paths.dart';
 import '../storage/store_protocol.dart';
 import '../storage/store_service.dart';
 import '../storage/workspace_binding_service.dart';
 import '../theme/app_theme.dart';
 import 'pouch_scope_browser_screen.dart';
-import 'storage_browser_screen.dart';
 
 /// 会话面板里的 agent 专属储物袋。
 ///
@@ -50,9 +48,7 @@ class _AgentStorageBagScreenState extends State<AgentStorageBagScreen> {
 
   bool _loading = true;
   String? _error;
-  String _deviceId = '';
   String _ownerId = '';
-  bool _preferLocalCache = false;
   List<String> _workspaceIds = const [];
   bool _hasLegacyMemory = false;
 
@@ -80,9 +76,7 @@ class _AgentStorageBagScreenState extends State<AgentStorageBagScreen> {
       );
       if (!mounted) return;
       setState(() {
-        _deviceId = placed.deviceId;
         _ownerId = placed.ownerId;
-        _preferLocalCache = placed.preferLocalCache;
         _workspaceIds = workspaces;
         _hasLegacyMemory = legacy;
         _loading = false;
@@ -181,11 +175,6 @@ class _AgentStorageBagScreenState extends State<AgentStorageBagScreen> {
               candidate.id == scope.id ||
               candidate.id.startsWith('${scope.id}:'),
           scopeLoader: () => _agentScopes(scopeOwner),
-          onOpenLegacy: () => _openSpace(
-            space: StoreSpace.runtime,
-            path: RuntimePaths.runtimeRoot(owner),
-            title: title,
-          ),
         ),
       ),
     );
@@ -207,20 +196,12 @@ class _AgentStorageBagScreenState extends State<AgentStorageBagScreen> {
     }
   }
 
-  void _openSpace({
-    required String space,
-    required String path,
-    required String title,
-  }) {
+  void _openGroupScope(String groupId, String title) {
+    final scope = PouchScope.tryParse('group:$groupId') ?? PouchScope.files;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => StorageBrowserScreen(
-          deviceId: _deviceId.isNotEmpty ? _deviceId : null,
-          preferLocalCache: _preferLocalCache,
-          readOnly: _preferLocalCache,
-          initialSpace: space,
-          initialPath: path,
-          lockToInitialEntry: true,
+        builder: (_) => PouchScopeBrowserScreen(
+          initialScope: scope,
           title: '${widget.displayName} · $title',
         ),
       ),
@@ -301,34 +282,20 @@ class _AgentStorageBagScreenState extends State<AgentStorageBagScreen> {
             icon: Icons.psychology_outlined,
             title: l10n.storage_spaceCognition,
             subtitle: l10n.agentBag_cognitionHint,
-            onTap: _preferLocalCache
-                // Peer agent 的数据在对方设备的袋子里，这里仍看本机缓存。
-                ? () => _openSpace(
-                      space: StoreSpace.cognition,
-                      path: MemoryPaths.agentRoot(owner),
-                      title: l10n.storage_spaceCognition,
-                    )
-                : () => _openAgentScope(
-                      owner,
-                      title: l10n.storage_spaceCognition,
-                    ),
+            onTap: () => _openAgentScope(
+              owner,
+              title: l10n.storage_spaceCognition,
+            ),
           ),
           _spaceRow(
             icon: Icons.build_outlined,
             title: l10n.storage_spaceTools,
             subtitle: l10n.agentBag_toolsHint,
-            onTap: _preferLocalCache
-                ? () => _openSpace(
-                      space: StoreSpace.tools,
-                      path:
-                          '${StoreSpace.toolsAgentsDir}/${RuntimePaths.sanitizeSegment(owner)}',
-                      title: l10n.storage_spaceTools,
-                    )
-                : () => _openAgentScope(
-                      owner,
-                      title: l10n.storage_spaceTools,
-                      initialPath: StoreSpace.agentToolsDir,
-                    ),
+            onTap: () => _openAgentScope(
+              owner,
+              title: l10n.storage_spaceTools,
+              initialPath: StoreSpace.agentToolsDir,
+            ),
           ),
           ..._workspaceRows(l10n),
           if (_hasLegacyMemory)
@@ -336,10 +303,10 @@ class _AgentStorageBagScreenState extends State<AgentStorageBagScreen> {
               icon: Icons.history,
               title: l10n.agentBag_legacyMemory,
               subtitle: l10n.agentBag_legacyMemoryHint,
-              onTap: () => _openSpace(
-                space: StoreSpace.memory,
-                path: MemoryPaths.agentRoot(owner),
+              onTap: () => _openAgentScope(
+                owner,
                 title: l10n.agentBag_legacyMemory,
+                initialPath: 'memory',
               ),
             ),
           const SizedBox(height: 24),
@@ -365,11 +332,7 @@ class _AgentStorageBagScreenState extends State<AgentStorageBagScreen> {
           title: _workspaceIds.length == 1 ? l10n.storage_spaceWorkspaces : id,
           subtitle:
               _workspaceIds.length == 1 ? id : l10n.storage_spaceWorkspaces,
-          onTap: () => _openSpace(
-            space: StoreSpace.workspaces,
-            path: id,
-            title: l10n.storage_spaceWorkspaces,
-          ),
+          onTap: () => _openGroupScope(id, l10n.storage_spaceWorkspaces),
         ),
     ];
   }

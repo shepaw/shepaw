@@ -325,7 +325,7 @@ void main() {
     expect(frame['op'], 'scopes');
     expect(frame['pouch_id'], 'p1');
     expect(frame['prefix'], 'slip:');
-    expect(frame['v'], 2);
+    expect(frame['v'], 4);
 
     final transport = _FakeTransport()..scopeIds = ['slip:sl_1', 'slip:sl_2'];
     final store = PouchScopeStore(transport: transport, pouchId: 'p1');
@@ -345,8 +345,8 @@ void main() {
     final transport = _FakeTransport();
     final store = PouchScopeStore(transport: transport, pouchId: 'p1');
     await store.write(
-      PouchScope.slip('sl_1'),
-      'slip.json',
+      PouchScope.slipApp,
+      'data/slips/sl_1/files/note.txt',
       Uint8List.fromList([1]),
       expectedVersion: 7,
     );
@@ -356,20 +356,27 @@ void main() {
   test('meta 把版本号带出来；不存在返回 null', () async {
     final transport = _FakeTransport()
       ..metaEntry = const PouchFileMeta(
-        path: 'slip.json',
+        path: 'data/slips/sl_1/files/note.txt',
         size: 3,
         version: 4,
         mtimeMs: 99,
       );
     final store = PouchScopeStore(transport: transport, pouchId: 'p1');
-    final meta = await store.meta(PouchScope.slip('sl_1'), 'slip.json');
+    final meta =
+        await store.meta(PouchScope.slipApp, 'data/slips/sl_1/files/note.txt');
     expect(meta?.version, 4);
     expect(meta?.size, 3);
     expect(transport.calls.single['op'], 'meta');
 
     final missing = _FakeTransport();
     final emptyStore = PouchScopeStore(transport: missing, pouchId: 'p1');
-    expect(await emptyStore.meta(PouchScope.slip('sl_1'), 'slip.json'), isNull);
+    expect(
+      await emptyStore.meta(
+        PouchScope.slipApp,
+        'data/slips/sl_1/files/note.txt',
+      ),
+      isNull,
+    );
   });
 
   test('读不到返回 null；删除也走同一个 pouch 与 scope', () async {

@@ -121,7 +121,7 @@ Future<PouchScopeLabel?> Function(PouchScope scope) _scopeNames(
     (scope) async {
       final name = names[scope.ownerId];
       if (name == null) return null;
-      return PouchScopeLabel(title: name, subtitle: scope.kind.label);
+      return PouchScopeLabel(title: name, subtitle: scope.domain);
     };
 
 /// 文件页的一条假数据：docs 下两层 + 根目录一个文件 + 一个内部占位文件。
@@ -140,8 +140,7 @@ void _setViewport(WidgetTester tester, {required double w, required double h}) {
 }
 
 void main() {
-  testWidgets('顶层列 scope：只留能直接看文件的那些，会话不占位', (tester) async {
-    // 顶层是一整页 ListView：把视口拉高，最后几组（技能/玉简）才会被 build。
+  testWidgets('顶层列 scope：只留一级根 scope，二级会话不占位', (tester) async {
     tester.view.physicalSize = const Size(1200, 3000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -150,10 +149,9 @@ void main() {
         scopeIds: <String>[
           'agent:agent_a',
           'group:group_a',
-          'group:group_a:shared',
           'group:group_a:session:s_1',
-          'skill:writer',
-          'slip:sl_1',
+          'app:com.shepaw.slip',
+          'app:com.shepaw.skill',
         ],
       ),
       pouchId: 'p1',
@@ -163,21 +161,16 @@ void main() {
       scopeLabelResolver: _scopeNames(const {
         'agent_a': '阿尔法',
         'group_a': '产品群',
-        'writer': '写作助手',
-        'sl_1': '周记',
       }),
     ));
     await tester.pumpAndSettle();
 
-    expect(find.text('周记'), findsOneWidget);
+    expect(find.text('玉简'), findsOneWidget);
+    expect(find.text('技能'), findsOneWidget);
     expect(find.text('阿尔法'), findsOneWidget);
-    expect(find.text('产品群'), findsNWidgets(2));
-    expect(find.text('写作助手'), findsOneWidget);
-    // 原始 scope id 不再露给用户。
+    expect(find.text('产品群'), findsOneWidget);
     expect(find.textContaining('agent_a'), findsNothing);
     expect(find.textContaining('group_a'), findsNothing);
-    expect(find.textContaining('sl_1'), findsNothing);
-    // 会话不占顶层。
     expect(find.textContaining('s_1'), findsNothing);
   });
 
@@ -212,21 +205,19 @@ void main() {
     expect(find.byIcon(Icons.arrow_back), findsNWidgets(2));
   });
 
-  testWidgets('工作流组头显示模板 / 实例 / 运行数量', (tester) async {
+  testWidgets('工作流组按 v4 单根 flow:<iid> 归组展示', (tester) async {
     _setViewport(tester, w: 1200, h: 3000);
     final store = PouchScopeStore(
       transport: _Transport(scopeIds: <String>[
-        'flow:fl_1',
-        'flow:fl_1:instance:in_1',
-        'flow:fl_1:instance:in_1:run:run_1',
-        'run:old_run',
+        'flow:in_1',
+        'flow:in_2',
       ]),
       pouchId: 'p1',
     );
     await tester.pumpWidget(_screen(store));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('模板 1 · 实例 1 · 运行 2'), findsOneWidget);
+    expect(find.text('工作流实例与运行产物'), findsOneWidget);
   });
 
   testWidgets('群目录与聊天附件显示可读名，不展示原始 id', (tester) async {
@@ -372,7 +363,7 @@ void main() {
       pouchId: 'p1',
     );
     await tester.pumpWidget(
-      _screen(store, initialScope: PouchScope.groupShared('group_a')),
+      _screen(store, initialScope: PouchScope.group('group_a')),
     );
     await tester.pumpAndSettle();
 
@@ -388,7 +379,7 @@ void main() {
       pouchId: 'p1',
     );
     await tester.pumpWidget(
-      _screen(store, initialScope: PouchScope.groupShared('group_a')),
+      _screen(store, initialScope: PouchScope.group('group_a')),
     );
     await tester.pumpAndSettle();
 
@@ -396,7 +387,7 @@ void main() {
     expect(find.text('这个位置还没有文件'), findsNothing);
   });
 
-  testWidgets('scope 名单读不到时给错误码，固定四个分区照常显示', (tester) async {
+  testWidgets('scope 名单读不到时给错误码，固定分区照常显示', (tester) async {
     final store = PouchScopeStore(
       transport: _Transport(
         error: StoreException(StoreError.notPaired, 'not_paired'),
@@ -410,39 +401,7 @@ void main() {
     expect(find.text('文件'), findsOneWidget);
   });
 
-  testWidgets('给了旧数据入口就显示 space 页的入口', (tester) async {
-    _setViewport(tester, w: 800, h: 1000);
-    final store = PouchScopeStore(
-      transport: _Transport(),
-      pouchId: 'p1',
-    );
-    var opened = 0;
-    await tester.pumpWidget(MaterialApp(
-      locale: const Locale('zh'),
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: PouchScopeBrowserScreen(
-        store: store,
-        onOpenLegacy: () => opened++,
-      ),
-    ));
-    await tester.pumpAndSettle();
-    final legacy = find.text('旧数据（space 目录）');
-    await tester.scrollUntilVisible(
-      legacy,
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(legacy, findsOneWidget);
-    await tester.tap(legacy);
-    expect(opened, 1);
-  });
-
-  test('上传落点：子目录保持不动，scope 根按布局选约定目录', () {
-    expect(
-      PouchScopeBrowserScreen.uploadDirFor(PouchScope.slip('sl1'), ''),
-      'files',
-    );
+  test('上传落点：子目录保持不动，scope 根按 v4 布局选约定目录', () {
     expect(
       PouchScopeBrowserScreen.uploadDirFor(
         PouchScope.agentSession('a1', 's1'),
@@ -455,20 +414,19 @@ void main() {
       'files/attachments',
     );
     expect(
-      PouchScopeBrowserScreen.uploadDirFor(PouchScope.groupShared('g1'), '/'),
-      '',
-      reason: '群共享的 files/ 前缀由 GroupSharedFiles 加',
+      PouchScopeBrowserScreen.uploadDirFor(PouchScope.group('g1'), '/'),
+      GroupSharedFiles.filesDir,
     );
     expect(
       PouchScopeBrowserScreen.uploadDirFor(
-          PouchScope.slip('sl1'), 'files/docs'),
-      'files/docs',
+          PouchScope.slipApp, 'data/slips/sl1/files'),
+      'data/slips/sl1/files',
     );
   });
 
-  testWidgets('群共享删文件走 GroupSharedFiles：带 files/ 前缀', (tester) async {
+  testWidgets('群共享删文件走 GroupSharedFiles：带 shared/files/ 前缀', (tester) async {
     final transport = _Transport(entries: <StoreEntry>[
-      StoreEntry(path: 'files/a.md', size: 3, sha256: '', mtimeMs: 0),
+      StoreEntry(path: 'shared/files/a.md', size: 3, sha256: '', mtimeMs: 0),
     ]);
     final store = PouchScopeStore(transport: transport, pouchId: 'p1');
     await tester.pumpWidget(MaterialApp(
@@ -477,7 +435,7 @@ void main() {
       supportedLocales: AppLocalizations.supportedLocales,
       home: PouchScopeBrowserScreen(
         store: store,
-        initialScope: PouchScope.groupShared('g1'),
+        initialScope: PouchScope.group('g1'),
         initialPath: GroupSharedFiles.filesDir,
         sharedFiles: GroupSharedFiles(scopes: store),
       ),
@@ -494,7 +452,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(transport.deletes, [
-      (scope: 'group:g1:shared', path: 'files/a.md'),
+      (scope: 'group:g1', path: 'shared/files/a.md'),
     ]);
   });
 
@@ -816,7 +774,7 @@ void main() {
       transport: _Transport(scopeIds: <String>[
         'agent:a1',
         'agent:a2',
-        'group:g1:shared',
+        'group:g1',
       ]),
       pouchId: 'p1',
     );

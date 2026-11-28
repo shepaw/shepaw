@@ -68,7 +68,7 @@ class AgentMemoryStoreService {
         final ids = await scoped.scopes('agent:');
         for (final id in ids) {
           final scope = PouchScope.tryParse(id);
-          if (scope == null || scope.kind != PouchScopeKind.agent) continue;
+          if (scope == null || !scope.isAgent || scope.isSubScope) continue;
           await _deleteScopePrefix(scoped, scope, 'identity');
           await _deleteScopePrefix(scoped, scope, 'memory');
           await _deleteScopePrefix(scoped, scope, 'derived/app-memory');

@@ -277,7 +277,7 @@ void main() {
       );
       // dispatch 文件可经 URI 读回（成员可见性路径）。
       final bytes = await StoreUriReader.instance.read(
-        'pouch://$pouchId/group:group_test3:shared/orchestration/'
+        'pouch://$pouchId/group:group_test3/shared/orchestration/'
         'group_session1/round-0000/dispatch.json',
       );
       final json = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
@@ -316,7 +316,7 @@ void main() {
 
       // 可经 URI 读回（补零 6 位序号）
       final bytes = await StoreUriReader.instance.read(
-        'pouch://$pouchId/group:group_test4:shared/orchestration/'
+        'pouch://$pouchId/group:group_test4/shared/orchestration/'
         'session_event/events/000002.json',
       );
       final json = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
@@ -385,8 +385,8 @@ void main() {
         members: [(agentId: 'agent-member', role: 'member')],
       );
       const pouch = 'pouch://a95b5782-4d50-45d2-83e1-8e40954d1239';
-      const shared = '$pouch/group:group_perm3:shared/tasks/x/task.json';
-      const memberScope = '$pouch/group:group_perm3:member:agent-member/f.md';
+      const shared = '$pouch/group:group_perm3/shared/tasks/x/task.json';
+      const memberScope = '$pouch/group:group_perm3/members/agent-member/f.md';
       const sessionScope = '$pouch/group:group_perm3:session:s1/attachments/a';
 
       await ChatAgentScope.runScoped(
@@ -404,26 +404,26 @@ void main() {
             await storeAgentAccessError('$pouch/agent:agent-member/files/a'),
             isNull,
           );
-          // 三层工作流实例 / 运行 scope 由 Hub 管理，Agent CLI 不能借 v3
-          // 地址绕过主机 ACL 读写产物、锚点或草稿。
-          const fid = 'fl_0123456789abcdef0123456789abcdef';
+          // 工作流实例 scope (`flow:<iid>`) 由 Hub 管理，Agent CLI 不能绕过主机 ACL 读写。
           const iid = 'in_0123456789abcdef';
           const rid = 'run_0123456789abcdef0123456789abcdef';
           expect(
             await storeAgentAccessError(
-              '$pouch/flow:$fid:instance:$iid:run:$rid/artifacts/a/v1/a.md',
+              '$pouch/flow:$iid/runs/$rid/artifacts/a/v1/a.md',
             ),
             isNotNull,
           );
           expect(
             await storeAgentAccessError(
-              '$pouch/flow:$fid:instance:$iid/instance.json',
+              '$pouch/flow:$iid/instance.json',
             ),
             isNotNull,
           );
-          // 模板库仍是只读流程定义，保持原样。
+          // 公共模板位于第一方系统应用 `app:com.shepaw.flow`，按系统应用沙箱管理。
           expect(
-            await storeAgentAccessError('$pouch/flow:weekly-report/meta.json'),
+            await storeAgentAccessError(
+              '$pouch/app:com.shepaw.flow/data/templates/weekly-report/revisions/1/flow.yaml',
+            ),
             isNull,
           );
         },
@@ -460,7 +460,7 @@ void main() {
       expect(uri1, isNotNull);
       expect(
         uri1,
-        'pouch://$pouchId/group:group_mem:shared/memory/latest.md',
+        'pouch://$pouchId/group:group_mem/shared/memory/latest.md',
       );
 
       // 第二个任务覆盖 latest，session 文件保留
@@ -473,7 +473,7 @@ void main() {
       expect(utf8.decode(latestBytes), '任务 B 结论：修复了调度 bug。');
 
       final sessionABytes = await StoreUriReader.instance.read(
-        'pouch://$pouchId/group:group_mem:shared/memory/group_session_a.md',
+        'pouch://$pouchId/group:group_mem/shared/memory/group_session_a.md',
       );
       expect(utf8.decode(sessionABytes), '任务 A 结论：完成基础架构。');
     });
@@ -925,7 +925,7 @@ void main() {
       expect(result!['group'], 'group_m9');
       expect(
         result!['uri'],
-        'pouch://$pouchId/group:group_m9:member:agent-member/report.md',
+        'pouch://$pouchId/group:group_m9/members/agent-member/report.md',
       );
 
       final bytes =

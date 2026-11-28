@@ -1,8 +1,15 @@
-/// 按 scope 读写 hub 的 v3 袋子（[G4]）。
+/// Pouch v4 统一客户端（`type = "pouch", v = 4`）。
 ///
-/// hub 的手机帧只认 `scope` + `pouch_id`（`crates/pouch/src/protocol.rs`）。
-/// 这里把帧的收发收在一处，调用方只给 [PouchScope] 和路径，不再自己拼
-/// `space`/`device`，也不自己拼地址（地址一律走 [PouchV2Uri]）。
+/// 对齐 Rust `crates/pouch/src/v4/protocol.rs` 与 `v4/socket.rs`，支持全部 5 组正交操作：
+/// - Scope：`scopes.list`
+/// - Entry：`entry.list` / `entry.meta` / `entry.read` / `entry.delete`
+/// - Upload：`upload.begin` / `upload.chunk` / `upload.status` / `upload.abort` / `upload.commit`
+/// - Record：`record.put` / `record.get` / `record.query` / `record.delete`
+/// - Sync & Recall：`changes.pull` / `recall.search`（含 L1 `summary` / `chunk` 渐进披露）
+///
+/// 同时可选挂载：
+/// - [PouchBlobCache]：按 `sha256` 命名的本地 LRU 磁盘缓存（读穿加速 + 断网可看已打开文件）
+/// - [PouchMirrorDb]：本地只读元数据镜像 SQLite（消费 `changes.pull` 追平，断网可只读浏览）
 library;
 
 import 'dart:async';
@@ -13,13 +20,13 @@ import 'dart:typed_data';
 import 'package:uuid/uuid.dart';
 
 import '../peer/services/peer_connection_manager.dart';
-import 'local_store.dart';
-import 'pouch_local_socket.dart';
+import 'pouch_blob_cache.dart';
+import 'pouch_mirror_db.dart';
 import 'pouch_scope.dart';
 import 'pouch_session.dart';
 import 'store_protocol.dart';
 
-/// hub `list` 的一页：条目 + 下一页游标（没有更多时 `nextCursor` 为 null）。
+/// hub `entry.list` 的一页：条目 + 下一页游标（没有更多时 `nextCursor` 为 null）。
 class PouchListPage {
   const PouchListPage({required this.entries, this.nextCursor});
 
@@ -29,10 +36,7 @@ class PouchListPage {
   bool get hasMore => (nextCursor ?? '').isNotEmpty;
 }
 
-/// scope 里一份文件的元数据（hub 的 `meta`）。
-///
-/// [version] 是读–改–写要回填给 `commit.expected_version` 的那个数字；
-/// v3 的 `put` 必须声明期望版本（A 第 8 节），帧层不透传就没法做 CAS。
+/// scope 里一份文件的元数据（hub 的 `entry.meta`）。
 class PouchFileMeta {
   const PouchFileMeta({
     required this.path,
@@ -40,6 +44,13 @@ class PouchFileMeta {
     required this.version,
     required this.mtimeMs,
     this.sha256 = '',
+    this.pouchClass = PouchClass.doc,
+    this.kind = 'file',
+    this.title = '',
+    this.mime = '',
+    this.author = '',
+    this.uri = '',
+    this.metaJson,
   });
 
   final String path;
@@ -47,22 +58,39 @@ class PouchFileMeta {
   final int version;
   final int mtimeMs;
   final String sha256;
+  final PouchClass pouchClass;
+  final String kind;
+  final String title;
+  final String mime;
+  final String author;
+  final String uri;
+  final Map<String, dynamic>? metaJson;
 
-  factory PouchFileMeta.fromJson(Map<String, dynamic> json) => PouchFileMeta(
-        path: json['path'] as String? ?? '',
-        size: (json['size'] as num?)?.toInt() ?? 0,
-        version: (json['version'] as num?)?.toInt() ?? 0,
-        mtimeMs: (json['mtime'] as num?)?.toInt() ??
-            (json['mtime_ms'] as num?)?.toInt() ??
-            0,
-        sha256: json['sha256'] as String? ?? '',
-      );
+  factory PouchFileMeta.fromJson(Map<String, dynamic> json) {
+    final rawMeta = json['meta_json'];
+    return PouchFileMeta(
+      path: json['path'] as String? ?? '',
+      size: (json['size'] as num?)?.toInt() ?? 0,
+      version: (json['version'] as num?)?.toInt() ?? 0,
+      mtimeMs: (json['mtime_ms'] as num?)?.toInt() ??
+          (json['mtime'] as num?)?.toInt() ??
+          0,
+      sha256: json['sha256'] as String? ?? '',
+      pouchClass: PouchClass.parse(json['class'] as String?),
+      kind: json['kind'] as String? ?? 'file',
+      title: json['title'] as String? ?? '',
+      mime: json['mime'] as String? ?? '',
+      author: json['author'] as String? ?? '',
+      uri: json['uri'] as String? ?? '',
+      metaJson:
+          rawMeta is Map ? Map<String, dynamic>.from(rawMeta) : null,
+    );
+  }
 }
 
-/// 与 hub 交换 v3 帧的传输层。测试里换成假实现，不碰网络。
+/// 与 hub 交换 Pouch v4 帧的传输层。测试里可替换为内存实现，不碰网络。
 abstract class PouchScopeTransport {
-  /// 列 scope 下 `prefix` 开头的条目（hub 返回的是扁平的完整路径）。
-  /// [cursor] 是上一页的 `next_cursor`，原样回给 hub。
+  /// 列 scope 下 `prefix` 开头的条目（扁平路径）。
   Future<PouchListPage> list({
     required String pouchId,
     required PouchScope scope,
@@ -78,10 +106,7 @@ abstract class PouchScopeTransport {
     required String path,
   });
 
-  /// 列 [prefix] 开头的 scope（字面前缀，例：slip:、group:）。
-  ///
-  /// hub 只回调用方能读的那些；读不到时抛 [StoreException]，空列表表示
-  /// 「确实一个都没有」。
+  /// 列 [prefix] 开头的 scope ID 列表。
   Future<List<String>> scopes({
     required String pouchId,
     required String prefix,
@@ -96,8 +121,10 @@ abstract class PouchScopeTransport {
 
   /// 写整份文件。
   ///
-  /// [expectedVersion] 是读–改–写用的版本号（hub 的 commit.expected_version）：
-  /// 带上它、而文件已经被别人改过时，hub 回 version_conflict，不会静默覆盖。
+  /// [expectedVersion]：
+  /// - `null` 时按 v4 `expected_version: "any"`（覆盖或新建）；
+  /// - `0` 时按 `"missing"`（仅新建）；
+  /// - 正整数时按精确 CAS 版本号校验，冲突回 `version_conflict`。
   Future<void> write({
     required String pouchId,
     required PouchScope scope,
@@ -113,8 +140,97 @@ abstract class PouchScopeTransport {
   });
 }
 
-/// 主机侧索引搜索能力。老 host 不支持这个 op 时，[PouchScopeStore.search]
-/// 会回落到翻 `list` 的客户端匹配。
+/// Pouch v4 扩展能力接口（详细 scope 列表、带元数据写、`record.*`、`changes.pull`、`recall.search`）。
+abstract class PouchV4Transport {
+  Future<void> writeEntry({
+    required String pouchId,
+    required PouchScope scope,
+    required String path,
+    required Uint8List bytes,
+    int? expectedVersion,
+    PouchClass pouchClass = PouchClass.doc,
+    String kind = 'file',
+    String title = '',
+    String mime = '',
+    Map<String, dynamic>? metaJson,
+    bool? retainTrash,
+  });
+
+  Future<List<PouchScopeInfo>> listScopesDetailed({
+    required String pouchId,
+    String? prefix,
+    String? domain,
+    String? parent,
+    int? limit,
+  });
+
+  Future<int> recordPut({
+    required String pouchId,
+    required PouchScope scope,
+    required String collection,
+    required String recordId,
+    required Object bodyJson,
+    int? expectedVersion,
+    String status = '',
+    String title = '',
+    int? sortKey,
+    bool retainTrash = true,
+    bool keepExistingBlob = false,
+    Uint8List? blobBytes,
+    List<PouchRecordField> indexedFields = const <PouchRecordField>[],
+  });
+
+  Future<PouchRecord?> recordGet({
+    required String pouchId,
+    required PouchScope scope,
+    required String collection,
+    required String recordId,
+  });
+
+  Future<PouchRecordPage> recordQuery({
+    required String pouchId,
+    required PouchScope scope,
+    required String collection,
+    String? status,
+    List<PouchFieldFilter> fieldFilters = const <PouchFieldFilter>[],
+    bool sortDesc = true,
+    int limit = 100,
+    String? cursor,
+  });
+
+  Future<void> recordDelete({
+    required String pouchId,
+    required PouchScope scope,
+    required String collection,
+    required String recordId,
+    int? expectedVersion,
+    bool retainTrash = true,
+  });
+
+  Future<PouchChangesPage> changesPull({
+    required String pouchId,
+    int sinceSeq = 0,
+    int limit = 500,
+  });
+
+  Future<List<PouchRecallHit>> recallSearch({
+    required String pouchId,
+    required PouchRecallQuery query,
+  });
+
+  Future<PouchRecallSummary> recallSummary({
+    required String pouchId,
+    required String uri,
+  });
+
+  Future<PouchRecallChunk> recallChunk({
+    required String pouchId,
+    required String uri,
+    required int chunkIndex,
+  });
+}
+
+/// 兼容旧接口名的单 Scope 搜索传输抽象（测试可直接实现）。
 abstract class PouchScopeSearchTransport {
   Future<List<Map<String, dynamic>>> search({
     required String pouchId,
@@ -125,9 +241,9 @@ abstract class PouchScopeSearchTransport {
   });
 }
 
-/// 走配对通道给 hub 发 `pouch` 帧（协议 v2：scope + pouch_id）。
+/// 走配对通道给 hub 发 Pouch v4 帧（`type = "pouch", v = 4`）。
 class HubPouchScopeTransport
-    implements PouchScopeTransport, PouchScopeSearchTransport {
+    implements PouchScopeTransport, PouchV4Transport, PouchScopeSearchTransport {
   HubPouchScopeTransport({
     required this.peerId,
     required Future<bool> Function(String peerId, Map<String, dynamic> frame)
@@ -146,7 +262,7 @@ class HubPouchScopeTransport
   final Duration _timeout;
   final _uuid = const Uuid();
 
-  /// 单块大小：hub 的暂存上限 20 MB，这里取常用的 64 KiB。
+  /// 单块大小：64 KiB。
   static const chunkSize = 64 * 1024;
 
   @override
@@ -158,11 +274,11 @@ class HubPouchScopeTransport
     String? cursor,
   }) async {
     final data = await _call(
-      op: StoreOp.list,
+      op: PouchV4Op.entryList,
       pouchId: pouchId,
       scope: scope,
       fields: <String, dynamic>{
-        if (prefix != null && prefix.isNotEmpty) 'path': prefix,
+        if (prefix != null && prefix.isNotEmpty) 'prefix': prefix,
         'limit': limit,
         if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
       },
@@ -178,17 +294,16 @@ class HubPouchScopeTransport
     String? prefix,
     int limit = 200,
   }) async {
-    final data = await _call(
-      op: StoreOp.search,
+    final hits = await recallSearch(
       pouchId: pouchId,
-      scope: scope,
-      fields: <String, dynamic>{
-        'q': query,
-        if (prefix != null && prefix.isNotEmpty) 'path': prefix,
-        'limit': limit,
-      },
+      query: PouchRecallQuery(
+        query: query,
+        scope: scope.id,
+        limit: limit,
+      ),
     );
-    return _searchResultsOf(data);
+    final normPrefix = (prefix ?? '').trim().replaceAll(RegExp(r'^/+|/+$'), '');
+    return _recallHitsToSearchRows(hits, prefix: normPrefix);
   }
 
   @override
@@ -203,7 +318,7 @@ class HubPouchScopeTransport
       final Map<String, dynamic> data;
       try {
         data = await _call(
-          op: StoreOp.read,
+          op: PouchV4Op.entryRead,
           pouchId: pouchId,
           scope: scope,
           fields: <String, dynamic>{
@@ -234,10 +349,32 @@ class HubPouchScopeTransport
     required String path,
     required Uint8List bytes,
     int? expectedVersion,
+  }) =>
+      writeEntry(
+        pouchId: pouchId,
+        scope: scope,
+        path: path,
+        bytes: bytes,
+        expectedVersion: expectedVersion,
+      );
+
+  @override
+  Future<void> writeEntry({
+    required String pouchId,
+    required PouchScope scope,
+    required String path,
+    required Uint8List bytes,
+    int? expectedVersion,
+    PouchClass pouchClass = PouchClass.doc,
+    String kind = 'file',
+    String title = '',
+    String mime = '',
+    Map<String, dynamic>? metaJson,
+    bool? retainTrash,
   }) async {
     final normalized = normalizeStorePath(path);
     final begin = await _call(
-      op: StoreOp.writeBegin,
+      op: PouchV4Op.uploadBegin,
       pouchId: pouchId,
       scope: scope,
       fields: <String, dynamic>{
@@ -247,7 +384,7 @@ class HubPouchScopeTransport
     );
     final uploadId = (begin['upload_id'] as String?)?.trim() ?? '';
     if (uploadId.isEmpty) {
-      throw StoreException(StoreError.internal, 'write.begin 没有 upload_id');
+      throw StoreException(StoreError.internal, 'upload.begin 没有 upload_id');
     }
     try {
       var offset = 0;
@@ -256,7 +393,7 @@ class HubPouchScopeTransport
             ? bytes.length
             : offset + chunkSize;
         await _call(
-          op: StoreOp.writeChunk,
+          op: PouchV4Op.uploadChunk,
           pouchId: pouchId,
           scope: scope,
           fields: <String, dynamic>{
@@ -268,12 +405,22 @@ class HubPouchScopeTransport
         offset = end;
       } while (offset < bytes.length);
       await _call(
-        op: StoreOp.commit,
+        op: PouchV4Op.uploadCommit,
         pouchId: pouchId,
         scope: scope,
         fields: <String, dynamic>{
-          'upload_ids': [uploadId],
-          if (expectedVersion != null) 'expected_version': expectedVersion,
+          'items': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'upload_id': uploadId,
+              'class': pouchClass.wire,
+              'kind': kind,
+              if (title.isNotEmpty) 'title': title,
+              if (mime.isNotEmpty) 'mime': mime,
+              if (metaJson != null) 'meta_json': metaJson,
+              'expected_version': _encodeExpectedVersion(expectedVersion),
+              if (retainTrash != null) 'retain_trash': retainTrash,
+            },
+          ],
         },
       );
     } catch (_) {
@@ -300,7 +447,7 @@ class HubPouchScopeTransport
     required String path,
   }) async {
     await _call(
-      op: StoreOp.delete,
+      op: PouchV4Op.entryDelete,
       pouchId: pouchId,
       scope: scope,
       fields: <String, dynamic>{'path': normalizeStorePath(path)},
@@ -312,12 +459,32 @@ class HubPouchScopeTransport
     required String pouchId,
     required String prefix,
   }) async {
-    final data = await _call(
-      op: StoreOp.scopes,
+    final items = await listScopesDetailed(
       pouchId: pouchId,
-      fields: <String, dynamic>{'prefix': prefix},
+      prefix: prefix.isEmpty ? null : prefix,
     );
-    return _scopesOf(data);
+    return <String>[for (final s in items) s.id];
+  }
+
+  @override
+  Future<List<PouchScopeInfo>> listScopesDetailed({
+    required String pouchId,
+    String? prefix,
+    String? domain,
+    String? parent,
+    int? limit,
+  }) async {
+    final data = await _call(
+      op: PouchV4Op.scopesList,
+      pouchId: pouchId,
+      fields: <String, dynamic>{
+        if (prefix != null && prefix.isNotEmpty) 'prefix': prefix,
+        if (domain != null && domain.isNotEmpty) 'domain': domain,
+        if (parent != null && parent.isNotEmpty) 'parent': parent,
+        if (limit != null) 'limit': limit,
+      },
+    );
+    return _scopeInfosOf(data);
   }
 
   @override
@@ -328,7 +495,7 @@ class HubPouchScopeTransport
   }) async {
     try {
       final data = await _call(
-        op: StoreOp.meta,
+        op: PouchV4Op.entryMeta,
         pouchId: pouchId,
         scope: scope,
         fields: <String, dynamic>{'path': path},
@@ -340,9 +507,181 @@ class HubPouchScopeTransport
     }
   }
 
-  /// [timeout] 只给「尽力而为」的帧用（撤上传）：普通读写仍用 [_timeout]。
-  /// 超时必须由这次 _call 自己收尾，外层再套一层 Future.timeout 会留下一个
-  /// 没人等、还占着控制流订阅的 20 秒 future。
+  @override
+  Future<int> recordPut({
+    required String pouchId,
+    required PouchScope scope,
+    required String collection,
+    required String recordId,
+    required Object bodyJson,
+    int? expectedVersion,
+    String status = '',
+    String title = '',
+    int? sortKey,
+    bool retainTrash = true,
+    bool keepExistingBlob = false,
+    Uint8List? blobBytes,
+    List<PouchRecordField> indexedFields = const <PouchRecordField>[],
+  }) async {
+    final data = await _call(
+      op: PouchV4Op.recordPut,
+      pouchId: pouchId,
+      scope: scope,
+      fields: <String, dynamic>{
+        'collection': collection,
+        'record_id': recordId,
+        'body_json': bodyJson,
+        'expected_version': _encodeExpectedVersion(expectedVersion),
+        if (status.isNotEmpty) 'status': status,
+        if (title.isNotEmpty) 'title': title,
+        if (sortKey != null) 'sort_key': sortKey,
+        'retain_trash': retainTrash,
+        'keep_existing_blob': keepExistingBlob,
+        if (blobBytes != null) 'blob_base64': base64Encode(blobBytes),
+        if (indexedFields.isNotEmpty)
+          'indexed_fields': [for (final f in indexedFields) f.toJson()],
+      },
+    );
+    return (data['version'] as num?)?.toInt() ?? 0;
+  }
+
+  @override
+  Future<PouchRecord?> recordGet({
+    required String pouchId,
+    required PouchScope scope,
+    required String collection,
+    required String recordId,
+  }) async {
+    final data = await _call(
+      op: PouchV4Op.recordGet,
+      pouchId: pouchId,
+      scope: scope,
+      fields: <String, dynamic>{
+        'collection': collection,
+        'record_id': recordId,
+      },
+    );
+    final raw = data['record'];
+    if (raw is! Map) return null;
+    return PouchRecord.fromJson(Map<String, dynamic>.from(raw));
+  }
+
+  @override
+  Future<PouchRecordPage> recordQuery({
+    required String pouchId,
+    required PouchScope scope,
+    required String collection,
+    String? status,
+    List<PouchFieldFilter> fieldFilters = const <PouchFieldFilter>[],
+    bool sortDesc = true,
+    int limit = 100,
+    String? cursor,
+  }) async {
+    final data = await _call(
+      op: PouchV4Op.recordQuery,
+      pouchId: pouchId,
+      scope: scope,
+      fields: <String, dynamic>{
+        'collection': collection,
+        if (status != null && status.isNotEmpty) 'status': status,
+        if (fieldFilters.isNotEmpty)
+          'field_filters': [for (final f in fieldFilters) f.toJson()],
+        'sort_desc': sortDesc,
+        'limit': limit,
+        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      },
+    );
+    return _recordPageOf(data);
+  }
+
+  @override
+  Future<void> recordDelete({
+    required String pouchId,
+    required PouchScope scope,
+    required String collection,
+    required String recordId,
+    int? expectedVersion,
+    bool retainTrash = true,
+  }) async {
+    await _call(
+      op: PouchV4Op.recordDelete,
+      pouchId: pouchId,
+      scope: scope,
+      fields: <String, dynamic>{
+        'collection': collection,
+        'record_id': recordId,
+        'expected_version': expectedVersion == null
+            ? 'any'
+            : _encodeExpectedVersion(expectedVersion),
+        'retain_trash': retainTrash,
+      },
+    );
+  }
+
+  @override
+  Future<PouchChangesPage> changesPull({
+    required String pouchId,
+    int sinceSeq = 0,
+    int limit = 500,
+  }) async {
+    final data = await _call(
+      op: PouchV4Op.changesPull,
+      pouchId: pouchId,
+      fields: <String, dynamic>{
+        'since_seq': sinceSeq,
+        'limit': limit,
+      },
+    );
+    return PouchChangesPage.fromJson(data);
+  }
+
+  @override
+  Future<List<PouchRecallHit>> recallSearch({
+    required String pouchId,
+    required PouchRecallQuery query,
+  }) async {
+    final data = await _call(
+      op: PouchV4Op.recallSearch,
+      pouchId: pouchId,
+      fields: query.toFrameFields(),
+    );
+    return _recallHitsOf(data);
+  }
+
+  @override
+  Future<PouchRecallSummary> recallSummary({
+    required String pouchId,
+    required String uri,
+  }) async {
+    final data = await _call(
+      op: PouchV4Op.recallSearch,
+      pouchId: pouchId,
+      fields: <String, dynamic>{
+        'action': 'summary',
+        'uri': uri,
+      },
+    );
+    return PouchRecallSummary.fromJson(data);
+  }
+
+  @override
+  Future<PouchRecallChunk> recallChunk({
+    required String pouchId,
+    required String uri,
+    required int chunkIndex,
+  }) async {
+    final data = await _call(
+      op: PouchV4Op.recallSearch,
+      pouchId: pouchId,
+      fields: <String, dynamic>{
+        'action': 'chunk',
+        'uri': uri,
+        'chunk_index': chunkIndex,
+      },
+    );
+    return PouchRecallChunk.fromJson(data);
+  }
+
   Future<Map<String, dynamic>> _call({
     required String op,
     required String pouchId,
@@ -358,10 +697,6 @@ class HubPouchScopeTransport
       if (event.peerId != peerId) return;
       final type = event.type;
       if (type == 'peer_busy') {
-        // 主机队列满 / 限流：这一帧没被收下。pouchRequestFrame 现在带
-        // request_id，拒收回执能精确对上被拒的那一帧，不该打断别的同时在途
-        // 的 pouch 调用。老主机回执里没有 request_id（空串）时才按「同一条
-        // 连接上被拒」兜底立刻失败，别让调用方白等一次超时。
         final busyId = event.data['request_id'];
         if (busyId is String && busyId.isNotEmpty && busyId != reqId) return;
         final message = (event.data['message'] as String?)?.trim();
@@ -371,16 +706,16 @@ class HubPouchScopeTransport
         ));
         return;
       }
-      if (type != 'pouch') return;
+      if (type != kStoreControlType) return;
       final data = event.data;
       if (data['req_id'] != reqId) return;
       final responseOp = data['op'] as String?;
-      if (responseOp == StoreOp.result) {
+      if (responseOp == PouchV4Op.result) {
         final payload = data['data'];
         done.complete(payload is Map
             ? Map<String, dynamic>.from(payload)
             : <String, dynamic>{});
-      } else if (responseOp == StoreOp.error) {
+      } else if (responseOp == PouchV4Op.error) {
         done.completeError(StoreException(
           (data['code'] as String?)?.trim().isNotEmpty == true
               ? data['code'] as String
@@ -416,13 +751,7 @@ class HubPouchScopeTransport
   }
 }
 
-/// 一条 pouch v2 帧（配对通道和本机 socket 共用同一份字段）。
-///
-/// [scope] 为 null 时不带 scope 字段：只有 scopes（按前缀列）用得到。
-/// 同时带 `req_id` 与 `request_id`：帧层用前者回包，peer 服务的拒收回执
-/// （`peer_busy` / rate_limited）只认后者。缺了它，主机忙时所有在途 pouch
-/// 调用都会收到一条 request_id 为空的广播并一起失败；补上之后拒收只对
-/// 被拒的那一帧生效。
+/// 构造一条 Pouch v4 请求帧（配对通道与本机 `pouch.sock` 共用同一份字段）。
 Map<String, dynamic> pouchRequestFrame({
   required String op,
   required String reqId,
@@ -434,7 +763,7 @@ Map<String, dynamic> pouchRequestFrame({
       'type': kStoreControlType,
       'ns': kStoreControlType,
       'op': op,
-      'v': 2,
+      'v': kPouchProtocolVersionV4,
       'req_id': reqId,
       'request_id': reqId,
       'pouch_id': pouchId,
@@ -442,36 +771,46 @@ Map<String, dynamic> pouchRequestFrame({
       ...fields,
     };
 
-/// begin 之后任一步失败，都要主动把这次在途写入撤掉。
-///
-/// 主机把每次 `write.begin` 记成一条 upload，按设备只给 8 个槽位；断连、
-/// 超时、commit 回错都会让半截上传占着槽位不放，攒满之后这台设备就再也
-/// 写不进任何东西（连玉简正文也算一次「上传」，界面却报「上传文件太多」）。
-/// 撤不掉也不能盖掉原始异常：新主机对闲置上传有 10 分钟 TTL 兜底，老主机
-/// 不认这个 op 会回 bad_op。短超时由调用方传给自己的 _call（见 write），
-/// 发送、连接、回包都在 _call 内部封顶并由它自己收尾订阅 / socket，
-/// 既不留没人等的 future，也不会把 write() 卡死在半开连接上。
+/// 编码 `expected_version`（对齐 Rust `v4::protocol.rs::parse_expected_version`）：
+/// - `null` 或 `<= 0` → `"missing"`（Rust 对 Doc/Blob 禁止 `"any"`，必须声明期望版本）
+/// - `> 0` → 精确版本整数
+Object _encodeExpectedVersion(int? expectedVersion) {
+  if (expectedVersion == null || expectedVersion <= 0) return 'missing';
+  return expectedVersion;
+}
+
+/// begin 之后任一步失败，主动撤掉本次在途上传，立刻归还上传槽位。
 Future<void> abortInFlightUpload(
   Future<void> Function(String op, Map<String, dynamic> fields) send,
   String uploadId,
 ) async {
   try {
-    await send(StoreOp.writeAbort, <String, dynamic>{'upload_id': uploadId});
-  } catch (_) {
-    // 回执丢了 / 上传其实已经 commit 成功 / 主机还没有这个 op。
-  }
+    await send(PouchV4Op.uploadAbort, <String, dynamic>{'upload_id': uploadId});
+  } catch (_) {}
 }
 
-/// `scopes` 的 "data" → scope id 列表。
-List<String> _scopesOf(Map<String, dynamic> data) {
+List<PouchScopeInfo> _scopeInfosOf(Map<String, dynamic> data) {
   final raw = data['scopes'] as List? ?? const [];
-  return <String>[
-    for (final item in raw)
-      if (item is String && item.trim().isNotEmpty) item.trim(),
-  ];
+  final out = <PouchScopeInfo>[];
+  for (final item in raw) {
+    if (item is Map) {
+      final info = PouchScopeInfo.fromJson(Map<String, dynamic>.from(item));
+      if (info.id.isNotEmpty) out.add(info);
+    } else if (item is String && item.trim().isNotEmpty) {
+      final id = item.trim();
+      final parsed = PouchScope.tryParse(id);
+      out.add(PouchScopeInfo(
+        id: id,
+        isolation: parsed?.isolation.wire ?? 'workspace',
+        domain: parsed?.domain ?? '',
+        ownerId: parsed?.ownerId ?? '',
+        parent: parsed?.parentId,
+      ));
+    }
+  }
+  return out;
 }
 
-/// `list` 的 "data" → 一页。
 PouchListPage _pageOf(Map<String, dynamic> data) {
   final raw = data['entries'] as List? ?? const [];
   final next = (data['next_cursor'] as String?)?.trim() ?? '';
@@ -484,13 +823,51 @@ PouchListPage _pageOf(Map<String, dynamic> data) {
   );
 }
 
-/// `search` 的 "data" → 命中条目（元数据 + uri/score）。
-List<Map<String, dynamic>> _searchResultsOf(Map<String, dynamic> data) {
-  final raw = data['results'] as List? ?? const [];
-  return <Map<String, dynamic>>[
+PouchRecordPage _recordPageOf(Map<String, dynamic> data) {
+  final raw = data['records'] as List? ?? const [];
+  final next = (data['next_cursor'] as String?)?.trim() ?? '';
+  return PouchRecordPage(
+    records: <PouchRecord>[
+      for (final item in raw)
+        if (item is Map) PouchRecord.fromJson(Map<String, dynamic>.from(item)),
+    ],
+    nextCursor: next.isEmpty ? null : next,
+  );
+}
+
+List<PouchRecallHit> _recallHitsOf(Map<String, dynamic> data) {
+  final raw = data['hits'] as List? ?? const [];
+  return <PouchRecallHit>[
     for (final item in raw)
-      if (item is Map) Map<String, dynamic>.from(item),
+      if (item is Map) PouchRecallHit.fromJson(Map<String, dynamic>.from(item)),
   ];
+}
+
+List<Map<String, dynamic>> _recallHitsToSearchRows(
+  List<PouchRecallHit> hits, {
+  String prefix = '',
+}) {
+  final out = <Map<String, dynamic>>[];
+  for (final hit in hits) {
+    if (hit.isRecord) continue;
+    final path = hit.pathOrKey;
+    if (prefix.isNotEmpty &&
+        path != prefix &&
+        !path.startsWith('$prefix/')) {
+      continue;
+    }
+    out.add(<String, dynamic>{
+      'path': path,
+      'uri': hit.uri,
+      'title': hit.title,
+      'kind': hit.kind.isEmpty ? 'file' : hit.kind,
+      'size': 0,
+      'sha256': '',
+      'mtime_ms': hit.mtimeMs,
+      'score': hit.score,
+    });
+  }
+  return out;
 }
 
 int _pathSearchScore(String name, String path, String token) {
@@ -501,13 +878,9 @@ int _pathSearchScore(String name, String path, String token) {
   return 0;
 }
 
-/// 走本机 hub 的 Unix socket（未配对、App 就装在 hub 那台机器上）。
-///
-/// 帧和配对通道是同一套，只有传输不同：一条连接一次请求，回包按换行分隔，
-/// 带同一个 `req_id`。socket 不在时调用方根本拿不到这个 transport
-/// （见 [findLocalPouchEndpoint]）；运行中连不上按 `masterOffline` 报。
+/// 走本机 hub 的并发 Unix socket（`pouch.sock`，v4 协议）。
 class LocalPouchSocketTransport
-    implements PouchScopeTransport, PouchScopeSearchTransport {
+    implements PouchScopeTransport, PouchV4Transport, PouchScopeSearchTransport {
   LocalPouchSocketTransport({
     required this.socketPath,
     required this.pouchId,
@@ -519,7 +892,6 @@ class LocalPouchSocketTransport
   final Duration timeout;
   final _uuid = const Uuid();
 
-  /// 与配对通道同块大小：hub 的帧层暂存上限 20 MB。
   static const chunkSize = HubPouchScopeTransport.chunkSize;
 
   @override
@@ -531,10 +903,10 @@ class LocalPouchSocketTransport
     String? cursor,
   }) async {
     final data = await _call(
-      StoreOp.list,
+      PouchV4Op.entryList,
       scope,
       fields: <String, dynamic>{
-        if (prefix != null && prefix.isNotEmpty) 'path': prefix,
+        if (prefix != null && prefix.isNotEmpty) 'prefix': prefix,
         'limit': limit,
         if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
       },
@@ -550,16 +922,16 @@ class LocalPouchSocketTransport
     String? prefix,
     int limit = 200,
   }) async {
-    final data = await _call(
-      StoreOp.search,
-      scope,
-      fields: <String, dynamic>{
-        'q': query,
-        if (prefix != null && prefix.isNotEmpty) 'path': prefix,
-        'limit': limit,
-      },
+    final hits = await recallSearch(
+      pouchId: pouchId,
+      query: PouchRecallQuery(
+        query: query,
+        scope: scope.id,
+        limit: limit,
+      ),
     );
-    return _searchResultsOf(data);
+    final normPrefix = (prefix ?? '').trim().replaceAll(RegExp(r'^/+|/+$'), '');
+    return _recallHitsToSearchRows(hits, prefix: normPrefix);
   }
 
   @override
@@ -574,7 +946,7 @@ class LocalPouchSocketTransport
       final Map<String, dynamic> data;
       try {
         data = await _call(
-          StoreOp.read,
+          PouchV4Op.entryRead,
           scope,
           fields: <String, dynamic>{
             'path': path,
@@ -604,16 +976,38 @@ class LocalPouchSocketTransport
     required String path,
     required Uint8List bytes,
     int? expectedVersion,
+  }) =>
+      writeEntry(
+        pouchId: pouchId,
+        scope: scope,
+        path: path,
+        bytes: bytes,
+        expectedVersion: expectedVersion,
+      );
+
+  @override
+  Future<void> writeEntry({
+    required String pouchId,
+    required PouchScope scope,
+    required String path,
+    required Uint8List bytes,
+    int? expectedVersion,
+    PouchClass pouchClass = PouchClass.doc,
+    String kind = 'file',
+    String title = '',
+    String mime = '',
+    Map<String, dynamic>? metaJson,
+    bool? retainTrash,
   }) async {
     final normalized = normalizeStorePath(path);
     final begin = await _call(
-      StoreOp.writeBegin,
+      PouchV4Op.uploadBegin,
       scope,
       fields: <String, dynamic>{'path': normalized, 'size': bytes.length},
     );
     final uploadId = (begin['upload_id'] as String?)?.trim() ?? '';
     if (uploadId.isEmpty) {
-      throw StoreException(StoreError.internal, 'write.begin 没有 upload_id');
+      throw StoreException(StoreError.internal, 'upload.begin 没有 upload_id');
     }
     try {
       var offset = 0;
@@ -622,7 +1016,7 @@ class LocalPouchSocketTransport
             ? bytes.length
             : offset + chunkSize;
         await _call(
-          StoreOp.writeChunk,
+          PouchV4Op.uploadChunk,
           scope,
           fields: <String, dynamic>{
             'upload_id': uploadId,
@@ -633,11 +1027,21 @@ class LocalPouchSocketTransport
         offset = end;
       } while (offset < bytes.length);
       await _call(
-        StoreOp.commit,
+        PouchV4Op.uploadCommit,
         scope,
         fields: <String, dynamic>{
-          'upload_ids': [uploadId],
-          if (expectedVersion != null) 'expected_version': expectedVersion,
+          'items': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'upload_id': uploadId,
+              'class': pouchClass.wire,
+              'kind': kind,
+              if (title.isNotEmpty) 'title': title,
+              if (mime.isNotEmpty) 'mime': mime,
+              if (metaJson != null) 'meta_json': metaJson,
+              'expected_version': _encodeExpectedVersion(expectedVersion),
+              if (retainTrash != null) 'retain_trash': retainTrash,
+            },
+          ],
         },
       );
     } catch (_) {
@@ -663,7 +1067,7 @@ class LocalPouchSocketTransport
     required String path,
   }) async {
     await _call(
-      StoreOp.delete,
+      PouchV4Op.entryDelete,
       scope,
       fields: <String, dynamic>{'path': normalizeStorePath(path)},
     );
@@ -674,12 +1078,32 @@ class LocalPouchSocketTransport
     required String pouchId,
     required String prefix,
   }) async {
-    final data = await _call(
-      StoreOp.scopes,
-      null,
-      fields: <String, dynamic>{'prefix': prefix},
+    final items = await listScopesDetailed(
+      pouchId: pouchId,
+      prefix: prefix.isEmpty ? null : prefix,
     );
-    return _scopesOf(data);
+    return <String>[for (final s in items) s.id];
+  }
+
+  @override
+  Future<List<PouchScopeInfo>> listScopesDetailed({
+    required String pouchId,
+    String? prefix,
+    String? domain,
+    String? parent,
+    int? limit,
+  }) async {
+    final data = await _call(
+      PouchV4Op.scopesList,
+      null,
+      fields: <String, dynamic>{
+        if (prefix != null && prefix.isNotEmpty) 'prefix': prefix,
+        if (domain != null && domain.isNotEmpty) 'domain': domain,
+        if (parent != null && parent.isNotEmpty) 'parent': parent,
+        if (limit != null) 'limit': limit,
+      },
+    );
+    return _scopeInfosOf(data);
   }
 
   @override
@@ -690,7 +1114,7 @@ class LocalPouchSocketTransport
   }) async {
     try {
       final data = await _call(
-        StoreOp.meta,
+        PouchV4Op.entryMeta,
         scope,
         fields: <String, dynamic>{'path': path},
       );
@@ -701,8 +1125,177 @@ class LocalPouchSocketTransport
     }
   }
 
-  /// [scope] 为 null 时不带 scope 字段（scopes 按前缀列，没有单个 scope）。
-  /// [timeout] 只给撤上传这类尽力而为的帧缩短等待，普通读写仍用 [timeout]。
+  @override
+  Future<int> recordPut({
+    required String pouchId,
+    required PouchScope scope,
+    required String collection,
+    required String recordId,
+    required Object bodyJson,
+    int? expectedVersion,
+    String status = '',
+    String title = '',
+    int? sortKey,
+    bool retainTrash = true,
+    bool keepExistingBlob = false,
+    Uint8List? blobBytes,
+    List<PouchRecordField> indexedFields = const <PouchRecordField>[],
+  }) async {
+    final data = await _call(
+      PouchV4Op.recordPut,
+      scope,
+      fields: <String, dynamic>{
+        'collection': collection,
+        'record_id': recordId,
+        'body_json': bodyJson,
+        'expected_version': _encodeExpectedVersion(expectedVersion),
+        if (status.isNotEmpty) 'status': status,
+        if (title.isNotEmpty) 'title': title,
+        if (sortKey != null) 'sort_key': sortKey,
+        'retain_trash': retainTrash,
+        'keep_existing_blob': keepExistingBlob,
+        if (blobBytes != null) 'blob_base64': base64Encode(blobBytes),
+        if (indexedFields.isNotEmpty)
+          'indexed_fields': [for (final f in indexedFields) f.toJson()],
+      },
+    );
+    return (data['version'] as num?)?.toInt() ?? 0;
+  }
+
+  @override
+  Future<PouchRecord?> recordGet({
+    required String pouchId,
+    required PouchScope scope,
+    required String collection,
+    required String recordId,
+  }) async {
+    final data = await _call(
+      PouchV4Op.recordGet,
+      scope,
+      fields: <String, dynamic>{
+        'collection': collection,
+        'record_id': recordId,
+      },
+    );
+    final raw = data['record'];
+    if (raw is! Map) return null;
+    return PouchRecord.fromJson(Map<String, dynamic>.from(raw));
+  }
+
+  @override
+  Future<PouchRecordPage> recordQuery({
+    required String pouchId,
+    required PouchScope scope,
+    required String collection,
+    String? status,
+    List<PouchFieldFilter> fieldFilters = const <PouchFieldFilter>[],
+    bool sortDesc = true,
+    int limit = 100,
+    String? cursor,
+  }) async {
+    final data = await _call(
+      PouchV4Op.recordQuery,
+      scope,
+      fields: <String, dynamic>{
+        'collection': collection,
+        if (status != null && status.isNotEmpty) 'status': status,
+        if (fieldFilters.isNotEmpty)
+          'field_filters': [for (final f in fieldFilters) f.toJson()],
+        'sort_desc': sortDesc,
+        'limit': limit,
+        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      },
+    );
+    return _recordPageOf(data);
+  }
+
+  @override
+  Future<void> recordDelete({
+    required String pouchId,
+    required PouchScope scope,
+    required String collection,
+    required String recordId,
+    int? expectedVersion,
+    bool retainTrash = true,
+  }) async {
+    await _call(
+      PouchV4Op.recordDelete,
+      scope,
+      fields: <String, dynamic>{
+        'collection': collection,
+        'record_id': recordId,
+        'expected_version': expectedVersion == null
+            ? 'any'
+            : _encodeExpectedVersion(expectedVersion),
+        'retain_trash': retainTrash,
+      },
+    );
+  }
+
+  @override
+  Future<PouchChangesPage> changesPull({
+    required String pouchId,
+    int sinceSeq = 0,
+    int limit = 500,
+  }) async {
+    final data = await _call(
+      PouchV4Op.changesPull,
+      null,
+      fields: <String, dynamic>{
+        'since_seq': sinceSeq,
+        'limit': limit,
+      },
+    );
+    return PouchChangesPage.fromJson(data);
+  }
+
+  @override
+  Future<List<PouchRecallHit>> recallSearch({
+    required String pouchId,
+    required PouchRecallQuery query,
+  }) async {
+    final data = await _call(
+      PouchV4Op.recallSearch,
+      null,
+      fields: query.toFrameFields(),
+    );
+    return _recallHitsOf(data);
+  }
+
+  @override
+  Future<PouchRecallSummary> recallSummary({
+    required String pouchId,
+    required String uri,
+  }) async {
+    final data = await _call(
+      PouchV4Op.recallSearch,
+      null,
+      fields: <String, dynamic>{
+        'action': 'summary',
+        'uri': uri,
+      },
+    );
+    return PouchRecallSummary.fromJson(data);
+  }
+
+  @override
+  Future<PouchRecallChunk> recallChunk({
+    required String pouchId,
+    required String uri,
+    required int chunkIndex,
+  }) async {
+    final data = await _call(
+      PouchV4Op.recallSearch,
+      null,
+      fields: <String, dynamic>{
+        'action': 'chunk',
+        'uri': uri,
+        'chunk_index': chunkIndex,
+      },
+    );
+    return PouchRecallChunk.fromJson(data);
+  }
+
   Future<Map<String, dynamic>> _call(
     String op,
     PouchScope? scope, {
@@ -747,7 +1340,7 @@ class LocalPouchSocketTransport
         }
         final reply = Map<String, dynamic>.from(decoded);
         final responseOp = reply['op'] as String?;
-        if (responseOp == StoreOp.result) {
+        if (responseOp == PouchV4Op.result) {
           final payload = reply['data'];
           done.complete(payload is Map
               ? Map<String, dynamic>.from(payload)
@@ -783,9 +1376,6 @@ class LocalPouchSocketTransport
         scope: scope,
         fields: fields,
       ))}\n'));
-      // 发送也要有上限：半开连接上 flush 可能永远不返回，撤上传这种尽力而为
-      // 的帧不能把整个 write() 卡住。超时由这次 _call 自己抛，finally 会销毁
-      // socket，不留悬挂连接。
       await socket.flush().timeout(
         effectiveTimeout,
         onTimeout: () => throw StoreException(
@@ -818,90 +1408,194 @@ Future<HubPouchScopeTransport?> activeHubPouchTransport() async {
   );
 }
 
-/// scope 的读写出入口：地址从这里格式化，别处不许拼字符串。
+/// Pouch v4 读写、查询、召回与本地镜像统一入口。
 class PouchScopeStore {
-  PouchScopeStore({required this.transport, required this.pouchId});
+  PouchScopeStore({
+    required this.transport,
+    required this.pouchId,
+    this.blobCache,
+    this.mirrorDb,
+  });
 
   final PouchScopeTransport transport;
 
   /// 当前袋子的 id（帧里的 `pouch_id`，也是地址的第一段）。
   final String pouchId;
 
-  /// 老 host 回 `bad_op` 后就不再每敲一次都试一遍索引搜索。
+  /// 可选本地 LRU 磁盘缓存（按 sha256 读穿缓存）。
+  final PouchBlobCache? blobCache;
+
+  /// 可选本地只读元数据镜像（断网只读兜底 + `changes.pull` 追平）。
+  final PouchMirrorDb? mirrorDb;
+
+  PouchV4Transport? get _v4 =>
+      transport is PouchV4Transport ? transport as PouchV4Transport : null;
+
   bool _searchOpUnsupported = false;
 
-  /// 老 host 回落搜索用的扁平清单；30 秒内复用，上传/删除时清掉。
   final Map<String, ({List<StoreEntry> files, int atMs})> _fallbackSearchLists =
       <String, ({List<StoreEntry> files, int atMs})>{};
   static const int _fallbackSearchTtlMs = 30 * 1000;
   static const int _fallbackSearchCacheLimit = 4;
 
-  /// 文件夹内容变了（上传/删除）时让老 host 的回落搜索重新拉清单。
   void clearSearchCache() => _fallbackSearchLists.clear();
 
   /// 列 `scope` 下 [path] 这一层的子项（目录折叠成一条）。
   ///
-  /// hub 的 `list` 是分页的（[limit] 一页、`next_cursor` 接下一页）：这里把
-  /// 所有页都翻完再折叠，调用方拿到的仍是"一整层"。
+  /// 联网成功时自动写入 [mirrorDb]；当主机离线且挂载了 [mirrorDb] 时自动退回本地只读镜像。
   Future<List<StoreEntry>> listChildren(
     PouchScope scope, {
     String path = '',
     int limit = 1000,
   }) async {
     final prefix = path.trim().replaceAll(RegExp(r'^/+|/+$'), '');
-    final flat = <StoreEntry>[];
-    String? cursor;
-    do {
-      final page = await transport.list(
-        pouchId: pouchId,
-        scope: scope,
-        prefix: prefix.isEmpty ? null : prefix,
-        limit: limit,
-        cursor: cursor,
-      );
-      flat.addAll(page.entries);
-      if (page.entries.isEmpty) break;
-      cursor = page.nextCursor;
-    } while (cursor != null && cursor.isNotEmpty);
-    return foldScopeListing(flat, path: prefix);
+    try {
+      final flat = <StoreEntry>[];
+      String? cursor;
+      do {
+        final page = await transport.list(
+          pouchId: pouchId,
+          scope: scope,
+          prefix: prefix.isEmpty ? null : prefix,
+          limit: limit,
+          cursor: cursor,
+        );
+        flat.addAll(page.entries);
+        if (page.entries.isEmpty) break;
+        cursor = page.nextCursor;
+      } while (cursor != null && cursor.isNotEmpty);
+      final mirror = mirrorDb;
+      if (mirror != null) {
+        unawaited(mirror.cacheEntries(
+          scope.id,
+          flat,
+          prefix: prefix,
+          replaceRange: true,
+        ));
+      }
+      return foldScopeListing(flat, path: prefix);
+    } on StoreException catch (e) {
+      final mirror = mirrorDb;
+      if (e.code == StoreError.masterOffline && mirror != null) {
+        final cached = await mirror.listEntries(scope.id, prefix: prefix);
+        return foldScopeListing(cached, path: prefix);
+      }
+      rethrow;
+    }
   }
 
-  /// 列 [prefix] 开头的 scope（玉简、群共享目录这类入口）。
-  ///
-  /// 空列表 = 确实一个都没有；读不到会抛 [StoreException]（带错误码），
-  /// 调用方不要把它当空态。
-  Future<List<String>> scopes(String prefix) =>
-      transport.scopes(pouchId: pouchId, prefix: prefix);
+  /// 列 [prefix] 开头的 scope ID 列表；离线且有 [mirrorDb] 时回退本地镜像。
+  Future<List<String>> scopes(String prefix) async {
+    final v4 = _v4;
+    try {
+      if (v4 != null) {
+        final infos = await v4.listScopesDetailed(
+          pouchId: pouchId,
+          prefix: prefix.isEmpty ? null : prefix,
+        );
+        final mirror = mirrorDb;
+        if (mirror != null) {
+          unawaited(mirror.cacheScopes(infos, replaceAll: prefix.isEmpty));
+        }
+        return <String>[for (final s in infos) s.id];
+      }
+      return await transport.scopes(pouchId: pouchId, prefix: prefix);
+    } on StoreException catch (e) {
+      final mirror = mirrorDb;
+      if (e.code == StoreError.masterOffline && mirror != null) {
+        final cached = await mirror.listScopes(
+          prefix: prefix.isEmpty ? null : prefix,
+        );
+        return <String>[for (final s in cached) s.id];
+      }
+      rethrow;
+    }
+  }
 
-  /// 这个 scope 里最近改过的文件（翻整个 scope，不限层级）。
-  ///
-  /// 「最近」按文件的 mtime 算：上传、覆盖、从别处同步进来都会刷新它，
-  /// 不另外记访问日志（v3 没有，记了也只在这台设备上看得到）。
-  /// 读不到时抛 [StoreException]，调用方别当空态。
+  /// 列带完整隔离与领域信息的 Scope 列表。
+  Future<List<PouchScopeInfo>> listScopesDetailed({
+    String? prefix,
+    String? domain,
+    String? parent,
+    int? limit,
+  }) async {
+    final v4 = _v4;
+    if (v4 == null) {
+      final ids = await transport.scopes(
+        pouchId: pouchId,
+        prefix: prefix ?? '',
+      );
+      return <PouchScopeInfo>[
+        for (final id in ids)
+          PouchScopeInfo(
+            id: id,
+            isolation: PouchScope.tryParse(id)?.isolation.wire ?? 'workspace',
+            domain: PouchScope.tryParse(id)?.domain ?? '',
+            ownerId: PouchScope.tryParse(id)?.ownerId ?? '',
+            parent: PouchScope.tryParse(id)?.parentId,
+          ),
+      ];
+    }
+    try {
+      final infos = await v4.listScopesDetailed(
+        pouchId: pouchId,
+        prefix: prefix,
+        domain: domain,
+        parent: parent,
+        limit: limit,
+      );
+      final mirror = mirrorDb;
+      if (mirror != null) {
+        unawaited(mirror.cacheScopes(
+          infos,
+          replaceAll: prefix == null && domain == null && parent == null,
+        ));
+      }
+      return infos;
+    } on StoreException catch (e) {
+      final mirror = mirrorDb;
+      if (e.code == StoreError.masterOffline && mirror != null) {
+        return mirror.listScopes(prefix: prefix, domain: domain);
+      }
+      rethrow;
+    }
+  }
+
+  /// 这个 scope 里最近改过的文件（新→旧）。
   Future<List<StoreEntry>> recentFiles(
     PouchScope scope, {
     int limit = 20,
   }) async {
-    final flat = <StoreEntry>[];
-    String? cursor;
-    do {
-      final page = await transport.list(
-        pouchId: pouchId,
-        scope: scope,
-        limit: 1000,
-        cursor: cursor,
-      );
-      flat.addAll(page.entries);
-      if (page.entries.isEmpty) break;
-      cursor = page.nextCursor;
-    } while (cursor != null && cursor.isNotEmpty);
-    return recentScopeFiles(flat, limit: limit);
+    try {
+      final flat = <StoreEntry>[];
+      String? cursor;
+      do {
+        final page = await transport.list(
+          pouchId: pouchId,
+          scope: scope,
+          limit: 1000,
+          cursor: cursor,
+        );
+        flat.addAll(page.entries);
+        if (page.entries.isEmpty) break;
+        cursor = page.nextCursor;
+      } while (cursor != null && cursor.isNotEmpty);
+      final mirror = mirrorDb;
+      if (mirror != null) {
+        unawaited(mirror.cacheEntries(scope.id, flat, replaceRange: true));
+      }
+      return recentScopeFiles(flat, limit: limit);
+    } on StoreException catch (e) {
+      final mirror = mirrorDb;
+      if (e.code == StoreError.masterOffline && mirror != null) {
+        final cached = await mirror.recentEntries(scope.id, limit: limit);
+        return recentScopeFiles(cached, limit: limit);
+      }
+      rethrow;
+    }
   }
 
-  /// 平铺列出 scope 里的文件，供客户端搜索 / 统计用。
-  ///
-  /// v3 的 `list` 本身就是扁平路径（不带目录记录），这里只负责翻页并截断
-  /// 扫描量，不折叠目录。默认最多扫 5000 条，和旧版搜索的上限一致。
+  /// 平铺列出 scope 里的文件。
   Future<List<StoreEntry>> listFiles(
     PouchScope scope, {
     int scanLimit = 5000,
@@ -927,10 +1621,54 @@ class PouchScopeStore {
     return out;
   }
 
-  /// 在 host 的 SQLite 索引里搜当前 scope 的路径。
-  ///
-  /// 新 host 走 `search` op：SQL 里先按 token 过滤，只回命中条目。老 host
-  /// 不认这个 op（`bad_op`）时回落到 [listFiles] + 客户端路径匹配。
+  /// 跨 Scope 统一召回检索（优先走 Hub `recall.search`；离线有镜像时自动回退本地搜索）。
+  Future<List<PouchRecallHit>> recallSearch(PouchRecallQuery query) async {
+    final v4 = _v4;
+    if (v4 != null) {
+      try {
+        return await v4.recallSearch(pouchId: pouchId, query: query);
+      } on StoreException catch (e) {
+        final mirror = mirrorDb;
+        if (e.code == StoreError.masterOffline && mirror != null) {
+          return mirror.searchOffline(
+            query.query ?? '',
+            scope: query.scope,
+            limit: query.limit,
+          );
+        }
+        rethrow;
+      }
+    }
+    final mirror = mirrorDb;
+    if (mirror != null) {
+      return mirror.searchOffline(
+        query.query ?? '',
+        scope: query.scope,
+        limit: query.limit,
+      );
+    }
+    return const <PouchRecallHit>[];
+  }
+
+  /// L1 渐进披露：获取单条命中的摘要与块数。
+  Future<PouchRecallSummary> recallSummary(String uri) {
+    final v4 = _v4;
+    if (v4 == null) {
+      throw StoreException(StoreError.badOp, 'transport does not support recall');
+    }
+    return v4.recallSummary(pouchId: pouchId, uri: uri);
+  }
+
+  /// L1 渐进披露：读取指定分块正文。
+  Future<PouchRecallChunk> recallChunk(String uri, int chunkIndex) {
+    final v4 = _v4;
+    if (v4 == null) {
+      throw StoreException(StoreError.badOp, 'transport does not support recall');
+    }
+    return v4.recallChunk(pouchId: pouchId, uri: uri, chunkIndex: chunkIndex);
+  }
+
+  /// 单 Scope 搜索（兼容原有签名，优先走 `recall.search` / `search` transport）。
   Future<List<StoreEntry>> search(
     PouchScope scope, {
     required String query,
@@ -963,7 +1701,6 @@ class PouchScopeStore {
       }
     }
 
-    // 老 host / 假 transport：把同一个 scope 的扁平清单拉回来再过滤。
     final tokens = q
         .toLowerCase()
         .split(RegExp(r'\s+'))
@@ -1021,32 +1758,100 @@ class PouchScopeStore {
     }
   }
 
-  /// 读一份文件；不存在返回 null。
-  Future<Uint8List?> read(PouchScope scope, String path) =>
-      transport.read(pouchId: pouchId, scope: scope, path: path);
+  /// 读一份文件；如果传入已知 [knownSha256] 且命中本地 [blobCache] 则直接返回缓存，
+  /// 未命中则从 Hub 拉取并自动写入 [blobCache]。不存在返回 null。
+  Future<Uint8List?> read(
+    PouchScope scope,
+    String path, {
+    String? knownSha256,
+  }) async {
+    final cache = blobCache;
+    if (cache != null &&
+        knownSha256 != null &&
+        PouchBlobCache.isValidSha256(knownSha256)) {
+      final hit = await cache.get(knownSha256);
+      if (hit != null) return hit;
+    }
+    final bytes = await transport.read(
+      pouchId: pouchId,
+      scope: scope,
+      path: path,
+    );
+    if (bytes != null && cache != null) {
+      try {
+        await cache.put(bytes);
+      } catch (_) {}
+    }
+    return bytes;
+  }
 
   /// 一份文件的元数据（含版本号）；不存在返回 null。
   Future<PouchFileMeta?> meta(PouchScope scope, String path) =>
       transport.meta(pouchId: pouchId, scope: scope, path: path);
 
-  /// 写一份文件，返回它的 v3 地址。
-  ///
-  /// [expectedVersion] 是读–改–写带上的版本号；文件被别人改过时抛
-  /// `version_conflict`，不会静默覆盖。
+  /// 写一份文件，返回它的 v4 地址。
   Future<String> write(
     PouchScope scope,
     String path,
     Uint8List bytes, {
     int? expectedVersion,
+    PouchClass pouchClass = PouchClass.doc,
+    String kind = 'file',
+    String title = '',
+    String mime = '',
+    Map<String, dynamic>? metaJson,
+    bool? retainTrash,
   }) async {
     final normalized = scopeStorePath(path);
-    await transport.write(
-      pouchId: pouchId,
-      scope: scope,
-      path: normalized,
-      bytes: bytes,
-      expectedVersion: expectedVersion,
-    );
+    Future<void> doWrite(int? ver) async {
+      final v4 = _v4;
+      if (v4 != null) {
+        await v4.writeEntry(
+          pouchId: pouchId,
+          scope: scope,
+          path: normalized,
+          bytes: bytes,
+          expectedVersion: ver,
+          pouchClass: pouchClass,
+          kind: kind,
+          title: title,
+          mime: mime,
+          metaJson: metaJson,
+          retainTrash: retainTrash,
+        );
+      } else {
+        await transport.write(
+          pouchId: pouchId,
+          scope: scope,
+          path: normalized,
+          bytes: bytes,
+          expectedVersion: ver,
+        );
+      }
+    }
+
+    try {
+      await doWrite(expectedVersion);
+    } on StoreException catch (e) {
+      // 调用方未显式传 expectedVersion（null）时，首次按 missing 写入若发现文件已存在，
+      // 自动拉一次 meta 版本再执行 CAS 覆盖；显式传了版本号则原样抛冲突。
+      if (expectedVersion == null && e.code == StoreError.versionConflict) {
+        final current = await meta(scope, normalized);
+        if (current != null) {
+          await doWrite(current.version);
+        } else {
+          rethrow;
+        }
+      } else {
+        rethrow;
+      }
+    }
+    final cache = blobCache;
+    if (cache != null) {
+      try {
+        await cache.put(bytes);
+      } catch (_) {}
+    }
     return uriFor(scope, normalized).format();
   }
 
@@ -1055,6 +1860,176 @@ class PouchScopeStore {
         scope: scope,
         path: scopeStorePath(path),
       );
+
+  // ── 内置统一 records 集合原语 ──────────────────────────────────────────────
+
+  Future<int> recordPut(
+    PouchScope scope,
+    String collection,
+    String recordId,
+    Object bodyJson, {
+    int? expectedVersion,
+    String status = '',
+    String title = '',
+    int? sortKey,
+    bool retainTrash = true,
+    bool keepExistingBlob = false,
+    Uint8List? blobBytes,
+    List<PouchRecordField> indexedFields = const <PouchRecordField>[],
+  }) {
+    final v4 = _v4;
+    if (v4 == null) {
+      throw StoreException(StoreError.badOp, 'transport does not support records');
+    }
+    return v4.recordPut(
+      pouchId: pouchId,
+      scope: scope,
+      collection: collection,
+      recordId: recordId,
+      bodyJson: bodyJson,
+      expectedVersion: expectedVersion,
+      status: status,
+      title: title,
+      sortKey: sortKey,
+      retainTrash: retainTrash,
+      keepExistingBlob: keepExistingBlob,
+      blobBytes: blobBytes,
+      indexedFields: indexedFields,
+    );
+  }
+
+  Future<PouchRecord?> recordGet(
+    PouchScope scope,
+    String collection,
+    String recordId,
+  ) {
+    final v4 = _v4;
+    if (v4 == null) {
+      throw StoreException(StoreError.badOp, 'transport does not support records');
+    }
+    return v4.recordGet(
+      pouchId: pouchId,
+      scope: scope,
+      collection: collection,
+      recordId: recordId,
+    );
+  }
+
+  Future<PouchRecordPage> recordQuery(
+    PouchScope scope,
+    String collection, {
+    String? status,
+    List<PouchFieldFilter> fieldFilters = const <PouchFieldFilter>[],
+    bool sortDesc = true,
+    int limit = 100,
+    String? cursor,
+  }) async {
+    final v4 = _v4;
+    if (v4 == null) {
+      throw StoreException(StoreError.badOp, 'transport does not support records');
+    }
+    try {
+      final page = await v4.recordQuery(
+        pouchId: pouchId,
+        scope: scope,
+        collection: collection,
+        status: status,
+        fieldFilters: fieldFilters,
+        sortDesc: sortDesc,
+        limit: limit,
+        cursor: cursor,
+      );
+      final mirror = mirrorDb;
+      if (mirror != null &&
+          cursor == null &&
+          status == null &&
+          fieldFilters.isEmpty) {
+        unawaited(mirror.cacheRecords(
+          scope.id,
+          collection,
+          page.records,
+          replaceCollection: !page.hasMore,
+        ));
+      }
+      return page;
+    } on StoreException catch (e) {
+      final mirror = mirrorDb;
+      if (e.code == StoreError.masterOffline && mirror != null) {
+        final cached = await mirror.queryRecords(
+          scope.id,
+          collection,
+          status: status,
+          limit: limit,
+        );
+        return PouchRecordPage(records: cached);
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> recordDelete(
+    PouchScope scope,
+    String collection,
+    String recordId, {
+    int? expectedVersion,
+    bool retainTrash = true,
+  }) {
+    final v4 = _v4;
+    if (v4 == null) {
+      throw StoreException(StoreError.badOp, 'transport does not support records');
+    }
+    return v4.recordDelete(
+      pouchId: pouchId,
+      scope: scope,
+      collection: collection,
+      recordId: recordId,
+      expectedVersion: expectedVersion,
+      retainTrash: retainTrash,
+    );
+  }
+
+  /// 消费 `changes.pull` 追平本地 [mirrorDb]；若 `epoch` 变化会自动重置镜像并重拉 Scope 列表。
+  Future<({int appliedRows, int headSeq, bool epochReset})> syncMirror({
+    int pageLimit = 500,
+    int maxPages = 50,
+  }) async {
+    final mirror = mirrorDb;
+    final v4 = _v4;
+    if (mirror == null || v4 == null) {
+      return (appliedRows: 0, headSeq: 0, epochReset: false);
+    }
+    var state = await mirror.readState();
+    var totalApplied = 0;
+    var epochReset = false;
+    var pages = 0;
+    while (pages < maxPages) {
+      pages++;
+      final page = await v4.changesPull(
+        pouchId: pouchId,
+        sinceSeq: state.headSeq,
+        limit: pageLimit,
+      );
+      final res = await mirror.applyChanges(page);
+      if (res.needsFullRefresh) {
+        epochReset = true;
+        final scopes = await v4.listScopesDetailed(pouchId: pouchId);
+        await mirror.cacheScopes(scopes, replaceAll: true);
+        state = await mirror.readState();
+        pages = 0;
+        continue;
+      }
+      totalApplied += res.appliedRows;
+      state = await mirror.readState();
+      if (page.rows.length < pageLimit || state.headSeq >= page.headSeq) {
+        break;
+      }
+    }
+    return (
+      appliedRows: totalApplied,
+      headSeq: state.headSeq,
+      epochReset: epochReset,
+    );
+  }
 
   /// 这只袋子里某个 scope 的地址。
   PouchV2Uri uriFor(PouchScope scope, [String path = '']) =>
@@ -1072,8 +2047,6 @@ bool isInternalScopeFile(String path) =>
     false;
 
 /// 一堆扁平条目里最近改过的文件（新→旧，最多 [limit] 条）。
-///
-/// 丢掉目录条目和点开头的文件；mtime 相同的按路径排，顺序稳定（测试可复现）。
 List<StoreEntry> recentScopeFiles(
   Iterable<StoreEntry> entries, {
   int limit = 20,
@@ -1089,11 +2062,7 @@ List<StoreEntry> recentScopeFiles(
   return files;
 }
 
-/// hub 的 `list` 回的是扁平路径；浏览器只要当前一层的子项。
-///
-/// - `docs/a.md` → 文件 `docs/a.md`；
-/// - `docs/sub/b.md` → 目录 `docs/sub`；
-/// - 与 `path` 不在同一层的条目丢掉。
+/// hub 的 `entry.list` 回的是扁平路径；浏览器只要当前一层的子项。
 List<StoreEntry> foldScopeListing(
   Iterable<StoreEntry> entries, {
   String path = '',

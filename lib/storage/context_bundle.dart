@@ -182,7 +182,7 @@ class ContextBundleService {
   Future<String?> _groupSharedUri(String groupId) async {
     try {
       final scoped = await StoreService.instance.scopeStore();
-      return scoped.uriFor(PouchScope.groupShared(groupId)).format();
+      return scoped.uriFor(PouchScope.group(groupId), 'shared').format();
     } on StoreException catch (e) {
       if (e.code == StoreError.notPaired) return null;
       rethrow;

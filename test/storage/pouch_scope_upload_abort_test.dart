@@ -3,7 +3,6 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/peer/services/peer_connection_manager.dart';
-import 'package:shepaw/storage/local_store.dart';
 import 'package:shepaw/storage/pouch_scope.dart';
 import 'package:shepaw/storage/pouch_scope_store.dart';
 import 'package:shepaw/storage/store_protocol.dart';
@@ -13,31 +12,28 @@ class _StubPeer {
   final controller = StreamController<PeerControlEvent>.broadcast();
   final frames = <Map<String, dynamic>>[];
   String failOp = '';
-  /// 让失败帧回指定 code（例如 version_conflict，重试逻辑按它分流）。
   String failCode = 'internal';
-  /// 老主机不认 write.abort 时回的错误码，用来验证不盖掉原始异常。
   String abortCode = '';
-  /// 发送本身失败（连接断了）：abort 不能盖掉原始异常。
   bool abortSendFails = false;
 
   Future<bool> send(String peerId, Map<String, dynamic> frame) async {
     frames.add(frame);
     final op = frame['op'] as String;
-    if (op == 'write.abort' && abortSendFails) return false;
+    if (op == PouchV4Op.uploadAbort && abortSendFails) return false;
     final errorCode = op == failOp
         ? failCode
-        : (op == 'write.abort' ? abortCode : '');
+        : (op == PouchV4Op.uploadAbort ? abortCode : '');
     final reply = <String, dynamic>{
       'type': 'pouch',
       'op': errorCode.isEmpty ? 'result' : 'error',
-      'v': 2,
+      'v': 4,
       'req_id': frame['req_id'],
     };
     if (errorCode.isNotEmpty) {
       reply['code'] = errorCode;
       reply['message'] = 'boom';
     } else {
-      reply['data'] = op == 'write.begin'
+      reply['data'] = op == PouchV4Op.uploadBegin
           ? <String, dynamic>{'upload_id': 'u1'}
           : <String, dynamic>{'ok': true};
     }
@@ -53,15 +49,16 @@ class _StubPeer {
 }
 
 void main() {
-  test('pouch 帧同时带 req_id 与 request_id，拒收回执能对上', () {
+  test('pouch v4 帧同时带 req_id、request_id 与 v=4', () {
     final frame = pouchRequestFrame(
-      op: StoreOp.writeAbort,
+      op: PouchV4Op.uploadAbort,
       reqId: 'r-1',
       pouchId: 'p1',
       scope: PouchScope.files,
       fields: const <String, dynamic>{'upload_id': 'u1'},
     );
     expect(frame['type'], 'pouch');
+    expect(frame['v'], 4);
     expect(frame['req_id'], 'r-1');
     expect(frame['request_id'], 'r-1');
     expect(frame['pouch_id'], 'p1');
@@ -69,8 +66,8 @@ void main() {
     expect(frame['upload_id'], 'u1');
   });
 
-  for (final failingOp in ['write.chunk', 'commit']) {
-    test('配对通道：$failingOp 失败会补发 write.abort 归还槽位', () async {
+  for (final failingOp in [PouchV4Op.uploadChunk, PouchV4Op.uploadCommit]) {
+    test('配对通道：$failingOp 失败会补发 upload.abort 归还槽位', () async {
       final hub = _StubPeer()..failOp = failingOp;
       final transport = HubPouchScopeTransport(
         peerId: 'peer-1',
@@ -92,10 +89,10 @@ void main() {
       expect(
         hub.frames.map((frame) => frame['op']).toList(),
         [
-          'write.begin',
-          'write.chunk',
-          if (failingOp == 'commit') 'commit',
-          'write.abort',
+          PouchV4Op.uploadBegin,
+          PouchV4Op.uploadChunk,
+          if (failingOp == PouchV4Op.uploadCommit) PouchV4Op.uploadCommit,
+          PouchV4Op.uploadAbort,
         ],
       );
       expect(hub.frames.last['upload_id'], 'u1');
@@ -107,7 +104,7 @@ void main() {
     });
   }
 
-  test('配对通道：写入成功不补发 write.abort', () async {
+  test('配对通道：写入成功不补发 upload.abort', () async {
     final hub = _StubPeer();
     final transport = HubPouchScopeTransport(
       peerId: 'peer-1',
@@ -120,14 +117,17 @@ void main() {
       path: 'note.md',
       bytes: Uint8List.fromList([1, 2, 3]),
     );
-    expect(hub.frames.map((frame) => frame['op']).toList(),
-        ['write.begin', 'write.chunk', 'commit']);
+    expect(hub.frames.map((frame) => frame['op']).toList(), [
+      PouchV4Op.uploadBegin,
+      PouchV4Op.uploadChunk,
+      PouchV4Op.uploadCommit,
+    ]);
     await hub.close();
   });
 
-  test('配对通道：老主机回 bad_op 也要保留原始失败原因', () async {
+  test('配对通道：abort 回 bad_op 也要保留原始失败原因', () async {
     final hub = _StubPeer()
-      ..failOp = 'commit'
+      ..failOp = PouchV4Op.uploadCommit
       ..abortCode = 'bad_op';
     final transport = HubPouchScopeTransport(
       peerId: 'peer-1',
@@ -141,17 +141,16 @@ void main() {
         path: 'note.md',
         bytes: Uint8List.fromList([1, 2, 3]),
       ),
-      // 原始写入错误不能被 abort 的 bad_op 盖掉。
       throwsA(isA<StoreException>()
           .having((e) => e.code, 'code', 'internal')),
     );
-    expect(hub.frames.last['op'], 'write.abort');
+    expect(hub.frames.last['op'], PouchV4Op.uploadAbort);
     await hub.close();
   });
 
   test('配对通道：version_conflict 原样抛出，重试判断不会被 abort 改写', () async {
     final hub = _StubPeer()
-      ..failOp = 'commit'
+      ..failOp = PouchV4Op.uploadCommit
       ..failCode = 'version_conflict';
     final transport = HubPouchScopeTransport(
       peerId: 'peer-1',
@@ -168,13 +167,13 @@ void main() {
       throwsA(isA<StoreException>()
           .having((e) => e.code, 'code', 'version_conflict')),
     );
-    expect(hub.frames.last['op'], 'write.abort');
+    expect(hub.frames.last['op'], PouchV4Op.uploadAbort);
     await hub.close();
   });
 
   test('配对通道：撤帧发送失败也要保留原始写入异常', () async {
     final hub = _StubPeer()
-      ..failOp = 'commit'
+      ..failOp = PouchV4Op.uploadCommit
       ..abortSendFails = true;
     final transport = HubPouchScopeTransport(
       peerId: 'peer-1',
@@ -191,7 +190,7 @@ void main() {
       throwsA(isA<StoreException>()
           .having((e) => e.code, 'code', 'internal')),
     );
-    expect(hub.frames.last['op'], 'write.abort');
+    expect(hub.frames.last['op'], PouchV4Op.uploadAbort);
     await hub.close();
   });
 
@@ -229,7 +228,7 @@ void main() {
       data: <String, dynamic>{
         'type': 'pouch',
         'op': 'result',
-        'v': 2,
+        'v': 4,
         'req_id': sent!['req_id'],
         'data': <String, dynamic>{
           'entries': <dynamic>[],

@@ -278,7 +278,7 @@ class DataExportImportService {
           final roots = <String>{};
           for (final id in await scoped.scopes('agent:')) {
             final scope = PouchScope.tryParse(id);
-            if (scope == null || scope.kind != PouchScopeKind.agent) continue;
+            if (scope == null || !scope.isAgent || scope.isSubScope) continue;
             final entries = await scoped.listChildren(
               scope,
               path: MemoryPaths.entriesDir(),

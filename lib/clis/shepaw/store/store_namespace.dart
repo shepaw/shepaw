@@ -39,13 +39,8 @@ Future<String?> groupWorkspaceAccessError(String uri) async {
 
 /// 群家族 scope 归属的群 id；不属于群家族返回 null。
 String? _groupOfScope(PouchScope scope) {
-  if (scope.family != PouchScopeFamily.group) return null;
-  if (scope.kind == PouchScopeKind.group ||
-      scope.kind == PouchScopeKind.shared) {
-    return scope.ownerId;
-  }
-  // 成员 scope 的 owner 是 agent，群在父 scope 上；会话/任务同理。
-  return scope.parent?.ownerId ?? scope.ownerId;
+  if (!scope.isGroup) return null;
+  return scope.rootId;
 }
 
 Future<String?> _groupMembershipError(String gid) async {
@@ -56,12 +51,9 @@ Future<String?> _groupMembershipError(String gid) async {
   return null;
 }
 
-/// v3 助手私有区（`agent:<aid>…`）的归属校验；与 v2 `runtime` 同一套规则。
+/// 助手私有区（`agent:<aid>…`）的归属校验。
 String? _agentScopeOwnerError(PouchScope scope) {
-  final owner = scope.kind == PouchScopeKind.agent
-      ? scope.ownerId
-      : scope.parent?.ownerId ?? scope.ownerId;
-  return storeOwnerError(owner, label: 'pouch scope');
+  return storeOwnerError(scope.rootId, label: 'pouch scope');
 }
 
 /// 私有空间归属校验：本人、She、或当前群运行时 owner 可访问。
@@ -98,13 +90,10 @@ Future<String?> storeAgentAccessError(String uri) async {
     if (scoped.parsedScope.family == PouchScopeFamily.agent) {
       return _agentScopeOwnerError(scoped.parsedScope);
     }
-    // 三层工作流树（实例 / 带父链的运行）里的产物、锚点和草稿都由 Hub
-    // 管理，Agent CLI 不该绕过主机 ACL 直接读写；模板库 `flow:<name>`
-    // 仍是只读的流程定义，保持原样。
+    // 工作流实例 scope (`flow:<iid>`) 里的运行产物、锚点和草稿均由 Hub 管理，
+    // Agent CLI 不能绕过主机 ACL 直接读写。
     final scope = scoped.parsedScope;
-    if (scope.family == PouchScopeFamily.flow &&
-        (scope.kind == PouchScopeKind.instance ||
-            (scope.kind == PouchScopeKind.run && scope.parentId != null))) {
+    if (scope.isFlow) {
       return '工作流实例 / 运行 scope 由 Hub 管理，Agent CLI 不能访问';
     }
     return null;

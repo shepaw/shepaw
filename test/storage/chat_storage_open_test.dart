@@ -11,7 +11,7 @@ void main() {
       channelId: 'channel-1',
     );
     expect(target.scope.id, 'agent:agent-1:session:channel-1');
-    expect(target.scope.kind, PouchScopeKind.session);
+    expect(target.scope.isSession, isTrue);
     expect(target.path, 'attachments');
     expect(target.relatedPrefix, 'agent:agent-1');
   });
@@ -32,8 +32,8 @@ void main() {
       group: true,
       channelId: 'group-1',
     );
-    expect(target.scope.id, 'group:group-1:shared');
-    expect(target.path, 'files/attachments');
+    expect(target.scope.id, 'group:group-1');
+    expect(target.path, 'shared/files/attachments');
     expect(target.relatedPrefix, 'group:group-1');
   });
 
@@ -132,14 +132,14 @@ void main() {
     expect(opened.path, 'attachments');
   });
 
-  test('会话 id 是关键字时整段退回 files，不改落到助手根', () {
+  test('owner 含非 scope 字符时整段退回 files', () {
     final target = resolveChatStorageOpen(
       group: false,
-      agentId: 'agent-1',
-      channelId: 'shared',
+      agentId: 'agent+bad',
+      channelId: 'sess-1',
     );
     expect(target.scope, PouchScope.files);
-    expect(target.path, 'uploads/agent-1/attachments');
-    expect(target.relatedPrefix, 'agent:agent-1');
+    expect(target.path, 'uploads/agent+bad/attachments');
+    expect(target.relatedPrefix, isEmpty);
   });
 }

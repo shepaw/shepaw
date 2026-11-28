@@ -348,23 +348,24 @@ class _FlowRunScreenState extends State<FlowRunScreen> {
     }
   }
 
-  /// 产物自身的 scope 也能补出实例坐标：run scope 的父级就是实例；旧主机
-  /// 给的畸形字符串按 `:run:` 前缀兜底，不拿它拼 URI。
+  /// 产物自身的 scope 也能补出实例坐标：支持 v4 单根 `flow:<iid>` 及旧三层格式。
   void _syncCoordsFromArtifacts(Iterable<FlowArtifact> artifacts) {
     for (final artifact in artifacts) {
       final scope = artifact.scope;
       if (scope.isEmpty) continue;
-      final parent = PouchScope.tryParse(scope)?.parentId;
-      if (parent != null && parent.contains(':instance:')) {
-        _instanceScope ??= parent;
+      final parsed = PouchScope.tryParse(scope);
+      if (parsed != null && parsed.isFlow && !parsed.isSubScope) {
+        _instanceScope ??= parsed.id;
+        _instanceId ??= parsed.ownerId;
+        _runScope ??= parsed.id;
+        continue;
       }
       final marker = scope.lastIndexOf(':run:');
       if (marker > 0) {
-        // 实例列表带 include_descendants，会看到兄弟运行的产物；只认末段等于
-        // 本次 runId 的 scope，否则「本次运行」会串到别的运行上去。
         final runId = scope.substring(marker + ':run:'.length);
         if (runId == widget.runId && !runId.contains('/')) {
-          _runScope ??= scope;
+          _runScope ??= PouchScope.buildFlowRunScope(
+              scope.substring(0, marker), runId);
         }
         _instanceScope ??= scope.substring(0, marker);
       } else if (scope.contains(':instance:')) {
@@ -372,23 +373,31 @@ class _FlowRunScreenState extends State<FlowRunScreen> {
       }
     }
     if (_instanceId == null && _instanceScope != null) {
-      final parts = _instanceScope!.split(':instance:');
-      if (parts.length == 2 &&
-          parts.last.isNotEmpty &&
-          !parts.last.contains(':')) {
-        _instanceId = parts.last;
+      final parsed = PouchScope.tryParse(_instanceScope!);
+      if (parsed != null && parsed.isFlow && !parsed.isSubScope) {
+        _instanceId = parsed.ownerId;
+      } else {
+        final parts = _instanceScope!.split(':instance:');
+        if (parts.length == 2 &&
+            parts.last.isNotEmpty &&
+            !parts.last.contains(':')) {
+          _instanceId = parts.last;
+        }
       }
     }
   }
 
-  /// 主机列实例 scope 会带上子运行（include_descendants）；「本实例」这一栏
-  /// 只留已 promote 到实例层的产物，运行层的仍归「本次运行」。
+  /// 主机列实例 scope 会带上所有产物；「本实例」一栏优先保留实例级（promoted）产物，
+  /// v4 下所有产物共享 `flow:<iid>`，直接按 `scope == instance` 或无 `:run:` 保留。
   List<FlowArtifact> _promotedOnly(List<FlowArtifact> artifacts) {
     final instance = _instanceScope;
     if (instance == null || instance.isEmpty) return artifacts;
+    final normInstance =
+        PouchScope.buildFlowRunScope(instance, widget.runId) ?? instance;
     return [
       for (final artifact in artifacts)
         if (artifact.scope == instance ||
+            artifact.scope == normInstance ||
             (!artifact.scope.contains(':run:') &&
                 artifact.scope.contains(':instance:')))
           artifact,

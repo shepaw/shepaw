@@ -11,6 +11,8 @@
 /// - 主机不在线不落标记，下次再试。
 library;
 
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
 import '../models/jade_slip.dart';
@@ -124,36 +126,46 @@ class SlipScopeMigration {
     }
     var moved = 0;
     for (final id in ids) {
-      final scope = PouchScope.slip(id);
-      moved += await _importRecord(local, scoped, scope, id, devices);
-      moved += await _importAttachments(local, scoped, scope, id, devices);
+      moved += await _importRecord(local, scoped, id, devices);
+      moved += await _importAttachments(local, scoped, id, devices);
     }
     return moved;
   }
 
-  /// 补记录：所有 device 目录里第一份能读到、且 hub 还没有的 `<id>.json`。
+  /// 补记录：所有 device 目录里第一份能读到、且 hub 还没有的 `<id>.json` → `app:com.shepaw.slip` `records(slips)`。
   static Future<int> _importRecord(
     LocalStore local,
     PouchScopeStore scoped,
-    PouchScope scope,
     String id,
     List<String> devices,
   ) async {
-    if (await scoped.meta(scope, 'slip.json') != null) return 0;
+    if (await scoped.recordGet(PouchScope.slipApp, 'slips', id) != null) {
+      return 0;
+    }
     for (final device in devices) {
       final bytes = await _readAll(local, device, '$id.json');
       if (bytes == null) continue;
-      await scoped.write(scope, 'slip.json', bytes);
+      final decoded = jsonDecode(utf8.decode(bytes));
+      final map = decoded is Map ? decoded : const <String, dynamic>{};
+      await scoped.recordPut(
+        PouchScope.slipApp,
+        'slips',
+        id,
+        decoded as Object,
+        expectedVersion: 0,
+        status: (map['status'] as String?)?.trim() ?? 'open',
+        title: (map['title'] as String?)?.trim() ?? '',
+        sortKey: (map['updated_at'] as num?)?.toInt(),
+      );
       return 1;
     }
     return 0;
   }
 
-  /// 补 `<id>/files/*`：scope 里已有同名文件就跳过。
+  /// 补 `<id>/files/*` → `app:com.shepaw.slip` 下的 `data/slips/<id>/files/<name>`。
   static Future<int> _importAttachments(
     LocalStore local,
     PouchScopeStore scoped,
-    PouchScope scope,
     String id,
     List<String> devices,
   ) async {
@@ -171,11 +183,17 @@ class SlipScopeMigration {
         if (entry.isDir || !entry.path.startsWith('$dir/')) continue;
         final name = entry.path.substring(dir.length + 1);
         if (name.isEmpty) continue;
-        final path = 'files/$name';
-        if (await scoped.meta(scope, path) != null) continue;
+        final path = 'data/slips/$id/files/$name';
+        if (await scoped.meta(PouchScope.slipApp, path) != null) continue;
         final bytes = await _readAll(local, device, entry.path);
         if (bytes == null) continue;
-        await scoped.write(scope, path, bytes);
+        await scoped.write(
+          PouchScope.slipApp,
+          path,
+          bytes,
+          expectedVersion: 0,
+          pouchClass: PouchClass.blob,
+        );
         moved++;
       }
     }
