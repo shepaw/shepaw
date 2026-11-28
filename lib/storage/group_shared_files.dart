@@ -1,34 +1,33 @@
 import 'dart:typed_data';
 
-import 'local_store.dart';
 import 'pouch_scope.dart';
 import 'pouch_scope_store.dart';
+import 'pouch_types.dart';
 import 'store_service.dart';
 
-/// 群共享文件（[G4]）：`group:<gid>:shared` 下的 `files/<rel>`。
+/// 群共享文件（Pouch v4）：`group:<gid>` 下的 `shared/files/<rel>`。
 ///
-/// 只认群 id：群会话怎么切都不影响这里 —— 共享面是群的，不是会话的
-/// （会话自己的附件在 `group:<gid>:session:<sid>/attachments/`）。
+/// 与 Rust `v4/conventions.rs` 对齐：群共享面直接拍平在 `group:<gid>` 下，
+/// 不再创建冗余子 Scope `group:<gid>:shared`。
 class GroupSharedFiles {
   GroupSharedFiles({required PouchScopeStore scopes}) : _scopes = scopes;
 
   final PouchScopeStore _scopes;
 
-  /// scope 里文件所在的子目录。
-  static const filesDir = 'files';
+  /// scope 里共享文件所在的子目录前缀。
+  static const filesDir = 'shared/files';
 
   /// 取当前袋子的写入口；没有袋子时抛未配对错误。
   static Future<GroupSharedFiles> resolve() async => GroupSharedFiles(
         scopes: await StoreService.instance.scopeStore(),
       );
 
-  /// 群共享面的 scope（`group:<gid>:shared`）。
-  static PouchScope scopeOf(String groupId) => PouchScope.groupShared(groupId);
+  /// 群共享面所在的 scope（`group:<gid>`）。
+  static PouchScope scopeOf(String groupId) => PouchScope.group(groupId);
 
-  /// 列一层：[path] 相对 `files/`，空串是共享根。
+  /// 列一层：[path] 相对 `shared/files/`，空串是共享根。
   ///
-  /// 返回的条目路径已去掉 `files/` 前缀（`docs/a.md`），调用方只看共享根之下的
-  /// 相对路径。
+  /// 返回的条目路径已去掉 `shared/files/` 前缀（`docs/a.md`）。
   Future<List<StoreEntry>> list(String groupId, {String path = ''}) async {
     final rel = _rel(path);
     final scope = scopeOf(groupId);
@@ -52,18 +51,17 @@ class GroupSharedFiles {
     return _scopes.read(scopeOf(groupId), '$filesDir/$rel');
   }
 
-  /// 写一份共享文件，返回它的地址（`pouch://<id>/group:<gid>:shared/...`）。
+  /// 写一份共享文件，返回它的 v4 地址（`pouch://<id>/group:<gid>/shared/files/...`）。
   Future<String> write(String groupId, String path, Uint8List bytes) async {
     final rel = _rel(path);
     final scope = scopeOf(groupId);
     final target = '$filesDir/$rel';
-    // 文档读–改–写：带上当前版本；新建（没有 meta）按 Missing 写。
     final current = await _scopes.meta(scope, target);
     return _scopes.write(
       scope,
       target,
       bytes,
-      expectedVersion: current?.version,
+      expectedVersion: current?.version ?? 0,
     );
   }
 
@@ -83,6 +81,10 @@ class GroupSharedFiles {
     if (rel == filesDir) return '';
     if (rel.startsWith('$filesDir/')) {
       rel = rel.substring(filesDir.length + 1);
+    } else if (rel == 'files') {
+      return '';
+    } else if (rel.startsWith('files/')) {
+      rel = rel.substring('files/'.length);
     }
     return rel.replaceAll(RegExp(r'/+$'), '');
   }
@@ -92,6 +94,10 @@ class GroupSharedFiles {
     if (value == filesDir) return '';
     if (value.startsWith('$filesDir/')) {
       return value.substring(filesDir.length + 1);
+    }
+    if (value == 'files') return '';
+    if (value.startsWith('files/')) {
+      return value.substring('files/'.length);
     }
     return value;
   }

@@ -24,44 +24,33 @@ Future<PouchScopeLabel?> resolvePouchScopeLabel(PouchScope scope) async {
     return title.isEmpty ? null : title;
   }
 
-  switch (scope.kind) {
-    case PouchScopeKind.group:
-    case PouchScopeKind.shared:
-      final name = await nameOf(scope);
-      if (name == null) return null;
-      return PouchScopeLabel(title: name, subtitle: scope.kind.label);
-
-    case PouchScopeKind.member:
-      final member = await nameOf(scope);
-      final group = await nameOf(scope.parent);
-      if (member == null && group == null) return null;
-      return PouchScopeLabel(
-        title: member ?? scope.kind.label,
-        subtitle: group ?? scope.kind.label,
-      );
-
-    case PouchScopeKind.session:
-      final session = await nameOf(scope);
-      final parent = await nameOf(scope.parent);
-      if (session == null && parent == null) return null;
-      return PouchScopeLabel(
-        title: session ?? scope.kind.label,
-        subtitle: parent ?? scope.kind.label,
-      );
-
-    case PouchScopeKind.task:
-      // 任务标题没有统一入口；至少用父会话名当副标题，别只摆 id。
-      final parent = await nameOf(scope.parent);
-      if (parent == null) return null;
-      return PouchScopeLabel(title: scope.kind.label, subtitle: parent);
-
-    case PouchScopeKind.agent:
-      final agent = await nameOf(scope);
-      if (agent == null) return null;
-      return PouchScopeLabel(title: agent, subtitle: scope.kind.label);
-
-    default:
-      // 固定分区、技能、玉简、工作流等暂不在这里解析。
-      return null;
+  if (scope.isSession) {
+    final session = await nameOf(scope);
+    final parent = await nameOf(scope.parent);
+    if (session == null && parent == null) return null;
+    return PouchScopeLabel(
+      title: session ?? '会话',
+      subtitle: parent ?? (scope.isAgent ? '助手' : '群'),
+    );
   }
+
+  if (scope.isGroup && !scope.isSubScope) {
+    final name = await nameOf(scope);
+    if (name == null) return null;
+    return PouchScopeLabel(title: name, subtitle: '群');
+  }
+
+  if (scope.isAgent && !scope.isSubScope) {
+    final agent = await nameOf(scope);
+    if (agent == null) return null;
+    return PouchScopeLabel(title: agent, subtitle: '助手');
+  }
+
+  if (scope.isSubScope) {
+    final parent = await nameOf(scope.parent);
+    if (parent == null) return null;
+    return PouchScopeLabel(title: scope.domain, subtitle: parent);
+  }
+
+  return null;
 }

@@ -400,11 +400,11 @@ void main() {
       expect(ref.storeUri, 'pouch://files/docs/a.md');
     });
 
-    test('scoped 引用生成 v3 三段式地址，且不走本机解析', () async {
+    test('scoped 引用生成 v4 三段式地址，且不走本机解析', () async {
       final ref = StoreAttachmentRef.scoped(
         pouchId: pouchId,
-        scope: PouchScope.groupShared(groupId).id,
-        path: 'files/新建 文档.md',
+        scope: PouchScope.group(groupId).id,
+        path: 'shared/files/新建 文档.md',
         displayName: '新建 文档.md',
         sizeBytes: 22,
       );
@@ -412,9 +412,12 @@ void main() {
       expect(ref.isScoped, isTrue);
       expect(
         ref.storeUri,
-        startsWith('pouch://$pouchId/group:$groupId:shared/files/'),
+        startsWith('pouch://$pouchId/group:$groupId/shared/files/'),
       );
-      expect(PouchV2Uri.tryParse(ref.storeUri)?.path, 'files/新建 文档.md');
+      expect(
+        PouchV2Uri.tryParse(ref.storeUri)?.path,
+        'shared/files/新建 文档.md',
+      );
       expect(await ref.resolveLocalFile(), isNull);
     });
   });

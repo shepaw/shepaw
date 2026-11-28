@@ -131,18 +131,18 @@ void main() {
     expect(page.entries.single.path, 'docs/a.md');
     final listFrame = hub.frames.last;
     expect(listFrame['type'], 'pouch');
-    expect(listFrame['v'], 2);
+    expect(listFrame['v'], 4);
     expect(listFrame['pouch_id'], 'p1');
     expect(listFrame['scope'], 'files');
-    expect(listFrame['op'], 'list');
-    expect(listFrame['path'], 'docs');
+    expect(listFrame['op'], PouchV4Op.entryList);
+    expect(listFrame['prefix'], 'docs');
     expect(listFrame['limit'], 10);
     expect(listFrame['cursor'], 'docs/0.md');
 
     hub.reply = (frame) => <String, dynamic>{
           'type': 'pouch',
           'op': 'result',
-          'v': 2,
+          'v': 4,
           'req_id': frame['req_id'],
           'data': <String, dynamic>{
             'data': base64Encode(utf8.encode('hello')),
@@ -160,17 +160,19 @@ void main() {
     hub.reply = (frame) {
       final op = frame['op'];
       final data = switch (op) {
-        'write.begin' => <String, dynamic>{'upload_id': 'u1'},
-        'commit' => <String, dynamic>{
+        PouchV4Op.uploadBegin => <String, dynamic>{'upload_id': 'u1'},
+        PouchV4Op.uploadCommit => <String, dynamic>{
             'ok': true,
-            'uris': ['pouch://p1/files/note.md'],
+            'entries': [
+              {'uri': 'pouch://p1/files/note.md'}
+            ],
           },
         _ => <String, dynamic>{'ok': true},
       };
       return <String, dynamic>{
         'type': 'pouch',
         'op': 'result',
-        'v': 2,
+        'v': 4,
         'req_id': frame['req_id'],
         'data': data,
       };
@@ -183,15 +185,19 @@ void main() {
       bytes: Uint8List.fromList(utf8.encode('hello')),
     );
     final ops = hub.frames.map((frame) => frame['op']).toList();
-    expect(ops, ['write.begin', 'write.chunk', 'commit']);
+    expect(ops, [
+      PouchV4Op.uploadBegin,
+      PouchV4Op.uploadChunk,
+      PouchV4Op.uploadCommit,
+    ]);
     expect(hub.frames[1]['upload_id'], 'u1');
     expect(hub.frames[1]['data'], base64Encode(utf8.encode('hello')));
-    expect(hub.frames[2]['upload_ids'], ['u1']);
+    expect((hub.frames[2]['items'] as List).single['upload_id'], 'u1');
     await hub.stop();
   });
 
-  test('本机通道：写入中途失败会补发 write.abort 归还槽位', () async {
-    for (final failingOp in ['write.chunk', 'commit']) {
+  test('本机通道：写入中途失败会补发 upload.abort 归还槽位', () async {
+    for (final failingOp in [PouchV4Op.uploadChunk, PouchV4Op.uploadCommit]) {
       final socketPath =
           '${root.path}/pouch-${failingOp.replaceAll('.', '-')}.sock';
       final hub = await _StubHub.start(socketPath);
@@ -204,7 +210,7 @@ void main() {
           return <String, dynamic>{
             'type': 'pouch',
             'op': 'error',
-            'v': 2,
+            'v': 4,
             'req_id': frame['req_id'],
             'code': 'internal',
             'message': 'boom',
@@ -213,9 +219,9 @@ void main() {
         return <String, dynamic>{
           'type': 'pouch',
           'op': 'result',
-          'v': 2,
+          'v': 4,
           'req_id': frame['req_id'],
-          'data': frame['op'] == 'write.begin'
+          'data': frame['op'] == PouchV4Op.uploadBegin
               ? <String, dynamic>{'upload_id': 'u1'}
               : <String, dynamic>{'ok': true},
         };
@@ -233,10 +239,10 @@ void main() {
       expect(
         hub.frames.map((frame) => frame['op']).toList(),
         [
-          'write.begin',
-          'write.chunk',
-          if (failingOp == 'commit') 'commit',
-          'write.abort',
+          PouchV4Op.uploadBegin,
+          PouchV4Op.uploadChunk,
+          if (failingOp == PouchV4Op.uploadCommit) PouchV4Op.uploadCommit,
+          PouchV4Op.uploadAbort,
         ],
         reason: '$failingOp 失败也必须把 upload_id 撤掉',
       );
@@ -248,13 +254,13 @@ void main() {
   test('本机通道：撤帧没有回包也有超时上限，原始错误照常抛出', () async {
     final socketPath = '${root.path}/pouch-silent-abort.sock';
     final hub = await _StubHub.start(socketPath);
-    hub.silentOps.add(StoreOp.writeAbort);
+    hub.silentOps.add(PouchV4Op.uploadAbort);
     hub.reply = (frame) {
-      if (frame['op'] == StoreOp.commit) {
+      if (frame['op'] == PouchV4Op.uploadCommit) {
         return <String, dynamic>{
           'type': 'pouch',
           'op': 'error',
-          'v': 2,
+          'v': 4,
           'req_id': frame['req_id'],
           'code': 'internal',
           'message': 'boom',
@@ -263,9 +269,9 @@ void main() {
       return <String, dynamic>{
         'type': 'pouch',
         'op': 'result',
-        'v': 2,
+        'v': 4,
         'req_id': frame['req_id'],
-        'data': frame['op'] == StoreOp.writeBegin
+        'data': frame['op'] == PouchV4Op.uploadBegin
             ? <String, dynamic>{'upload_id': 'u1'}
             : <String, dynamic>{'ok': true},
       };
@@ -286,10 +292,13 @@ void main() {
           .having((e) => e.code, 'code', 'internal')),
     );
     sw.stop();
-    // 撤帧的连接 + 回包各有 2 秒上限，不能无限等，也不能盖掉原始错误。
     expect(sw.elapsed.inMilliseconds, lessThan(8000));
-    expect(hub.frames.map((frame) => frame['op']).toList(),
-        [StoreOp.writeBegin, StoreOp.writeChunk, StoreOp.commit, StoreOp.writeAbort]);
+    expect(hub.frames.map((frame) => frame['op']).toList(), [
+      PouchV4Op.uploadBegin,
+      PouchV4Op.uploadChunk,
+      PouchV4Op.uploadCommit,
+      PouchV4Op.uploadAbort,
+    ]);
     await hub.stop();
   });
 

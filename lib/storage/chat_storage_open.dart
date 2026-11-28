@@ -80,7 +80,7 @@ ChatStorageOpenTarget resolveChatStorageOpen({
       ? (group ? 'group:$owner' : 'agent:$owner')
       : '';
   final scopeId = group
-      ? (sid.isEmpty ? 'group:$owner:shared' : 'group:$owner:session:$sid')
+      ? (sid.isEmpty ? 'group:$owner' : 'group:$owner:session:$sid')
       : (sid.isEmpty ? 'agent:$owner' : 'agent:$owner:session:$sid');
   final parsed = PouchScope.tryParse(scopeId);
   if (parsed == null) {
@@ -98,10 +98,10 @@ ChatStorageOpenTarget resolveChatStorageOpen({
 }
 
 /// 私聊附件直接在会话的 `attachments/` 下。
-/// 群会话被主机放在 `attachments/uploads/`（固定分组段，按内容哈希去重）。
-/// 没有会话时，两边都在各自 scope 的 `files/attachments/`。
+/// 群会话放在 `attachments/uploads/`。
+/// 没有会话时，群在 `group:<gid>` 的 `shared/files/attachments`，私聊在 `agent:<aid>` 的 `files/attachments`。
 String _attachmentPath({required bool group, required bool hasSession}) {
-  if (!hasSession) return 'files/attachments';
+  if (!hasSession) return group ? 'shared/files/attachments' : 'files/attachments';
   if (group) return 'attachments/uploads';
   return 'attachments';
 }

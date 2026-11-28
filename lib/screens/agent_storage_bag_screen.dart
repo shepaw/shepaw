@@ -181,11 +181,6 @@ class _AgentStorageBagScreenState extends State<AgentStorageBagScreen> {
               candidate.id == scope.id ||
               candidate.id.startsWith('${scope.id}:'),
           scopeLoader: () => _agentScopes(scopeOwner),
-          onOpenLegacy: () => _openSpace(
-            space: StoreSpace.runtime,
-            path: RuntimePaths.runtimeRoot(owner),
-            title: title,
-          ),
         ),
       ),
     );

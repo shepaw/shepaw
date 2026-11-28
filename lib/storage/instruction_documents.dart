@@ -4,40 +4,50 @@ import 'dart:typed_data';
 import 'package:uuid/uuid.dart';
 
 import '../models/instruction_set.dart';
-import 'local_store.dart';
 import 'pouch_scope.dart';
 import 'pouch_scope_store.dart';
 import 'store_protocol.dart';
 
-/// 主机惜宝和 App 共用的指令布局：`instruction:<id>`。
+/// 主机惜宝和 App 共用的 Pouch v4 指令布局（ADR-3 / ADR-5）：
 ///
-/// `meta.json` 放显示名，`revisions/<n>/INSTRUCTION.md` 放正文。
-/// 显示名可以是中文；scope id 用 uuid，因为 scope 语法不接受中文和 `&`。
+/// 收口到第一方系统应用 `app:com.shepaw.instruction`：
+/// - 元数据与当前快照：`records(collection = "instructions", record_id = <id>)`
+///   （带二级索引字段 `name`，1 次 RPC 列出全部指令）；
+/// - 历史修订正文：`data/instructions/<id>/revisions/<n>/INSTRUCTION.md`。
 class InstructionDocuments {
   InstructionDocuments(this._store);
 
   final PouchScopeStore _store;
   static const _uuid = Uuid();
 
-  static const metaFile = 'meta.json';
+  static const collection = 'instructions';
   static const contentFile = 'INSTRUCTION.md';
 
+  static String revisionPath(String id, int revision) =>
+      'data/instructions/$id/revisions/$revision/$contentFile';
+
   /// 列出指令。
-  ///
-  /// [includeContent] 为 false 时只读 `meta.json`，不读正文；聊天输入框的
-  /// 下拉只需要名称/描述，能省掉每条一次读文件。选中后再按 id 取正文。
-  /// [viewerAgentId] 非空时按可见性过滤（公共 + 该 Agent 的私有）；
-  /// [publicOnly] 只留公共指令（群聊菜单）。[ownerAgentId] 是精确归属过滤。
   Future<List<InstructionSet>> list({
     String? ownerAgentId,
     String? viewerAgentId,
     bool publicOnly = false,
     bool includeContent = true,
   }) async {
-    final ids = await _store.scopes('instruction:');
-    // 各 scope 互不依赖，并发读；否则 N 条指令就是 2N 次串行往返。
+    final records = <PouchRecord>[];
+    String? cursor;
+    do {
+      final page = await _store.recordQuery(
+        PouchScope.instructionApp,
+        collection,
+        limit: 200,
+        cursor: cursor,
+      );
+      records.addAll(page.records);
+      cursor = page.nextCursor;
+    } while (cursor != null && cursor.isNotEmpty);
+
     final loaded = await Future.wait(
-      ids.map((scopeId) => _readScope(scopeId, includeContent: includeContent)),
+      records.map((r) => _fromRecord(r, includeContent: includeContent)),
     );
     final owner = ownerAgentId?.trim() ?? '';
     final viewer = viewerAgentId?.trim() ?? '';
@@ -60,10 +70,15 @@ class InstructionDocuments {
     bool includeContent = true,
     String? viewerAgentId,
   }) async {
-    final item = await _readScope(
-      'instruction:${id.trim()}',
-      includeContent: includeContent,
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) return null;
+    final rec = await _store.recordGet(
+      PouchScope.instructionApp,
+      collection,
+      trimmed,
     );
+    if (rec == null) return null;
+    final item = await _fromRecord(rec, includeContent: includeContent);
     final viewer = viewerAgentId?.trim() ?? '';
     if (item == null || (viewer.isNotEmpty && !item.visibleTo(viewer))) {
       return null;
@@ -78,11 +93,20 @@ class InstructionDocuments {
   }) async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return null;
-    for (final item in await list(
-      includeContent: includeContent,
-      viewerAgentId: viewerAgentId,
-    )) {
-      if (item.name == trimmed) return item;
+    final page = await _store.recordQuery(
+      PouchScope.instructionApp,
+      collection,
+      fieldFilters: <PouchFieldFilter>[
+        PouchFieldFilter.eqText('name', trimmed),
+      ],
+      limit: 10,
+    );
+    final viewer = viewerAgentId?.trim() ?? '';
+    for (final rec in page.records) {
+      final item = await _fromRecord(rec, includeContent: includeContent);
+      if (item == null || item.name != trimmed) continue;
+      if (viewer.isNotEmpty && !item.visibleTo(viewer)) continue;
+      return item;
     }
     return null;
   }
@@ -119,8 +143,6 @@ class InstructionDocuments {
     );
   }
 
-  /// 已确认名字没被占用时落盘。批量迁移要逐条写，调用方手里已有名称表，
-  /// 不能再让每条记录各扫一遍袋子。
   Future<InstructionSet> _createRecord({
     required String name,
     required String? description,
@@ -142,13 +164,10 @@ class InstructionDocuments {
       current: 1,
       createdAt: createdAt ?? now,
       updatedAt: now,
+      expectedVersion: 0,
     );
   }
 
-  /// 把 SQLite 里的旧行并进储物袋。同名已在、且袋子更新，则保留袋子那份。
-  ///
-  /// [known] 是调用方已经读到的袋子现状（按显示名索引）。批量迁移时传进来，
-  /// 免得每一行都重新扫一遍袋子；新写入的记录会补进这张表。
   Future<void> reconcileFromLegacy(
     InstructionSet item, {
     Map<String, InstructionSet>? known,
@@ -158,17 +177,13 @@ class InstructionDocuments {
     final existing = byName[name];
     if (existing == null) {
       final content = item.content.trim();
-      // 旧表里名称或正文为空的坏行不值得搬；create 本来也会拒绝它们。
       if (name.isEmpty || content.isEmpty) return;
       final created = await _createRecord(
         name: name,
         description: _clean(item.description),
         content: content,
-        // 旧记录没有可见性标记：owner 是生成者，搬进袋子时按公共处理。
-        ownerAgentId:
-            item.hasExplicitVisibility ? item.ownerAgentId : '',
-        ownerAgentName:
-            item.hasExplicitVisibility ? item.ownerAgentName : '',
+        ownerAgentId: item.hasExplicitVisibility ? item.ownerAgentId : '',
+        ownerAgentName: item.hasExplicitVisibility ? item.ownerAgentName : '',
         id: item.id,
         createdAt: item.createdAt,
       );
@@ -181,8 +196,7 @@ class InstructionDocuments {
       content: item.content,
       description: item.description,
       ownerAgentId: item.hasExplicitVisibility ? item.ownerAgentId : '',
-      ownerAgentName:
-          item.hasExplicitVisibility ? item.ownerAgentName : '',
+      ownerAgentName: item.hasExplicitVisibility ? item.ownerAgentName : '',
       clearDescription: item.description == null,
     );
     byName[updated.name] = updated;
@@ -197,8 +211,14 @@ class InstructionDocuments {
     String? ownerAgentName,
     bool clearDescription = false,
   }) async {
-    final existing = await getById(id);
-    if (existing == null) {
+    final rec = await _store.recordGet(
+      PouchScope.instructionApp,
+      collection,
+      id.trim(),
+    );
+    final existing =
+        rec == null ? null : await _fromRecord(rec, includeContent: true);
+    if (rec == null || existing == null) {
       throw StateError('instruction not found: $id');
     }
     final nextName = (name ?? existing.name).trim();
@@ -224,8 +244,7 @@ class InstructionDocuments {
     final bumped = nextContent != null &&
         nextContent.isNotEmpty &&
         nextContent != existing.content;
-    final current = await _currentRevision(id);
-    // 非 null 表示改可见性；空字符串就是「转为公共」，不能再当“没传”。
+    final current = _revisionOfRecord(rec);
     final nextOwnerId =
         ownerAgentId == null ? existing.ownerAgentId : ownerAgentId.trim();
     final nextOwnerName = ownerAgentId == null
@@ -234,7 +253,7 @@ class InstructionDocuments {
             ? (ownerAgentName ?? existing.ownerAgentName)
             : (ownerAgentName ?? '');
     return _write(
-      id: id,
+      id: existing.id,
       name: nextName,
       description: nextDescription,
       content: body,
@@ -243,17 +262,33 @@ class InstructionDocuments {
       current: bumped ? current + 1 : current,
       createdAt: existing.createdAt,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
+      expectedVersion: rec.version,
     );
   }
 
   Future<void> delete(String id) async {
-    final scope = PouchScope.tryParse('instruction:${id.trim()}');
-    if (scope == null) return;
-    final current = await _currentRevision(id);
-    await _deleteIfExists(scope, metaFile);
-    // meta.json 一删这条记录就看不见了；历史 revision 也一起清掉，别留空壳。
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) return;
+    final rec = await _store.recordGet(
+      PouchScope.instructionApp,
+      collection,
+      trimmed,
+    );
+    final current = rec == null ? 0 : _revisionOfRecord(rec);
+    try {
+      await _store.recordDelete(
+        PouchScope.instructionApp,
+        collection,
+        trimmed,
+      );
+    } on StoreException catch (error) {
+      if (error.code != StoreError.notFound) rethrow;
+    }
     for (var revision = 1; revision <= current; revision++) {
-      await _deleteIfExists(scope, 'revisions/$revision/$contentFile');
+      await _deleteIfExists(
+        PouchScope.instructionApp,
+        revisionPath(trimmed, revision),
+      );
     }
   }
 
@@ -276,33 +311,41 @@ class InstructionDocuments {
     required int current,
     required int createdAt,
     required int updatedAt,
+    required int expectedVersion,
   }) async {
-    final scope = PouchScope.instruction(id);
     final meta = <String, Object?>{
       'id': id,
       'name': name,
       'owner_agent_id': ownerAgentId,
       'owner_agent_name': ownerAgentName,
-      // 旧版本没有这个字段，owner 只是生成者；从这里开始才表示可见范围。
       'visibility_version': InstructionSet.currentVisibilityVersion,
       'current': current,
       'created_at': createdAt,
       'updated_at': updatedAt,
+      'description': description ?? '',
     };
-    if (description != null && description.isNotEmpty) {
-      meta['description'] = description;
-    } else {
-      meta['description'] = '';
-    }
-    await _put(
-      scope,
-      'revisions/$current/$contentFile',
+    final revPath = revisionPath(id, current);
+    final existingRev = await _store.meta(PouchScope.instructionApp, revPath);
+    await _store.write(
+      PouchScope.instructionApp,
+      revPath,
       Uint8List.fromList(utf8.encode(content)),
+      expectedVersion: existingRev?.version ?? 0,
     );
-    await _put(
-      scope,
-      metaFile,
-      Uint8List.fromList(utf8.encode(jsonEncode(meta))),
+    await _store.recordPut(
+      PouchScope.instructionApp,
+      collection,
+      id,
+      meta,
+      expectedVersion: expectedVersion,
+      status: ownerAgentId.isEmpty ? 'public' : 'private',
+      title: name,
+      sortKey: updatedAt,
+      indexedFields: <PouchRecordField>[
+        PouchRecordField.text('name', name),
+        if (ownerAgentId.isNotEmpty)
+          PouchRecordField.text('owner_agent_id', ownerAgentId),
+      ],
     );
     return InstructionSet(
       id: id,
@@ -316,76 +359,48 @@ class InstructionDocuments {
     );
   }
 
-  Future<void> _put(PouchScope scope, String path, Uint8List bytes) async {
-    final existing = await _store.meta(scope, path);
-    await _store.write(
-      scope,
-      path,
-      bytes,
-      expectedVersion: existing?.version,
-    );
-  }
-
-  Future<InstructionSet?> _readScope(
-    String scopeId, {
+  Future<InstructionSet?> _fromRecord(
+    PouchRecord rec, {
     bool includeContent = true,
   }) async {
-    final scope = PouchScope.tryParse(scopeId);
-    if (scope == null || scope.kind != PouchScopeKind.instruction) return null;
-    final raw = await _store.read(scope, metaFile);
-    if (raw == null || raw.isEmpty) return null;
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(utf8.decode(raw));
-    } catch (_) {
-      return null;
-    }
-    if (decoded is! Map) return null;
-    final meta = decoded.cast<String, Object?>();
-    final name = (meta['name'] as String?)?.trim() ?? '';
+    final meta = rec.bodyMap;
+    if (meta == null) return null;
+    final name = (meta['name'] as String?)?.trim() ?? rec.title.trim();
     if (name.isEmpty) return null;
-    final current = (meta['current'] as num?)?.toInt() ?? 1;
-    final revision = current < 1 ? 1 : current;
+    final id = (meta['id'] as String?)?.trim().isNotEmpty == true
+        ? (meta['id'] as String).trim()
+        : rec.recordId;
+    final revision = _revisionOfRecord(rec);
     final visibilityVersion =
         (meta['visibility_version'] as num?)?.toInt() ?? 0;
     final explicit =
         visibilityVersion >= InstructionSet.currentVisibilityVersion;
     var content = '';
     if (includeContent) {
-      final body = await _store.read(scope, 'revisions/$revision/$contentFile');
+      final body = await _store.read(
+        PouchScope.instructionApp,
+        revisionPath(id, revision),
+      );
       content = body == null ? '' : utf8.decode(body).trim();
     }
     return InstructionSet(
-      id: (meta['id'] as String?)?.trim().isNotEmpty == true
-          ? (meta['id'] as String).trim()
-          : scope.ownerId,
+      id: id,
       name: name,
       description: _clean(meta['description'] as String?),
       content: content,
-      // 旧记录没有可见性标记：owner 是当时的生成者，按公共处理。
       ownerAgentId:
           explicit ? ((meta['owner_agent_id'] as String?)?.trim() ?? '') : '',
       ownerAgentName:
           explicit ? ((meta['owner_agent_name'] as String?) ?? '') : '',
       visibilityVersion: visibilityVersion,
-      createdAt: (meta['created_at'] as num?)?.toInt() ?? 0,
-      updatedAt: (meta['updated_at'] as num?)?.toInt() ?? 0,
+      createdAt: (meta['created_at'] as num?)?.toInt() ?? rec.createdMs,
+      updatedAt: (meta['updated_at'] as num?)?.toInt() ?? rec.updatedMs,
     );
   }
 
-  Future<int> _currentRevision(String id) async {
-    final scope = PouchScope.tryParse('instruction:$id');
-    if (scope == null) return 1;
-    final raw = await _store.read(scope, metaFile);
-    if (raw == null) return 1;
-    try {
-      final decoded = jsonDecode(utf8.decode(raw));
-      if (decoded is Map) {
-        final current = (decoded['current'] as num?)?.toInt() ?? 1;
-        return current < 1 ? 1 : current;
-      }
-    } catch (_) {}
-    return 1;
+  int _revisionOfRecord(PouchRecord rec) {
+    final raw = (rec.bodyMap?['current'] as num?)?.toInt() ?? 1;
+    return raw < 1 ? 1 : raw;
   }
 
   String? _usableId(String? id) {

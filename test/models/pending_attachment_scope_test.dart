@@ -90,8 +90,8 @@ void main() {
     );
     final ref = StoreAttachmentRef.scoped(
       pouchId: pouchId,
-      scope: PouchScope.groupShared(groupId).id,
-      path: 'files/report.bin',
+      scope: PouchScope.group(groupId).id,
+      path: 'shared/files/report.bin',
       displayName: 'report.bin',
       sizeBytes: payload.length,
     );

@@ -28,14 +28,14 @@ void main() {
     final names = pouchAttachmentNames(<Map<String, dynamic>>[
       <String, dynamic>{
         'metadata': <String, dynamic>{
-          'pouch_uri': 'pouch://p1/group:g1:shared/chat/$hash',
+          'pouch_uri': 'pouch://p1/group:g1/shared/chat/$hash',
           'name': '合影.jpg',
           'type': 'image',
         },
       },
     ]);
 
-    expect(names['group:g1:shared']![hash], '合影.jpg');
+    expect(names['group:g1']![hash], '合影.jpg');
   });
 
   test('source_url 里的袋子地址也能带回原名', () {
@@ -100,11 +100,11 @@ void main() {
         };
 
     final names = pouchAttachmentNames(<Map<String, dynamic>>[
-      row('group:g1:shared', '群 A.png'),
-      row('group:g2:shared', '群 B.png'),
+      row('group:g1', '群 A.png'),
+      row('group:g2', '群 B.png'),
     ]);
 
-    expect(names['group:g1:shared']![hash], '群 A.png');
-    expect(names['group:g2:shared']![hash], '群 B.png');
+    expect(names['group:g1']![hash], '群 A.png');
+    expect(names['group:g2']![hash], '群 B.png');
   });
 }

@@ -6,8 +6,8 @@ import '../peer/services/peer_storage_service.dart';
 import '../services/store_open_service.dart';
 import '../storage/chat_storage_open.dart';
 import '../storage/device_identity.dart';
+import '../storage/group_shared_files.dart';
 import '../storage/group_workspace_service.dart';
-import '../storage/local_store.dart';
 import '../storage/pouch_scope.dart';
 import '../storage/pouch_scope_store.dart';
 import '../storage/store_device_target.dart';
@@ -141,17 +141,10 @@ Future<void> openGroupWorkspaceBag(
     MaterialPageRoute<void>(
       builder: (_) => PouchScopeBrowserScreen(
         store: scoped,
-        initialScope: PouchScope.groupShared(groupId),
+        initialScope: PouchScope.group(groupId),
+        initialPath: GroupSharedFiles.filesDir,
         title: title,
-        // 群聊天附件可能在群族 scope，也可能在子群 channel scope（上传按
-        // 当前会话的 channel_id 归位）。两边都补进左栏，免得图片落在
-        // 另一个 gid 下就再也翻不到。
         scopeLoader: () => _groupChatScopes(scoped, groupId, channelId),
-        onOpenLegacy: () => openGroupWorkspaceLegacyBag(
-          context,
-          groupId: groupId,
-          title: title,
-        ),
       ),
     ),
   );

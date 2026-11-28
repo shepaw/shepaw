@@ -7,9 +7,11 @@ import 'dart:convert';
 
 import 'pouch_scope.dart';
 
-/// 协议版本。v2 新增 import.*；v3 新增 sync.hello；v4 新增 master 迁移/指针；
-/// v4.2 新增版本化 URI（versions.*/manifest）与交接（handoff.*/artifact.state）。
+export 'pouch_types.dart';
+
+/// 协议版本。v4 统一收口为 `type = "pouch", v = 4`（RFC §6.4）。
 const int kStoreProtocolVersion = 4;
+const int kPouchProtocolVersionV4 = 4;
 
 /// peer 层控制帧路由 type / 协议命名空间。
 const String kStoreControlType = 'pouch';
@@ -104,6 +106,41 @@ class StoreOp {
   /// 出站分享目录宣布（无 req_id 通知帧）：本机分享给对端的 space/path 白名单。
   static const shareAnnounce = 'share.announce';
 
+  static const result = 'result';
+  static const error = 'error';
+}
+
+/// Pouch v4 协议帧操作名（严格对齐 Rust `crates/pouch/src/v4/protocol.rs`）。
+class PouchV4Op {
+  PouchV4Op._();
+
+  // Scope
+  static const scopesList = 'scopes.list';
+
+  // Entry
+  static const entryList = 'entry.list';
+  static const entryMeta = 'entry.meta';
+  static const entryRead = 'entry.read';
+  static const entryDelete = 'entry.delete';
+
+  // Upload (流式上传 + 事务化多文件提交)
+  static const uploadBegin = 'upload.begin';
+  static const uploadChunk = 'upload.chunk';
+  static const uploadStatus = 'upload.status';
+  static const uploadAbort = 'upload.abort';
+  static const uploadCommit = 'upload.commit';
+
+  // Record (统一内置集合原语)
+  static const recordPut = 'record.put';
+  static const recordGet = 'record.get';
+  static const recordQuery = 'record.query';
+  static const recordDelete = 'record.delete';
+
+  // Sync & Recall
+  static const changesPull = 'changes.pull';
+  static const recallSearch = 'recall.search';
+
+  // Reply
   static const result = 'result';
   static const error = 'error';
 }

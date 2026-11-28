@@ -81,8 +81,6 @@ class _StorageFilePickerScreenState extends State<StorageFilePickerScreen> {
         maxPickCount: widget.maxSelection,
         title: l10n.chat_storageFilePickerTitle,
         scopeLoader: () => _sessionScopes(store),
-        // v3 里找不到旧附件时，直接切回 v2 的本机/主机 space 浏览。
-        onOpenLegacy: () => setState(() => _hasScope = false),
       );
     }
     return StorageBrowserScreen(

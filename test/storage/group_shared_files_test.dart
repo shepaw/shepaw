@@ -106,36 +106,35 @@ class _MemoryTransport implements PouchScopeTransport {
 Uint8List _bytes(String text) => Uint8List.fromList(utf8.encode(text));
 
 void main() {
-  test('共享文件落在 group:<gid>:shared/files 下', () async {
+  test('共享文件落在 group:<gid>/shared/files 下', () async {
     final transport = _MemoryTransport();
     final shared = GroupSharedFiles(
       scopes: PouchScopeStore(transport: transport, pouchId: 'p1'),
     );
 
     final uri = await shared.write('group_a', '/docs/a.md', _bytes('hi'));
-    expect(uri, 'pouch://p1/group:group_a:shared/files/docs/a.md');
-    expect(transport.calls.last['scope'], 'group:group_a:shared');
-    expect(transport.calls.last['path'], 'files/docs/a.md');
+    expect(uri, 'pouch://p1/group:group_a/shared/files/docs/a.md');
+    expect(transport.calls.last['scope'], 'group:group_a');
+    expect(transport.calls.last['path'], 'shared/files/docs/a.md');
 
     expect(utf8.decode((await shared.read('group_a', 'docs/a.md'))!), 'hi');
-    expect(transport.calls.last['path'], 'files/docs/a.md');
+    expect(transport.calls.last['path'], 'shared/files/docs/a.md');
 
     await shared.delete('group_a', 'docs/a.md');
-    expect(transport.calls.last['path'], 'files/docs/a.md');
+    expect(transport.calls.last['path'], 'shared/files/docs/a.md');
     expect(await shared.read('group_a', 'docs/a.md'), isNull);
   });
 
-  test('列一层时去掉 files/ 前缀，只给共享根之下的相对路径', () async {
+  test('列一层时去掉 shared/files/ 前缀，只给共享根之下的相对路径', () async {
     final transport = _MemoryTransport();
-    transport.files['group:group_a:shared'] = <String, Uint8List>{
-      'files/a.md': _bytes('a'),
-      'files/docs/b.md': _bytes('bb'),
+    transport.files['group:group_a'] = <String, Uint8List>{
+      'shared/files/a.md': _bytes('a'),
+      'shared/files/docs/b.md': _bytes('bb'),
     };
     final shared = GroupSharedFiles(
       scopes: PouchScopeStore(transport: transport, pouchId: 'p1'),
     );
     final entries = await shared.list('group_a');
-    // 目录在前（foldScopeListing 的排序）。
     expect(entries.map((e) => e.path).toList(), ['docs', 'a.md']);
 
     final nested = await shared.list('group_a', path: 'docs');
@@ -147,24 +146,23 @@ void main() {
     final shared = GroupSharedFiles(
       scopes: PouchScopeStore(transport: transport, pouchId: 'p1'),
     );
-    // 同一个群，无论这一端切到哪条会话，共享面都是 group:<gid>:shared。
     await shared.write('group_a', 'a.md', _bytes('1'));
     await shared.write('group_a', 'b.md', _bytes('2'));
     final scopes = transport.calls
         .map((call) => call['scope'] as String)
         .toSet();
-    expect(scopes, {'group:group_a:shared'});
+    expect(scopes, {'group:group_a'});
     expect(scopes.any((id) => id.contains(':session:')), isFalse);
   });
 
-  test('已经带了 files/ 的路径不会叠成 files/files', () async {
+  test('已经带了 files/ 或 shared/files/ 的路径不会叠层', () async {
     final transport = _MemoryTransport();
     final shared = GroupSharedFiles(
       scopes: PouchScopeStore(transport: transport, pouchId: 'p1'),
     );
     await shared.write('group_a', 'files/a.md', _bytes('x'));
-    expect(transport.calls.last['path'], 'files/a.md');
-    await shared.list('group_a', path: 'files/docs');
-    expect(transport.calls.last['prefix'], 'files/docs');
+    expect(transport.calls.last['path'], 'shared/files/a.md');
+    await shared.list('group_a', path: 'shared/files/docs');
+    expect(transport.calls.last['prefix'], 'shared/files/docs');
   });
 }

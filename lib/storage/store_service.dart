@@ -22,7 +22,9 @@ import 'device_identity.dart';
 import 'import_auth_service.dart';
 import 'local_store.dart';
 import 'master_migration_service.dart';
+import 'pouch_blob_cache.dart';
 import 'pouch_local_socket.dart';
+import 'pouch_mirror_db.dart';
 import 'pouch_scope.dart';
 import 'pouch_scope_store.dart';
 import 'pouch_session.dart';
@@ -142,11 +144,35 @@ class StoreService {
 
   PouchScopeStore? _cachedScopeStore;
   String? _cachedScopeKey;
+  PouchMirrorDb? _cachedMirrorDb;
 
-  /// 换袋子后丢掉上一只的 scope 通道，下次按新的登录态再建。
+  /// 换袋子后丢掉上一只的 scope 通道与只读镜像连接，下次按新的登录态再建。
   void resetScopeCache() {
     _cachedScopeStore = null;
     _cachedScopeKey = null;
+    final mirror = _cachedMirrorDb;
+    _cachedMirrorDb = null;
+    if (mirror != null) {
+      unawaited(mirror.close());
+    }
+  }
+
+  Future<({PouchBlobCache? cache, PouchMirrorDb? mirror})> _openLocalV4Helpers(
+    String pouchId,
+  ) async {
+    try {
+      final docs = await AppPaths.documents();
+      final pouchDir = Directory(p.join(docs.path, 'shepaw', 'pouches', pouchId));
+      final cache = PouchBlobCache(rootDir: pouchDir);
+      final mirror = await PouchMirrorDb.open(
+        rootDir: pouchDir,
+        pouchId: pouchId,
+      );
+      _cachedMirrorDb = mirror;
+      return (cache: cache, mirror: mirror);
+    } catch (_) {
+      return (cache: null, mirror: null);
+    }
   }
 
   /// 当前袋子的 id：登录过就是登录的那只；本机 hub 有 `pouch.sock` 时是
@@ -164,11 +190,7 @@ class StoreService {
         hubRoot: localHubRootOverride,
       );
 
-  /// 当前袋子的 scope 读写面。
-  ///
-  /// 用 hub 的 v3 帧（`scope` + `pouch_id`）：App 不再自己拼 space/device。
-  /// 登录过袋子就走配对通道；没登录但本机有 hub（`pouch.sock`）就走本机
-  /// 通道；两者都没有才抛 [StoreError.notPaired]。
+  /// 当前袋子的 Pouch v4 读写面（自动挂载本地 LRU 缓存 `blobs/` 与只读镜像 `mirror.sqlite`）。
   Future<PouchScopeStore> scopeStore() async {
     final override = scopeStoreOverride;
     if (override != null) return override;
@@ -177,12 +199,15 @@ class StoreService {
       final key = '${session.pouchId}|${session.hostPeerId}';
       final cached = _cachedScopeStore;
       if (cached != null && _cachedScopeKey == key) return cached;
+      final helpers = await _openLocalV4Helpers(session.pouchId);
       final store = PouchScopeStore(
         transport: HubPouchScopeTransport(
           peerId: session.hostPeerId,
           send: (peerId, frame) => _manager.sendControl(peerId, frame),
         ),
         pouchId: session.pouchId,
+        blobCache: helpers.cache,
+        mirrorDb: helpers.mirror,
       );
       _cachedScopeStore = store;
       _cachedScopeKey = key;
@@ -193,12 +218,15 @@ class StoreService {
       final key = 'local|${local.pouchId}|${local.socketPath}';
       final cached = _cachedScopeStore;
       if (cached != null && _cachedScopeKey == key) return cached;
+      final helpers = await _openLocalV4Helpers(local.pouchId);
       final store = PouchScopeStore(
         transport: LocalPouchSocketTransport(
           socketPath: local.socketPath,
           pouchId: local.pouchId,
         ),
         pouchId: local.pouchId,
+        blobCache: helpers.cache,
+        mirrorDb: helpers.mirror,
       );
       _cachedScopeStore = store;
       _cachedScopeKey = key;

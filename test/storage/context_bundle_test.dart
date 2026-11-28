@@ -152,7 +152,7 @@ void main() {
       isGroup: true,
     );
 
-    expect(out, contains('pouch://$pouchId/group:group-bundle:shared'));
+    expect(out, contains('pouch://$pouchId/group:group-bundle/shared'));
     expect(out, isNot(contains('pouch://workspaces/group-bundle/shared')));
   });
 }

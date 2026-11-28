@@ -15,53 +15,7 @@ import 'store_event_log.dart';
 import 'volume_usage.dart';
 import 'workspace_mount_registry.dart';
 
-/// store 层错误（StoreService 转为 error 帧）。
-class StoreException implements Exception {
-  StoreException(this.code, [this.message = '']);
-  final String code;
-  final String message;
-  @override
-  String toString() => 'StoreException($code): $message';
-}
-
-/// list/meta 返回的文件/目录条目。
-class StoreEntry {
-  StoreEntry({
-    required this.path,
-    required this.size,
-    required this.sha256,
-    required this.mtimeMs,
-    this.kind = 'file',
-  });
-
-  final String path;
-  final int size;
-  final String sha256;
-  final int mtimeMs;
-
-  /// `'file'` | `'dir'`（有限 depth 列表时目录也会出现）。
-  final String kind;
-
-  bool get isDir => kind == 'dir';
-
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'path': path,
-        'size': size,
-        'sha256': sha256,
-        'mtime': mtimeMs,
-        if (kind != 'file') 'kind': kind,
-      };
-
-  factory StoreEntry.fromJson(Map<String, dynamic> json) => StoreEntry(
-        path: json['path'] as String? ?? '',
-        size: (json['size'] as num?)?.toInt() ?? 0,
-        sha256: json['sha256'] as String? ?? '',
-        mtimeMs: (json['mtime'] as num?)?.toInt() ??
-            (json['mtime_ms'] as num?)?.toInt() ??
-            0,
-        kind: json['kind'] as String? ?? 'file',
-      );
-}
+export 'pouch_types.dart' show StoreEntry, StoreException;
 
 /// 回收站条目（spec §2.8）。
 class RecycleEntry {

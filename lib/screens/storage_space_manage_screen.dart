@@ -73,9 +73,6 @@ class _StorageSpaceManageScreenState extends State<StorageSpaceManageScreen> {
   /// [G4]：有它就默认按 scope 浏览器，space/device 那套退到「旧数据」入口。
   bool _hasScopeStore = false;
 
-  /// 用户主动点了「旧数据」：本次停在 space 浏览页。
-  bool _forceLegacy = false;
-
   void _handleMoreAction(StorageMoreAction action) {
     switch (action) {
       case StorageMoreAction.hideInternal:
@@ -132,17 +129,11 @@ class _StorageSpaceManageScreenState extends State<StorageSpaceManageScreen> {
     }
     final l10n = AppLocalizations.of(context);
     final space = widget.initialSpace;
-    // 主机现在只认 v3 的 scope 请求，v2 的 space/device 视图发过去会报
-    // 「scope required」并只剩一个空页。所以只要袋子在，一律走 scope 浏览；
-    // v2 留给「旧数据」入口（[onOpenLegacy]）自己退回去。
-    if (_hasScopeStore && !_forceLegacy) {
+    if (_hasScopeStore) {
       return PouchScopeBrowserScreen(
         title: space == null ? l10n.storage_title : storageSpaceLabel(l10n, space),
         initialScope: space == StoreSpace.files ? PouchScope.files : null,
         lockToInitialScope: space == StoreSpace.files,
-        onOpenLegacy: space == null
-            ? () => setState(() => _forceLegacy = true)
-            : null,
       );
     }
     return StorageBrowserScreen(
