@@ -3556,10 +3556,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String chat_copySessionInfoPayload(
-    String title,
-    String sessionId,
-    String channelId,
-  ) {
+      String title, String sessionId, String channelId) {
     return 'Title: $title\nSession ID: $sessionId\nchannel ID: $channelId';
   }
 
@@ -5171,11 +5168,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String engineManagement_perEngine(
-    int instances,
-    int connections,
-    int active,
-    int queued,
-  ) {
+      int instances, int connections, int active, int queued) {
     return '$instances instances · $connections connections · $active active conversations · $queued queued';
   }
 
@@ -5184,10 +5177,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String engineManagement_instanceUsage(
-    int connections,
-    int active,
-    int queued,
-  ) {
+      int connections, int active, int queued) {
     return '$connections connections · $active active conversations · $queued queued';
   }
 
@@ -7194,6 +7184,41 @@ class AppLocalizationsEn extends AppLocalizations {
   String get storage_filesFolders => 'Folders';
 
   @override
+  String storage_filesSummary(int folders, int files) {
+    return '$folders folders · $files files';
+  }
+
+  @override
+  String get storage_sortBy => 'Sort';
+
+  @override
+  String get storage_sortName => 'Name';
+
+  @override
+  String get storage_sortModified => 'Modified';
+
+  @override
+  String get storage_sortSize => 'Size';
+
+  @override
+  String get storage_folderChat => 'Chat attachments';
+
+  @override
+  String get storage_folderGeneral => 'General';
+
+  @override
+  String get storage_folderImported => 'Imported';
+
+  @override
+  String get storage_folderImportedArtifacts => 'Imported artifacts';
+
+  @override
+  String get storage_folderImportedAttachments => 'Imported attachments';
+
+  @override
+  String get storage_folderUploads => 'My uploads';
+
+  @override
   String get storage_continueTitle => 'Continue';
 
   @override
@@ -7869,6 +7894,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get storage_pickScopeHint => 'Pick a space on the left';
+
+  @override
+  String get storage_scopeNameUnknown => 'Name not synced';
+
+  @override
+  String get storage_searchFiles => 'Search files';
 
   @override
   String get storage_deleteFileTitle => 'Delete file';
@@ -9908,10 +9939,12 @@ class AppLocalizationsEn extends AppLocalizations {
       'The password can only be reset on the computer running the host.';
 
   @override
-  String get forgot_remoteApp => 'Open Shepaw there and choose Forgot password.';
+  String get forgot_remoteApp =>
+      'Open Shepaw there and choose Forgot password.';
 
   @override
-  String get forgot_remoteTerminal => 'Or run this in that computer\'s terminal';
+  String get forgot_remoteTerminal =>
+      'Or run this in that computer\'s terminal';
 
   @override
   String get gate_cameraSettings => 'Open Settings';

@@ -322,10 +322,29 @@ extension MessageDao on LocalDatabaseService {
         : needle;
     return await db.query(
       'messages',
-      where: escapeWildcards
-          ? r"metadata LIKE ? ESCAPE '\'"
-          : 'metadata LIKE ?',
+      where:
+          escapeWildcards ? r"metadata LIKE ? ESCAPE '\'" : 'metadata LIKE ?',
       whereArgs: ['%$pattern%'],
+      orderBy: 'created_at DESC',
+      limit: limit,
+    );
+  }
+
+  /// 最近的、带袋子地址（`metadata` 含 `pouch://`）的消息。
+  ///
+  /// 用于把袋子里按 sha256 存的聊天附件映射回原始文件名。只取 `metadata`
+  /// 一列，并按 `created_at DESC` 走索引取最近 [limit] 条；命中不足时
+  /// SQLite 仍会继续往更早的行扫，所以调用方不要把这里当成免费查询。
+  Future<List<Map<String, dynamic>>> getRecentPouchAttachmentMessages({
+    int limit = 2000,
+  }) async {
+    if (limit <= 0) return const <Map<String, dynamic>>[];
+    final db = await database;
+    return db.query(
+      'messages',
+      columns: const ['metadata'],
+      where: 'metadata LIKE ?',
+      whereArgs: const ['%pouch://%'],
       orderBy: 'created_at DESC',
       limit: limit,
     );

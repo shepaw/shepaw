@@ -3407,10 +3407,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String chat_copySessionInfoPayload(
-    String title,
-    String sessionId,
-    String channelId,
-  ) {
+      String title, String sessionId, String channelId) {
     return '标题：$title\n会话 ID：$sessionId\nchannel ID：$channelId';
   }
 
@@ -4963,11 +4960,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String engineManagement_perEngine(
-    int instances,
-    int connections,
-    int active,
-    int queued,
-  ) {
+      int instances, int connections, int active, int queued) {
     return '$instances 个实例 · $connections 个连接 · $active 个对话 · $queued 排队';
   }
 
@@ -4976,10 +4969,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String engineManagement_instanceUsage(
-    int connections,
-    int active,
-    int queued,
-  ) {
+      int connections, int active, int queued) {
     return '$connections 个连接 · $active 个对话中 · $queued 排队';
   }
 
@@ -6914,6 +6904,41 @@ class AppLocalizationsZh extends AppLocalizations {
   String get storage_filesFolders => '文件夹';
 
   @override
+  String storage_filesSummary(int folders, int files) {
+    return '$folders 个文件夹 · $files 个文件';
+  }
+
+  @override
+  String get storage_sortBy => '排序';
+
+  @override
+  String get storage_sortName => '名称';
+
+  @override
+  String get storage_sortModified => '修改时间';
+
+  @override
+  String get storage_sortSize => '大小';
+
+  @override
+  String get storage_folderChat => '聊天附件';
+
+  @override
+  String get storage_folderGeneral => '通用';
+
+  @override
+  String get storage_folderImported => '导入';
+
+  @override
+  String get storage_folderImportedArtifacts => '导入产物';
+
+  @override
+  String get storage_folderImportedAttachments => '导入附件';
+
+  @override
+  String get storage_folderUploads => '我上传的';
+
+  @override
   String get storage_continueTitle => '接着打开';
 
   @override
@@ -7574,6 +7599,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get storage_pickScopeHint => '从左边选一个空间';
+
+  @override
+  String get storage_scopeNameUnknown => '名称未同步';
+
+  @override
+  String get storage_searchFiles => '搜索文件';
 
   @override
   String get storage_deleteFileTitle => '删除文件';

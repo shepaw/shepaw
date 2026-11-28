@@ -63,7 +63,7 @@ import 'app_localizations_zh.dart';
 /// property.
 abstract class AppLocalizations {
   AppLocalizations(String locale)
-    : localeName = intl.Intl.canonicalizedLocale(locale.toString());
+      : localeName = intl.Intl.canonicalizedLocale(locale.toString());
 
   final String localeName;
 
@@ -86,16 +86,16 @@ abstract class AppLocalizations {
   /// of delegates is preferred or required.
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
-        delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-      ];
+    delegate,
+    GlobalMaterialLocalizations.delegate,
+    GlobalCupertinoLocalizations.delegate,
+    GlobalWidgetsLocalizations.delegate,
+  ];
 
   /// A list of this localizations delegate's supported locales.
   static const List<Locale> supportedLocales = <Locale>[
     Locale('en'),
-    Locale('zh'),
+    Locale('zh')
   ];
 
   /// No description provided for @appTitle.
@@ -6289,10 +6289,7 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'标题：{title}\n会话 ID：{sessionId}\nchannel ID：{channelId}'**
   String chat_copySessionInfoPayload(
-    String title,
-    String sessionId,
-    String channelId,
-  );
+      String title, String sessionId, String channelId);
 
   /// No description provided for @chat_listeningEventsTitle.
   ///
@@ -9173,11 +9170,7 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'{instances} 个实例 · {connections} 个连接 · {active} 个对话 · {queued} 排队'**
   String engineManagement_perEngine(
-    int instances,
-    int connections,
-    int active,
-    int queued,
-  );
+      int instances, int connections, int active, int queued);
 
   /// No description provided for @engineManagement_instances.
   ///
@@ -9190,10 +9183,7 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'{connections} 个连接 · {active} 个对话中 · {queued} 排队'**
   String engineManagement_instanceUsage(
-    int connections,
-    int active,
-    int queued,
-  );
+      int connections, int active, int queued);
 
   /// No description provided for @engineManagement_sessions.
   ///
@@ -12609,6 +12599,72 @@ abstract class AppLocalizations {
   /// **'文件夹'**
   String get storage_filesFolders;
 
+  /// No description provided for @storage_filesSummary.
+  ///
+  /// In zh, this message translates to:
+  /// **'{folders} 个文件夹 · {files} 个文件'**
+  String storage_filesSummary(int folders, int files);
+
+  /// No description provided for @storage_sortBy.
+  ///
+  /// In zh, this message translates to:
+  /// **'排序'**
+  String get storage_sortBy;
+
+  /// No description provided for @storage_sortName.
+  ///
+  /// In zh, this message translates to:
+  /// **'名称'**
+  String get storage_sortName;
+
+  /// No description provided for @storage_sortModified.
+  ///
+  /// In zh, this message translates to:
+  /// **'修改时间'**
+  String get storage_sortModified;
+
+  /// No description provided for @storage_sortSize.
+  ///
+  /// In zh, this message translates to:
+  /// **'大小'**
+  String get storage_sortSize;
+
+  /// No description provided for @storage_folderChat.
+  ///
+  /// In zh, this message translates to:
+  /// **'聊天附件'**
+  String get storage_folderChat;
+
+  /// No description provided for @storage_folderGeneral.
+  ///
+  /// In zh, this message translates to:
+  /// **'通用'**
+  String get storage_folderGeneral;
+
+  /// No description provided for @storage_folderImported.
+  ///
+  /// In zh, this message translates to:
+  /// **'导入'**
+  String get storage_folderImported;
+
+  /// No description provided for @storage_folderImportedArtifacts.
+  ///
+  /// In zh, this message translates to:
+  /// **'导入产物'**
+  String get storage_folderImportedArtifacts;
+
+  /// No description provided for @storage_folderImportedAttachments.
+  ///
+  /// In zh, this message translates to:
+  /// **'导入附件'**
+  String get storage_folderImportedAttachments;
+
+  /// No description provided for @storage_folderUploads.
+  ///
+  /// In zh, this message translates to:
+  /// **'我上传的'**
+  String get storage_folderUploads;
+
   /// No description provided for @storage_continueTitle.
   ///
   /// In zh, this message translates to:
@@ -13748,6 +13804,18 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'从左边选一个空间'**
   String get storage_pickScopeHint;
+
+  /// No description provided for @storage_scopeNameUnknown.
+  ///
+  /// In zh, this message translates to:
+  /// **'名称未同步'**
+  String get storage_scopeNameUnknown;
+
+  /// No description provided for @storage_searchFiles.
+  ///
+  /// In zh, this message translates to:
+  /// **'搜索文件'**
+  String get storage_searchFiles;
 
   /// No description provided for @storage_deleteFileTitle.
   ///
@@ -20113,9 +20181,8 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
   }
 
   throw FlutterError(
-    'AppLocalizations.delegate failed to load unsupported locale "$locale". This is likely '
-    'an issue with the localizations generation tool. Please file an issue '
-    'on GitHub with a reproducible sample app and the gen-l10n configuration '
-    'that was used.',
-  );
+      'AppLocalizations.delegate failed to load unsupported locale "$locale". This is likely '
+      'an issue with the localizations generation tool. Please file an issue '
+      'on GitHub with a reproducible sample app and the gen-l10n configuration '
+      'that was used.');
 }

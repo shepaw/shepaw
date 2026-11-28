@@ -6,9 +6,13 @@ import 'package:shepaw/storage/pouch_scope.dart';
 import 'package:shepaw/storage/pouch_scope_store.dart';
 import 'package:shepaw/storage/store_protocol.dart';
 
-class _FakeTransport implements PouchScopeTransport {
+class _FakeTransport
+    implements PouchScopeTransport, PouchScopeSearchTransport {
   final List<Map<String, dynamic>> calls = <Map<String, dynamic>>[];
+  final List<Map<String, dynamic>> searchCalls = <Map<String, dynamic>>[];
   List<StoreEntry> entries = const <StoreEntry>[];
+  List<Map<String, dynamic>> searchResults = const <Map<String, dynamic>>[];
+  StoreException? searchError;
   /// 第一页之后还有没有下一页。
   String? firstNext;
   /// 按 cursor 预置的后续页；没有就是空页（到底）。
@@ -41,6 +45,26 @@ class _FakeTransport implements PouchScopeTransport {
       entries: page?.entries ?? const <StoreEntry>[],
       nextCursor: page?.next,
     );
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> search({
+    required String pouchId,
+    required PouchScope scope,
+    required String query,
+    String? prefix,
+    int limit = 200,
+  }) async {
+    searchCalls.add(<String, dynamic>{
+      'pouch_id': pouchId,
+      'scope': scope.id,
+      'q': query,
+      'prefix': prefix,
+      'limit': limit,
+    });
+    final failure = searchError;
+    if (failure != null) throw failure;
+    return searchResults;
   }
 
   @override
@@ -122,11 +146,18 @@ class _FakeTransport implements PouchScopeTransport {
   }
 }
 
-StoreEntry _entry(String path, {int size = 1, int mtime = 0}) => StoreEntry(
+StoreEntry _entry(
+  String path, {
+  int size = 1,
+  int mtime = 0,
+  String kind = 'file',
+}) =>
+    StoreEntry(
       path: path,
       size: size,
       sha256: '',
       mtimeMs: mtime,
+      kind: kind,
     );
 
 void main() {
@@ -183,6 +214,87 @@ void main() {
       [null, 'a/1.md'],
     );
     expect(transport.calls.first['limit'], 1000);
+  });
+
+  test('listFiles 平铺翻页、跳过目录，并按 scanLimit 截断', () async {
+    final transport = _FakeTransport()
+      ..entries = [
+        _entry('docs', kind: 'dir'),
+        _entry('a.md'),
+        _entry('b.md'),
+      ]
+      ..firstNext = 'b.md'
+      ..pages = {
+        'b.md': (entries: [_entry('c.md')], next: null),
+      };
+    final store = PouchScopeStore(transport: transport, pouchId: 'p1');
+    final files = await store.listFiles(PouchScope.files, scanLimit: 3);
+    expect(files.map((entry) => entry.path).toList(), ['a.md', 'b.md', 'c.md']);
+    expect(transport.calls.first['limit'], 1000);
+    expect(transport.calls.first['prefix'], isNull);
+    expect(
+      transport.calls.map((call) => call['cursor']).toList(),
+      [null, 'b.md'],
+    );
+  });
+
+  test('search 优先走 host 索引，不翻完整清单', () async {
+    final transport = _FakeTransport()
+      ..searchResults = [
+        <String, dynamic>{
+          'path': 'docs/report.pdf',
+          'size': 5,
+          'sha256': '',
+          'mtime': 9,
+        },
+      ];
+    final store = PouchScopeStore(transport: transport, pouchId: 'p1');
+
+    final hits = await store.search(
+      PouchScope.groupSession('g1', 's1'),
+      query: ' report ',
+    );
+
+    expect(hits.map((entry) => entry.path).toList(), ['docs/report.pdf']);
+    expect(transport.calls, isEmpty);
+    expect(transport.searchCalls.single['pouch_id'], 'p1');
+    expect(transport.searchCalls.single['scope'], 'group:g1:session:s1');
+    expect(transport.searchCalls.single['q'], 'report');
+    expect(transport.searchCalls.single['limit'], 200);
+  });
+
+  test('search 遇到老 host 的 bad_op 时回落 list 匹配', () async {
+    final transport = _FakeTransport()
+      ..entries = [_entry('docs/report.pdf'), _entry('notes/other.md')]
+      ..searchError = StoreException(StoreError.badOp, 'bad_op');
+    final store = PouchScopeStore(transport: transport, pouchId: 'p1');
+
+    final hits = await store.search(PouchScope.files, query: 'report');
+
+    expect(hits.map((entry) => entry.path).toList(), ['docs/report.pdf']);
+    expect(transport.searchCalls, hasLength(1));
+    expect(transport.calls.single['op'], 'list');
+  });
+
+  test('老 host 回落搜索在 TTL 内复用清单，清缓存后重新拉', () async {
+    final transport = _FakeTransport()
+      ..entries = [_entry('docs/report.pdf'), _entry('notes/other.md')]
+      ..searchError = StoreException(StoreError.badOp, 'bad_op');
+    final store = PouchScopeStore(transport: transport, pouchId: 'p1');
+
+    await store.search(PouchScope.files, query: 'report');
+    await store.search(PouchScope.files, query: 'other');
+    expect(
+      transport.calls.where((call) => call['op'] == 'list').length,
+      1,
+    );
+
+    store.clearSearchCache();
+    await store.search(PouchScope.files, query: 'other');
+    expect(
+      transport.calls.where((call) => call['op'] == 'list').length,
+      2,
+    );
   });
 
   test('写文件返回编码过的 v3 地址，路径先规范化', () async {

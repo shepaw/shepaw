@@ -36,13 +36,18 @@ class StoreFileVisual {
 
   static bool isChatAttachmentPath(String path) {
     final parts = path.split('/');
+    if (parts.length < 2) return false;
+    // 旧形态 `chat/<sha256>`。
     if (parts.length == 2 &&
         parts[0] == StoreSpace.chatAttachmentPrefix &&
         _sha256Leaf.hasMatch(parts[1])) {
       return true;
     }
-    // runtime/<owner>/<channel>/attachments/<sha256>
-    return RuntimePaths.isRuntimeAttachmentPath(path);
+    // 任意 scope 下的 `…/attachments/<sha256>`：既覆盖 runtime 的
+    // `<owner>/<channel>/attachments/<sha>`，也覆盖会话 scope 根下的
+    // `attachments/<sha>`。
+    return parts[parts.length - 2] == StoreSpace.attachments &&
+        _sha256Leaf.hasMatch(parts.last);
   }
 
   /// 网页类文件：聊天/预览打开时直接交系统浏览器，不显示源码。
@@ -117,7 +122,8 @@ class StoreFileVisual {
         head[1] == 0x49 &&
         head[2] == 0x46 &&
         head[3] == 0x46) {
-      final tag = String.fromCharCodes(head.length >= 12 ? head.sublist(8, 12) : []);
+      final tag =
+          String.fromCharCodes(head.length >= 12 ? head.sublist(8, 12) : []);
       if (tag == 'WAVE') return StoreFileVisualKind.audio;
       if (tag == 'AVI ') return StoreFileVisualKind.video;
     }
@@ -281,8 +287,7 @@ class StoreFileVisual {
     final leaf = p.basename(path);
     if (!isChatAttachmentPath(path)) return leaf;
     final resolved = kind ?? resolveKind(path: path);
-    final shortHash =
-        leaf.length > 8 ? '${leaf.substring(0, 8)}…' : leaf;
+    final shortHash = leaf.length > 8 ? '${leaf.substring(0, 8)}…' : leaf;
     return l10n.storage_chatAttachmentLabel(
       kindLabel(l10n, resolved),
       shortHash,
@@ -372,7 +377,9 @@ class StoreFileVisual {
     if (leaf == 'soul.md') return l10n.storage_fileSoul;
     if (leaf == 'memory.md') return l10n.storage_fileMemory;
     if (leaf == 'workspace.md') return l10n.storage_fileWorkspace;
-    if (leaf == 'context.manifest.json') return l10n.storage_fileContextManifest;
+    if (leaf == 'context.manifest.json') {
+      return l10n.storage_fileContextManifest;
+    }
     if (leaf == 'group-workspace.json') return l10n.storage_fileGroupWorkspace;
     if (leaf == 'session.json') return l10n.storage_fileSessionRecord;
     if (leaf == 'dispatch.json') return l10n.storage_fileDispatch;

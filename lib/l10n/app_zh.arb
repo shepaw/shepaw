@@ -4052,6 +4052,27 @@
   "storage_recentEmpty": "最近还没有文件",
   "storage_filesAllFiles": "全部文件",
   "storage_filesFolders": "文件夹",
+  "storage_filesSummary": "{folders} 个文件夹 · {files} 个文件",
+  "@storage_filesSummary": {
+    "placeholders": {
+      "folders": {
+        "type": "int"
+      },
+      "files": {
+        "type": "int"
+      }
+    }
+  },
+  "storage_sortBy": "排序",
+  "storage_sortName": "名称",
+  "storage_sortModified": "修改时间",
+  "storage_sortSize": "大小",
+  "storage_folderChat": "聊天附件",
+  "storage_folderGeneral": "通用",
+  "storage_folderImported": "导入",
+  "storage_folderImportedArtifacts": "导入产物",
+  "storage_folderImportedAttachments": "导入附件",
+  "storage_folderUploads": "我上传的",
   "storage_continueTitle": "接着打开",
   "storage_spaceWorkspaces": "工作区",
   "storage_categoryMine": "我的",
@@ -4582,6 +4603,8 @@
   "storage_browseByScope": "按 scope 浏览",
   "storage_scopeTitle": "袋子 scope",
   "storage_pickScopeHint": "从左边选一个空间",
+  "storage_scopeNameUnknown": "名称未同步",
+  "storage_searchFiles": "搜索文件",
   "storage_deleteFileTitle": "删除文件",
   "storage_deleteFileConfirm": "确定删除「{name}」？",
   "storage_upload": "上传文件",
