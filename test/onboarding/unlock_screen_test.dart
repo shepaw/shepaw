@@ -7,6 +7,7 @@ import 'package:shepaw/l10n/app_localizations.dart';
 import 'package:shepaw/onboarding/gate_entry.dart';
 import 'package:shepaw/onboarding/host_entry.dart';
 import 'package:shepaw/onboarding/known_host_store.dart';
+import 'package:shepaw/onboarding/phone_pouch_memory.dart';
 import 'package:shepaw/onboarding/unlock_screen.dart';
 import 'package:shepaw/onboarding/widgets/gate_widgets.dart';
 import 'package:shepaw/storage/pouch_login_client.dart';
@@ -179,6 +180,9 @@ void main() {
           'used': 1,
         },
       ]),
+      PhonePouchMemory.keyFor('peer-2'): jsonEncode(<Object>[
+        <String, Object>{'id': 'bag-2', 'name': '书房'},
+      ]),
     });
     final l10n = await pumpUnlock(
       tester,
@@ -191,6 +195,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('EDENZOU-MB2'), findsWidgets);
     expect(find.text('OFFICE-PC'), findsOneWidget);
+    expect(find.text('Eden 的储物袋'), findsWidgets);
+    expect(find.text('书房'), findsOneWidget);
+    expect(find.textContaining('在线'), findsWidgets);
     expect(find.text(l10n.unlock_hostLocal), findsNothing);
     expect(find.textContaining('本机'), findsWidgets);
     expect(find.text(l10n.unlock_hostRemote), findsOneWidget);

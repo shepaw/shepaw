@@ -17,15 +17,15 @@ import 'host_entry.dart';
 import 'known_host_store.dart';
 import 'offline_entry.dart';
 import 'phone_host_store.dart';
+import 'phone_pouch_memory.dart';
 import 'gate_errors.dart';
 import 'welcome_screen.dart';
 import 'widgets/gate_widgets.dart';
 
 /// 两端共用的解锁页：只有一个主机密码框。
 ///
-/// 一台主机只有一只袋子，所以袋子在界面上不出现 —— 它在 [GateController] 里
-/// 推出来，只在欢迎语里露个名字。以前桌面和手机各有三个不同的袋子页，
-/// 这里合成一个。
+/// 一台主机只有一只袋子。名字和在线状态写在主机列表的每一行上，欢迎语里
+/// 也露一次。以前桌面和手机各有三个不同的袋子页，这里合成一个。
 class UnlockScreen extends StatefulWidget {
   const UnlockScreen({super.key, this.args, this.deps});
 
@@ -49,6 +49,13 @@ class _UnlockScreenState extends State<UnlockScreen> {
   bool _entered = false;
   bool _userPicked = false;
   List<KnownHost> _hosts = const [];
+
+  /// 每台主机上次见过的储物袋名。当前这台以 [GateController.pouchName] 为准。
+  Map<String, String> _pouchNames = const {};
+
+  /// 已经连上的主机。当前这台另外看 [GateController.reach]。
+  Set<String> _onlineIds = const {};
+  StreamSubscription<Set<String>>? _onlineSub;
   String _rememberedId = '';
   String _rememberedName = '';
   String _localCheckedId = '';
@@ -61,8 +68,16 @@ class _UnlockScreenState extends State<UnlockScreen> {
   void initState() {
     super.initState();
     PouchLoginKeeper.instance.retainGate();
-    _gate = GateController(deps: widget.deps ?? GateDeps.production());
+    final deps = widget.deps ?? GateDeps.production();
+    _gate = GateController(deps: deps);
     _gate.addListener(_onChanged);
+    final online = deps.connectedIds?.call();
+    if (online != null) {
+      _onlineSub = online.listen((ids) {
+        if (!mounted) return;
+        setState(() => _onlineIds = ids);
+      });
+    }
     unawaited(_loadHosts());
   }
 
@@ -115,8 +130,19 @@ class _UnlockScreenState extends State<UnlockScreen> {
     } catch (_) {
       hosts = const [];
     }
+    final names = <String, String>{};
+    for (final host in hosts) {
+      try {
+        final remembered = await PhonePouchMemory.read(host.peerId);
+        final name = remembered.isEmpty ? '' : remembered.last.name.trim();
+        if (name.isNotEmpty) names[host.peerId] = name;
+      } catch (_) {}
+    }
     if (!mounted) return;
-    setState(() => _hosts = hosts);
+    setState(() {
+      _hosts = hosts;
+      _pouchNames = names;
+    });
     final args = _args;
     if (_userPicked || args == null || !args.awaitingHost) return;
     if (_gate.hostPeerId.isNotEmpty || hosts.isEmpty) return;
@@ -173,6 +199,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
   @override
   void dispose() {
     PouchLoginKeeper.instance.releaseGate();
+    _onlineSub?.cancel();
     _gate.removeListener(_onChanged);
     _gate.dispose();
     _password.dispose();
@@ -242,6 +269,9 @@ class _UnlockScreenState extends State<UnlockScreen> {
             hosts: _hosts,
             currentId: _gate.hostPeerId,
             hostName: hostName.isEmpty ? l10n.appTitle : hostName,
+            pouchName: _gate.pouchName,
+            pouchNames: _pouchNames,
+            onlineIds: _onlineIds,
             status: chosen ? _gate.reach : null,
             thisComputer: _gate.thisComputer,
             offerThisComputer: offerThisComputer(
@@ -467,6 +497,9 @@ class _HostMenu extends StatefulWidget {
     required this.hosts,
     required this.currentId,
     required this.hostName,
+    required this.pouchName,
+    required this.pouchNames,
+    required this.onlineIds,
     required this.status,
     required this.thisComputer,
     required this.offerThisComputer,
@@ -480,6 +513,11 @@ class _HostMenu extends StatefulWidget {
   final List<KnownHost> hosts;
   final String currentId;
   final String hostName;
+
+  /// 当前这台主机的储物袋名。比 [pouchNames] 里的旧记录优先。
+  final String pouchName;
+  final Map<String, String> pouchNames;
+  final Set<String> onlineIds;
   final HostReachability? status;
   final bool thisComputer;
   final bool offerThisComputer;
@@ -575,14 +613,33 @@ class _HostMenuState extends State<_HostMenu> {
               _StatusDot(status: reach),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  reach == null ? l10n.unlock_chooseHost : widget.hostName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodyMedium
-                      ?.copyWith(fontWeight: FontWeight.w600),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      reach == null
+                          ? l10n.unlock_chooseHost
+                          : (_currentPouch().isNotEmpty
+                              ? _currentPouch()
+                              : widget.hostName),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodyMedium
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    if (reach != null && _currentPouch().isNotEmpty)
+                      Text(
+                        widget.hostName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                      ),
+                  ],
                 ),
               ),
               if (reach != null) ...[
@@ -607,17 +664,58 @@ class _HostMenuState extends State<_HostMenu> {
     );
   }
 
-  String _closedMeta(AppLocalizations l10n, HostReachability reach) {
-    final status = switch (reach) {
+  String _currentPouch() {
+    final live = widget.pouchName.trim();
+    if (live.isNotEmpty) return live;
+    return widget.pouchNames[widget.currentId]?.trim() ?? '';
+  }
+
+  String _pouchOf(KnownHost host) {
+    if (host.peerId == widget.currentId && widget.currentId.isNotEmpty) {
+      final live = _currentPouch();
+      if (live.isNotEmpty) return live;
+    }
+    return widget.pouchNames[host.peerId]?.trim() ?? '';
+  }
+
+  /// 当前这台用进门探测的结果。其余只在已经连上时标在线，不把没问过的写成离线。
+  HostReachability? _reachOf(KnownHost host) {
+    if (host.peerId == widget.currentId && widget.currentId.isNotEmpty) {
+      return widget.status;
+    }
+    if (widget.onlineIds.contains(host.peerId)) {
+      return HostReachability.online;
+    }
+    return null;
+  }
+
+  String _place(AppLocalizations l10n, bool local) {
+    return local ? l10n.unlock_hostLocal : l10n.unlock_hostRemote;
+  }
+
+  String _statusLabel(AppLocalizations l10n, HostReachability reach) {
+    return switch (reach) {
       HostReachability.online => l10n.hostStatus_online,
       HostReachability.offline => l10n.hostStatus_offline,
       HostReachability.connecting ||
       HostReachability.unknown =>
         l10n.hostStatus_connecting,
     };
-    final place =
-        widget.thisComputer ? l10n.unlock_hostLocal : l10n.unlock_hostRemote;
-    return '$place · $status';
+  }
+
+  String _closedMeta(AppLocalizations l10n, HostReachability reach) {
+    final place = _place(l10n, widget.thisComputer);
+    return '$place · ${_statusLabel(l10n, reach)}';
+  }
+
+  String _rowMeta(
+    AppLocalizations l10n,
+    KnownHost host,
+    HostReachability? reach,
+  ) {
+    final place = _place(l10n, _hostIsLocal(host));
+    if (reach == null) return place;
+    return '$place · ${_statusLabel(l10n, reach)}';
   }
 
   /// 当前这台以进门判断为准。其余按记下的本机标记。
@@ -651,16 +749,16 @@ class _HostMenuState extends State<_HostMenu> {
         final host = entry.host!;
         final current = host.peerId == widget.currentId;
         final name = host.name.trim().isEmpty ? host.peerId : host.name;
+        final pouch = _pouchOf(host);
+        final reach = _reachOf(host);
         return _tile(
           context,
           selected: current,
           icon: Icons.computer_outlined,
-          title: name,
-          trailing: current
-              ? null
-              : (_hostIsLocal(host)
-                  ? l10n.unlock_hostLocal
-                  : l10n.unlock_hostRemote),
+          title: pouch.isEmpty ? name : pouch,
+          subtitle: pouch.isEmpty ? null : name,
+          trailing: _rowMeta(l10n, host, reach),
+          trailingColor: reach == null ? null : _statusColor(context, reach),
           onPressed: widget.enabled
               ? () {
                   setState(() => _open = false);
@@ -706,6 +804,7 @@ class _HostMenuState extends State<_HostMenu> {
     required VoidCallback? onPressed,
     String? subtitle,
     String? trailing,
+    Color? trailingColor,
     Color? accent,
   }) {
     final scheme = Theme.of(context).colorScheme;
@@ -765,7 +864,7 @@ class _HostMenuState extends State<_HostMenu> {
                 Text(
                   trailing,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
+                        color: trailingColor ?? scheme.onSurfaceVariant,
                       ),
                 ),
               ],
