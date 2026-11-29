@@ -3,10 +3,13 @@
 /// 页面树只在这里全屏渲染；聊天消息里只有应用卡片（D24 第 1 条）。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../peer/models/app_frames.dart';
 import '../../service_locator.dart';
 import '../../services/miniapp/miniapp_install_models.dart';
 import '../../services/miniapp/miniapp_install_service.dart';
@@ -22,41 +25,88 @@ class MiniAppHostScreen extends StatefulWidget {
     super.key,
     required this.launch,
     this.session,
+    this.sessionFactory,
   });
 
   final MiniAppLaunch launch;
 
   /// 测试注入；为空时用 DI 工厂创建。
   final MiniAppSession? session;
+  final MiniAppSessionFactory? sessionFactory;
 
   @override
   State<MiniAppHostScreen> createState() => _MiniAppHostScreenState();
 }
 
 class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
-  late final MiniAppSession _session;
-  late final bool _ownsSession;
+  MiniAppSession? _session;
+  bool _ownsSession = false;
+  MiniAppIssue? _loadError;
   String? _lastToast;
 
   @override
   void initState() {
     super.initState();
-    _ownsSession = widget.session == null;
-    _session = widget.session ??
-        (getIt.isRegistered<MiniAppSessionFactory>()
-                ? getIt<MiniAppSessionFactory>()
-                : MiniAppSessionFactory())
-            .create(
-          launch: widget.launch,
-          onEffect: _executeEffect,
-          onCloseRequested: _requestClose,
-        );
-    _session.addListener(_onSessionChanged);
+    unawaited(_loadSession());
+  }
+
+  Future<void> _loadSession() async {
+    if (widget.session != null) {
+      _attach(widget.session!, owns: false);
+      return;
+    }
+    try {
+      final factory = widget.sessionFactory ??
+          (getIt.isRegistered<MiniAppSessionFactory>()
+              ? getIt<MiniAppSessionFactory>()
+              : MiniAppSessionFactory());
+      final session = await factory.create(
+        launch: widget.launch,
+        onEffect: _executeEffect,
+        onCloseRequested: _requestClose,
+      );
+      if (!mounted) {
+        session.dispose();
+        return;
+      }
+      _attach(session, owns: true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _loadError = _loadIssue(error));
+    }
+  }
+
+  void _attach(MiniAppSession session, {required bool owns}) {
+    final previous = _session;
+    if (previous != null) previous.removeListener(_onSessionChanged);
+    if (_ownsSession) previous?.dispose();
+    setState(() {
+      _session = session;
+      _ownsSession = owns;
+      _loadError = null;
+    });
+    session.addListener(_onSessionChanged);
+    scheduleMicrotask(_onSessionChanged);
+  }
+
+  MiniAppIssue _loadIssue(Object error) {
+    if (error is AppFrameException) {
+      return MiniAppIssue(
+        code: error.code,
+        message: error.message,
+        path: error.path,
+        line: error.line,
+        hint: error.hint,
+      );
+    }
+    return MiniAppIssue(code: 'E_OFFLINE', message: '$error');
   }
 
   void _onSessionChanged() {
     if (!mounted) return;
-    final toast = _session.toast;
+    final session = _session;
+    if (session == null) return;
+    final toast = session.toast;
     if (toast == null) {
       _lastToast = null;
       return;
@@ -66,7 +116,7 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(content: Text(toast), duration: const Duration(seconds: 2)),
       );
-      _session.clearToast();
+      session.clearToast();
     }
   }
 
@@ -76,6 +126,26 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
       if (text is String) {
         Clipboard.setData(ClipboardData(text: text));
       }
+    } else if (effect.call == 'ui.modal') {
+      final title = effect.args['title'];
+      final content = effect.args['content'];
+      final confirmText = effect.args['confirmText'];
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(title is String ? title : ''),
+            content: content is String ? Text(content) : null,
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: Text(confirmText is String ? confirmText : '确定'),
+              ),
+            ],
+          ),
+        );
+      });
     }
   }
 
@@ -130,8 +200,10 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
   }
 
   void _handleBack() {
-    if (_session.canGoBack) {
-      _session.back();
+    final session = _session;
+    if (session == null) return;
+    if (session.canGoBack) {
+      unawaited(session.back());
     } else {
       Navigator.of(context).maybePop();
     }
@@ -139,22 +211,43 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
 
   @override
   void dispose() {
-    _session.removeListener(_onSessionChanged);
-    if (_ownsSession) _session.dispose();
+    _session?.removeListener(_onSessionChanged);
+    if (_ownsSession) _session?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final session = _session;
+    if (session == null) {
+      return PopScope(
+        canPop: true,
+        child: Scaffold(
+          appBar: AppBar(title: Text(widget.launch.title ?? 'AI 应用')),
+          body: Center(
+            child: _loadError == null
+                ? const CircularProgressIndicator()
+                : MiniAppErrorOverlay(
+                    issue: _loadError!,
+                    onRetry: () {
+                      setState(() => _loadError = null);
+                      unawaited(_loadSession());
+                    },
+                    onDismiss: null,
+                  ),
+          ),
+        ),
+      );
+    }
     return AnimatedBuilder(
-      animation: _session,
+      animation: session,
       builder: (context, _) {
-        final issue = _session.issue;
-        final tree = _session.tree;
+        final issue = session.issue;
+        final tree = session.tree;
         return PopScope(
-          canPop: !_session.canGoBack,
+          canPop: !session.canGoBack,
           onPopInvokedWithResult: (didPop, _) {
-            if (!didPop && _session.canGoBack) _session.back();
+            if (!didPop && session.canGoBack) unawaited(session.back());
           },
           child: Scaffold(
             appBar: AppBar(
@@ -162,7 +255,7 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
                 icon: const Icon(Icons.arrow_back),
                 onPressed: _handleBack,
               ),
-              title: Text(_session.title),
+              title: Text(session.title),
               actions: [
                 if (widget.launch.isPreview &&
                     (widget.launch.draftId ?? '').isNotEmpty)
@@ -178,8 +271,8 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
                 children: [
                   Positioned.fill(
                     child: tree == null
-                        ? _buildEmpty(issue)
-                        : MiniAppRenderer(session: _session),
+                        ? _buildEmpty(issue, session)
+                        : MiniAppRenderer(session: session),
                   ),
                   if (issue != null && tree != null)
                     Positioned(
@@ -188,8 +281,8 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
                       top: 8,
                       child: MiniAppErrorOverlay(
                         issue: issue,
-                        onRetry: _session.clearIssue,
-                        onDismiss: _session.clearIssue,
+                        onRetry: () => unawaited(session.retry()),
+                        onDismiss: session.clearIssue,
                       ),
                     ),
                 ],
@@ -201,12 +294,12 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
     );
   }
 
-  Widget _buildEmpty(MiniAppIssue? issue) {
+  Widget _buildEmpty(MiniAppIssue? issue, MiniAppSession session) {
     if (issue != null) {
       return Center(
         child: MiniAppErrorOverlay(
           issue: issue,
-          onRetry: _session.clearIssue,
+          onRetry: () => unawaited(session.retry()),
           onDismiss: null,
         ),
       );

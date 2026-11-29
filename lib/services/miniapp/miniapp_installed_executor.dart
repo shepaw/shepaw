@@ -1,95 +1,123 @@
-/// 已安装应用的主机帧桥（P1-2）。
+/// 已安装应用的主机帧执行器（P1-2）。
 ///
-/// 现有 `MiniAppHostExecutor` 是同步接口，而 `/peer/ws` 帧往返是异步的；
-/// 完整的异步运行时改造在并行分支里（会改到 ~40 个文件）。这里用一个
-/// 最小、可回退的桥：本地镜像先拿到主机的 `render` 树，用户交互时
-/// executor 立即返回一个空结果，帧回来后再由 `applyHostOutcome` 把
-/// `statePatch` / `derivedPatch` / effects / 错误应用到镜像。
-/// 主机仍是唯一执行方（D24 第 4 条），App 不自己重算动作。
+/// 与 `MiniAppBridge` 同构，但运行时帧带 `install_session_token`，
+/// 而不是 preview token；`render` 由 `MiniAppInstalledSessions.open`
+/// 在装配会话前单独取一次。主机是唯一执行方，App 侧运行时只是镜像
+/// （D1 / D24 第 4 条）。
 library;
 
-import 'dart:async';
-
-import '../../peer/models/app_frames.dart';
 import 'miniapp_install_service.dart';
 import 'miniapp_launch.dart';
 import 'miniapp_runtime.dart';
+import 'miniapp_runtime_types.dart';
 import 'miniapp_session.dart';
 
-class MiniAppInstalledExecutor implements MiniAppHostExecutor {
+class MiniAppInstalledExecutor
+    implements
+        MiniAppHostExecutor,
+        MiniAppHandlerExecutor,
+        MiniAppHostExecutorLifecycle {
   MiniAppInstalledExecutor({
     required this.service,
     required this.appId,
     required this.installSessionToken,
-    required this.onOutcome,
   });
 
   final MiniAppInstallService service;
   final String appId;
   final String installSessionToken;
-  final void Function(MiniAppHostOutcome outcome) onOutcome;
 
   @override
-  MiniAppHostOutcome invoke(MiniAppHostInvoke request) {
-    _dispatch('invoke', <String, Object?>{
-      'page': request.pageId,
-      'action': request.actionId,
-      'action_id': request.actionId,
-      'input': request.input,
-      'stateSubset': request.stateSubset,
-      // 不传 revision：主机的 page_revision 与本地镜像不是同一个计数器。
-      'env': _envJson(request.env),
-    });
-    return const MiniAppHostOutcome();
+  Future<MiniAppHostOutcome> invoke(MiniAppHostInvoke request) {
+    return _request(
+      'invoke',
+      <String, Object?>{
+        'page': request.pageId,
+        'page_session_id': request.pageSessionId,
+        'instance_id': request.instanceId,
+        'action': request.actionId,
+        'action_id': request.actionId,
+        'input': request.input,
+        'stateSubset': request.stateSubset,
+        'revision': request.revision,
+        'env': request.env.toJson(),
+      },
+      requestId: request.requestId,
+    );
   }
 
   @override
-  MiniAppHostOutcome eval(MiniAppHostEval request) {
-    _dispatch('eval', <String, Object?>{
-      'page': request.pageId,
-      'changedPaths': request.changedPaths,
-      'stateSubset': request.stateSubset,
-      'env': _envJson(request.env),
-    });
-    return const MiniAppHostOutcome();
+  Future<MiniAppHostOutcome> eval(MiniAppHostEval request) {
+    return _request(
+      'eval',
+      <String, Object?>{
+        'page': request.pageId,
+        'page_session_id': request.pageSessionId,
+        'instance_id': request.instanceId,
+        'changedPaths': request.changedPaths,
+        'stateSubset': request.stateSubset,
+        'revision': request.revision,
+        'env': request.env.toJson(),
+      },
+      requestId: request.requestId,
+    );
   }
 
-  void _dispatch(String op, Map<String, Object?> fields) {
-    unawaited(() async {
-      try {
-        final result = await service.runtime(
-          op: op,
-          appId: appId,
-          installSessionToken: installSessionToken,
-          fields: fields,
-        );
-        onOutcome(MiniAppHostOutcome.fromJson(result));
-      } on MiniAppInstallException catch (error) {
-        // 拒绝授权 / 包校验失败只显示浮层，应用已经打开的页面不受影响
-        // （P1-2 验收：E_PERMISSION_DENIED 后应用仍能打开）。
-        onOutcome(MiniAppHostOutcome(
-          error: MiniAppRuntimeError(code: error.code, message: error.message),
-        ));
-      } catch (error) {
-        onOutcome(MiniAppHostOutcome(
-          error: MiniAppRuntimeError(code: 'E_OFFLINE', message: '$error'),
-        ));
-      }
-    }());
+  @override
+  Future<MiniAppHostOutcome> executeHandler(MiniAppHostHandler request) {
+    return _request(
+      'handler',
+      <String, Object?>{
+        'page': request.pageId,
+        'page_session_id': request.pageSessionId,
+        'instance_id': request.instanceId,
+        'node_id': request.nodeId,
+        'event_name': request.eventName,
+        'item': request.item,
+        'event': request.event,
+        'input': request.input,
+        'stateSubset': request.stateSubset,
+        'revision': request.revision,
+        'env': request.env.toJson(),
+      },
+      requestId: request.requestId,
+    );
+  }
+
+  @override
+  Future<void> close() async {}
+
+  Future<MiniAppHostOutcome> _request(
+    String op,
+    Map<String, Object?> fields, {
+    required String requestId,
+  }) async {
+    try {
+      final result = await service.runtime(
+        op: op,
+        appId: appId,
+        installSessionToken: installSessionToken,
+        fields: fields,
+        requestId: requestId,
+      );
+      return MiniAppHostOutcome.fromJson(result);
+    } on MiniAppInstallException catch (error) {
+      // 拒绝授权 / 包校验失败只变成浮层，应用已经打开的页面不受影响
+      // （P1-2 验收：E_PERMISSION_DENIED 后应用仍能打开）。
+      return MiniAppHostOutcome(
+        error: MiniAppRuntimeError(code: error.code, message: error.message),
+      );
+    } catch (error) {
+      return MiniAppHostOutcome(
+        error: MiniAppRuntimeError(code: 'E_OFFLINE', message: '$error'),
+      );
+    }
   }
 }
 
-Map<String, Object?> _envJson(MiniAppRuntimeEnv env) => <String, Object?>{
-      if (env.now != null) 'now': env.now,
-      if (env.timezone != null) 'timezone': env.timezone,
-      if (env.uuid != null) 'uuid': env.uuid,
-      if (env.platform != null) 'platform': env.platform,
-      if (env.locale != null) 'locale': env.locale,
-      if (env.theme != null) 'theme': env.theme,
-    };
-
 /// 打开一个已安装应用：`open` 换会话令牌 → `render` 取冻结页面树 →
-/// 组装本地镜像会话，后续 invoke/eval 都经 `MiniAppInstalledExecutor`。
+/// 组装本地镜像会话，后续 invoke/eval/handler 都经
+/// [MiniAppInstalledExecutor]。
 abstract final class MiniAppInstalledSessions {
   static Future<MiniAppSession> open({
     required MiniAppInstallService service,
@@ -100,17 +128,16 @@ abstract final class MiniAppInstalledSessions {
     final opened = await service.open(appId);
     if (opened.installSessionToken.isEmpty) {
       throw const MiniAppInstallException(
-        kAppErrorAppNotInstalled,
+        'E_APP_NOT_INSTALLED',
         '主机没有签发 install_session_token',
       );
     }
-    final manifest = opened.detail.name;
     final pageId = opened.manifest['entry'] as String? ?? 'home';
     final rendered = await service.runtime(
       op: 'render',
       appId: appId,
       installSessionToken: opened.installSessionToken,
-      fields: <String, Object?>{'page': pageId},
+      fields: <String, Object?>{'page': pageId, 'revision': 0},
     );
     final state = _objectMap(rendered['state']);
     final page = MiniAppPageDef.fromJson(<String, Object?>{
@@ -119,21 +146,32 @@ abstract final class MiniAppInstalledSessions {
       'bindings': rendered['bindings'],
       'derived': rendered['derived'],
       if (rendered['list'] is Map) 'list': rendered['list'],
+      if (rendered['lists'] is List) 'lists': rendered['lists'],
     });
     final launch = MiniAppLaunch(
       appId: appId,
       page: pageId,
       sessionId: opened.sessionId,
-      title: manifest.isEmpty ? appId : manifest,
+      title: opened.detail.name.isEmpty ? appId : opened.detail.name,
       preview: false,
     );
-    late MiniAppSession session;
     final executor = MiniAppInstalledExecutor(
       service: service,
       appId: appId,
       installSessionToken: opened.installSessionToken,
-      onOutcome: (outcome) => session.applyHostOutcome(outcome),
     );
+    final effects = rendered['effects'] is List
+        ? (rendered['effects']! as List)
+            .whereType<Map>()
+            .map(
+              (effect) => MiniAppRuntimeEffect.fromJson(
+                effect.map<String, Object?>(
+                  (key, value) => MapEntry(key.toString(), value),
+                ),
+              ),
+            )
+            .toList(growable: false)
+        : const <MiniAppRuntimeEffect>[];
     final runtime = MiniAppRuntime(
       config: MiniAppRuntimeConfig(
         appId: appId,
@@ -141,19 +179,35 @@ abstract final class MiniAppInstalledSessions {
         rootPage: pageId,
         pages: <String, MiniAppPageDef>{pageId: page},
         rootState: state,
+        rootRevision: _intValue(rendered['baseRevision']) ?? 0,
+        rootEffects: effects,
         openPages: true,
+        env: MiniAppRuntimeEnv(
+          now: DateTime.now().toUtc().toIso8601String(),
+          timezone: 'UTC',
+          platform: 'flutter',
+          locale: 'zh-CN',
+          theme: 'light',
+        ),
       ),
       executor: executor,
     );
-    session = MiniAppSession(
+    final session = MiniAppSession(
       runtime: runtime,
       launch: launch,
       onEffect: onEffect,
       onCloseRequested: onCloseRequested,
     );
+    await session.ready;
     return session;
   }
 }
 
 Map<String, Object?> _objectMap(Object? raw) =>
     raw is Map ? Map<String, Object?>.from(raw) : <String, Object?>{};
+
+int? _intValue(Object? value) => value is int
+    ? value
+    : value is num
+        ? value.toInt()
+        : int.tryParse('$value');

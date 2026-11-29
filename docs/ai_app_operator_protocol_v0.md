@@ -199,7 +199,7 @@ Agent 通过主机命令调用。**命令分两层**：`command` / `request_id` 
 
 - 每个 `app.agent.act` 必须带唯一 `request_id`；
 - 相同 `request_id` 重放返回**首次结果**，不重复执行。主机以 `crates/session/src/resume.rs:224` 的 `TurnLog::accept_once(request_id)` 判重（25h TTL），但它只返回「是否首次」、不缓存结果，因此必须另建 `app_operator_results(request_id, result_json, created_at, expires_at)`：命中 seen-set 时按 `request_id` 返回缓存结果，TTL 与 session 对齐；
-- `app.agent.observe` 可重放，返回新的 `observation_id`；**同一 `observation_id` 的内容必须一致**（缓存 / 重放判定以它为准）。同一 `revision` 允许存在内容不同的新观察——§6.2 的 `setValue` / `fill` 不推进主机 `revision` 但会改变页面 `state`，此时返回同一 `revision`、新 `observation_id`。Agent 必须以 `(observation_id, revision)` 共同判断新鲜度，不能因 revision 相同就复用旧观察；
+- `app.agent.observe` 可重放，返回新的 `observation_id`；**同一 `observation_id` 的内容必须一致**（缓存 / 重放判定以它为准）。§6.2 的 `setValue` / `fill` 按 Q5=A 推进 page-instance `revision`；Agent 以 `(observation_id, revision)` 共同判断新鲜度。
 - 动作执行与审计写入通过同一个 `request_id` 关联（§11），并落在同一主机事务/恢复单元内，不能出现「执行了但无审计」。
 
 ---
@@ -388,8 +388,8 @@ Agent 通过主机命令调用。**命令分两层**：`command` / `request_id` 
 }
 ```
 
-- `setValue` 触发节点的 `onInput` / `onChange`，不自动提交；**这是 D18 的本地 `state` 变化，不推进主机 `revision`**——主机只在下发 `derivedPatch` / `renderPatch` 时推进。返回同一 `revision` 的新 `observation_id`，Agent 无需在两次 `setValue` 之间重新 observe；
-- `fill` 是原子操作：任何字段校验失败，全部不应用；成功时不推进主机 `revision`，只返回一次新观察；
+- `setValue` 触发节点的 `onInput` / `onChange`，不自动提交；这是 D18 的本地 `state` 变化，按 Q5=A 每个有效事件推进一次 page-instance `revision`，并返回新的 `observation_id`；
+- `fill` 是原子操作：任何字段校验失败，全部不应用；成功时作为一个有效提交推进一次 page-instance `revision`，返回新观察；
 - `sensitive = true` 的节点不能由 Agent 直接赋值，返回 `E_SENSITIVE_INPUT_REQUIRED`；由平台确认 UI 收集用户输入；
 - 值包装 `{ value, origin }` 见 §8。
 
@@ -552,7 +552,7 @@ Agent 通过主机命令调用。**命令分两层**：`command` / `request_id` 
 | `failed` | 动作失败，`diagnostics` 给出原因，未产生业务副作用 |
 
 - `diagnostics[].code` 使用 Spec §12 的错误码；需要确认但调用方未等待时返回 `E_OPERATOR_CONFIRM_REQUIRED`，用户拒绝用 `status = "denied"` 或 `E_CONFIRMATION_DENIED`；主机或应用版本不支持 operator 协议时返回 `E_OPERATOR_UNSUPPORTED`；
-- `applied` MUST 带新观察；新观察的 `revision` 不小于请求 revision；`setValue` / `fill` 不推进主机 revision（§6.2），因此可返回同一 revision 的新 `observation_id`；
+- `applied` MUST 带新观察；新观察的 `revision` 不小于请求 revision；`setValue` / `fill` 按 Q5=A 推进 page-instance revision（§6.2）；
 - 失败时也应返回当前观察或至少新 `observation_id`，让 Agent 重新规划；
 - **不谎报成功**：要么全部应用并返回 `applied`，要么返回 `failed` / `pending`；异步动作必须显式 `pending`，不允许静默的部分成功。
 - 跨能力副作用无法真正回滚时（例如先写 storage 再调用网络），主机 MUST 返回 `failed` 并在 `diagnostics` 标记 `partial: true` 与已完成步骤摘要——这属于「已产生副作用但如实披露」，不是「部分成功」；应用动作应按 D15/D18 设计为幂等或可补偿。

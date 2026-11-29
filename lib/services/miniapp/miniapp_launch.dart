@@ -11,6 +11,8 @@ class MiniAppLaunch {
     this.preview = false,
     this.sessionId,
     this.title,
+    this.peerId,
+    this.previewSessionToken,
   });
 
   final String appId;
@@ -20,6 +22,8 @@ class MiniAppLaunch {
   final bool preview;
   final String? sessionId;
   final String? title;
+  final String? peerId;
+  final String? previewSessionToken;
 
   bool get isPreview => preview || draftId != null || workspace;
 }
@@ -46,6 +50,8 @@ abstract final class MiniAppDeepLink {
       preview: preview,
       sessionId: uri.queryParameters['session'],
       title: uri.queryParameters['title'],
+      peerId: uri.queryParameters['peer'],
+      previewSessionToken: uri.queryParameters['token'],
     );
   }
 }

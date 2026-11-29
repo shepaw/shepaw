@@ -148,16 +148,16 @@ Dart 对应：
 
 ```dart
 abstract class MiniAppHostExecutor {
-  HostOutcome invoke(HostInvoke req);
-  HostOutcome eval(HostEval req);
+  Future<HostOutcome> invoke(HostInvoke req);
+  Future<HostOutcome> eval(HostEval req);
 }
 
 class MiniAppRuntime {
   MiniAppRuntime({required MiniAppRuntimeConfig config, required MiniAppHostExecutor executor, required RuntimeEnv env});
   factory MiniAppRuntime.fromSnapshot(RuntimeSnapshot snapshot, /* ... */);
 
-  StepOutput get initOutput;                       // 构造时产出的初始化 StepOutput（§1.3 / §2.3 / §11.2）
-  StepOutput applyEvent(RuntimeEvent event);       // 与 Rust 的 apply_event 一一对应
+  Future<StepOutput> get ready;                    // 主机 onLoad / 初始帧为异步
+  Future<StepOutput> applyEvent(RuntimeEvent event); // 与 Rust 的 apply_event 语义一一对应
   RuntimeSnapshot get snapshot;                    // 可序列化，供 operator / 预览 / CI 比较
   void gcRequests(int nowMs);                      // §8，纯运行时不自己读时钟
 }
@@ -353,7 +353,7 @@ effects        → 按数组顺序交给 App（§9）
 - **过期**：事件自带 `revision` 且与当前栈顶实例 revision 不符 → `E_REVISION_STALE`，不调用 executor、不改变状态；App 重新 `render` 后再试。
 - **语料断言**：`expect.revision` = 栈顶实例的 revision；`expect.revisions` / `expect.states` 是**当前栈内实例**（pop 后不再包含被卸载的实例）按 `page_id` 索引的映射，只在栈内页面名唯一时使用。
 
-> D18（`305b415a` 版本）只写了「单调递增」与「主机每次下发都带 revision」，没有定义「什么算一次递增」。**用户 2026-11-26 裁决 Q5 = A「以种子语料为准（每事件一次提交）」**：上面的 v0 约定即为定稿语义；operator 协议 §6.2「主机只在下发 `derivedPatch` / `renderPatch` 时推进 revision」与本裁决相反，须由该文档维护者修订，本文不改。**`main` 的 `fff2ddf8` 已把该相反口径写进 D18 第 2 条、D24 第 20 条、Spec §1.6、RFC §10.4 与 operator 协议（含 observe 幂等段落），并把 v1 种子 `revision` 改成 0**；逐项清单见 §12.3，**不改变本裁决**。
+> D18（`305b415a` 版本）只写了「单调递增」与「主机每次下发都带 revision」，没有定义「什么算一次递增」。**用户 2026-11-26 裁决 Q5 = A「以种子语料为准（每事件一次提交）」**：上面的 v0 约定即为定稿语义。2026-11-29 已按该裁决同步 D18、D24 第 20 条、Spec §1.6、RFC §10.4 与 operator 协议；主机预览也不再维护与 App page instance 冲突的第二份 revision 计数器。
 
 ---
 
@@ -616,7 +616,7 @@ python3 -c 'import json,jsonschema; s=json.load(open("docs/schemas/runtime-confo
 
 以下都是方案文档（已在 `main` 的 `fff2ddf8`）内**文档与文档 / 文档与示例**的不一致，按玉简约定「先在本玉简里报告，不要自行改方案」，已在玉简 `8e5fa846` 的三轮 report（含 2026-11-26 21:06 本轮）中登记：
 
-1. **revision 口径（Q5 已裁决 = 以种子语料为准）**：`305b415a` 的种子语料（本地 `setData` 推进 revision）与 operator 协议 §6.2（只有 `derivedPatch` / `renderPatch` 推进）直接矛盾。**裁决后 P0-6 / P0-8 按本文 §5 实现**；operator 协议 §6.2（及 l.555 对 `applied` 的复述）需由方案文档维护者修订 —— 见 §12.0 / §12.3。
+1. **revision 口径（Q5=A）**：P0-6 / P0-8 按本文 §5 实现，本地有效事件也推进当前 page instance 的 revision。此前 operator 协议 §6.2 的反向描述已在 2026-11-29 修订，预览服务也改为只回传请求的 `baseRevision`。
 2. **`onHide`（Q1 已裁决 = 正式加入、只在 push 触发）**：种子语料要求，但 `page.schema.json` / Spec §4.2 / D18 第 5 条都没有。**裁决后 P0-6 / P0-8 按本文 §6.2 实现**；三处方案文档需补 `onHide` 字段 —— 见 §12.0。
 3. **`effects` 形状（Q3 已裁决 = `{call,args}`）**：Spec §6.4 `{type,text}` vs 种子语料 `{call,args}`。**裁决后按本文 §9.2 与 schema `effect` 实现**；Spec §6.4 示例需修订 —— 见 §12.0。
 4. **`key` 可选 vs 必填**：`page.schema.json` 可选，D6 第 6 条 / Spec §4.5 必填，Spec §4.1 示例没写 —— 见 Q9。
@@ -632,7 +632,7 @@ python3 -c 'import json,jsonschema; s=json.load(open("docs/schemas/runtime-confo
 - **分支坐标**：本任务基于 App `main` 的 `23e70d7e` 开 worktree（与 P0-1 一致），4 条种子取自当时的 `worktree-ai-app-platform-rfc` 分支 `305b415a`。**2026-11-26 20:28 并行提交 `fff2ddf8` 已把整套方案文档（含 v1 种子 `docs/schemas/runtime-conformance.json`）合入 main；22:59 的 `45d7d0de` 又合入 P0-1 的 `app-frame.schema.json`（此后 main 继续前进，本文不绑定某个具体 HEAD，冲突判定以文件路径与 §12.3 的语义清单为准）**。两分支合流时 `runtime-conformance.json` 必然撞车，**须以本任务的 v2 文件为准**（详见 §12.3）。本文未动那些分支。
 - **范围**：本文只做设计 + 语料；`app-runtime` crate、Dart 镜像、CI 接入分别是 P0-6 / P0-8 / P0-10 的工作。
 
-### 12.3 并发上游变更登记（2026-11-26 20:28 起，**与 Q5 裁决冲突，待方案文档维护者处理**）
+### 12.3 并发上游变更登记（2026-11-26 20:28 起；2026-11-29 已收口）
 
 本任务裁决作出后，另一个 agent 在共用 App 仓库并行提交了两笔与本裁决方向相反的改动（**本任务未参与、未修改**）：
 
@@ -644,10 +644,10 @@ python3 -c 'import json,jsonschema; s=json.load(open("docs/schemas/runtime-confo
 
 具体冲突点（`fad64e5f` 共改 5 个文件，逐项列出）：
 
-1. `ai_app_decisions.md` 新增 **D24 第 20 条**「revision 的唯一推进方是主机（Q5 收口）」，明确「以 operator 协议 §6.2 为准」，即 Q5 的**选项 D**；而用户 2026-11-26 的裁决是 **选项 A**「以种子语料为准（每事件一次提交）」。D24 第 20 条还要求「任何按本地输入递增 revision 的既有派生用例须同步修正期望值」，与本文 §5 / 78 例语料整体相反。
-2. `ai_app_decisions.md` **改写 D18 第 2 条**（l.722）：从「主机每次下发 patch 都带 revision」改成「只有主机会递增它；App 本地 `setData` / `setValue` / `fill` 只改 `state`，不递增」。
-3. `ai_app_spec_v0.md` **§1.6（l.148）**（不是 §1.5）改为「`revision` 只由主机下发 patch 时递增，本地 `setData` 不递增」，并把依据改为「D18 / D24 第 20 条」；`305b415a` 版本此处无该句。
-4. `ai_app_platform_rfc.md` §10.4（l.1106）加入「仅主机下发 `render` / `derivedPatch` / `renderPatch` 时递增，本地 `setData` 不递增（D24 第 20 条）」；`ai_app_operator_protocol_v0.md` **只改了 l.202**：把 `observe` 幂等改按 `observation_id`，并复述「同一 revision 允许内容不同的新观察」。**§6.2（l.391）与 l.555 在 `305b415a` 时就已写「主机只在下发 derivedPatch / renderPatch 时推进 revision」，本次提交未改动**，属既有矛盾。
+1. `ai_app_decisions.md` 曾新增与 Q5=A 相反的 D24 第 20 条；2026-11-29 已改为 page-instance 每事件一次提交，并同步 D18 第 2 条。
+2. `ai_app_decisions.md` 的 D18 第 2 条现已与本文 §5 / 78 例语料一致：本地有效事件推进 revision，初始化 / 无变化 / 错误 / 重放不推进。
+3. `ai_app_spec_v0.md` §1.6 与 `ai_app_platform_rfc.md` §10.4 已同步 Q5=A。
+4. operator 协议 §6.2 / l.202 / l.555 已同步：`setValue` / `fill` 按 page-instance 推进 revision，observe 幂等仍按 `observation_id`。
 5. `docs/schemas/runtime-conformance.json`（v1 种子）的 `setData-shallow-merge.expect.revision` 由 **2 改为 0**，`description` 加入「revision 初值为 0，且只有主机下发 render / derivedPatch / renderPatch（含动作结果的 statePatch）时才递增；本地 setData / setValue / fill 只改 state，不递增 revision」。
 
 **合入 main 后的优先级声明（给 P0-6 / P0-8）**：`main` 上的 D24 第 20 条 / D18 第 2 条 / Spec §1.6 / RFC §10.4 / operator 协议 §6.2 与 l.202 在方案文档维护者同步之前，对 **Q1 / Q3 / Q5 三项用户裁决**一律**非规范性文本**；本文 §1–§11 与 `runtime-conformance.json` v2 是唯一实现基线。另需维护者补两处登记：Spec 头部（l.6–8）的 JSON Schema 清单应加入 `runtime-conformance.schema.json`，一致性用例清单应加入扩充后的 `runtime-conformance.json`；`docs/schemas/app-frame.schema.json` 已于 22:59 随 `45d7d0de` 合入 main，其上 `request_id` / `statePatch` 的命名与 §1.1 的适配规则一致。

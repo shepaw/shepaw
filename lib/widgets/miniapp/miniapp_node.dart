@@ -8,6 +8,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../services/miniapp/miniapp_session.dart';
+import '../../services/miniapp/miniapp_component_validation.dart';
 import 'miniapp_button.dart';
 import 'miniapp_containers.dart';
 import 'miniapp_image.dart';
@@ -43,7 +44,21 @@ class MiniAppNodeView extends StatelessWidget {
         );
       }
       final map = Map<String, Object?>.from(node as Map);
-      final scope = MiniAppNodeScope(session: session, item: item);
+      final componentIssue = validateMiniAppComponent(map);
+      if (componentIssue != null) {
+        throw MiniAppIssue(
+          code: componentIssue.code,
+          message: 'invalid ${map['type']}: ${componentIssue.field}',
+          path: session.pagePath,
+          line: 1,
+        );
+      }
+      final nodeId = map['id'];
+      final scope = MiniAppNodeScope(
+        session: session,
+        item: item,
+        nodeId: nodeId is String ? nodeId : null,
+      );
       if (map.containsKey('visible') &&
           !scope.resolveBool(map['visible'], fallback: false)) {
         return const SizedBox.shrink();
@@ -119,7 +134,8 @@ class MiniAppNodeView extends StatelessWidget {
       out = SizedBox(width: width, height: height, child: out);
     }
 
-    final style = miniAppDecoration(context, node['style']);
+    final resolvedStyle = scope.resolve(node['style']);
+    final style = miniAppDecoration(context, resolvedStyle);
     final padding = node['padding'] == null
         ? null
         : miniAppSpacing(scope.resolve(node['padding']));
@@ -135,8 +151,9 @@ class MiniAppNodeView extends StatelessWidget {
       );
     }
 
-    final opacity = miniAppDouble(scope.resolve(
-        node['style'] is Map ? (node['style'] as Map)['opacity'] : null));
+    final opacity = miniAppDouble(
+      scope.resolve(resolvedStyle is Map ? resolvedStyle['opacity'] : null),
+    );
     if (opacity != null) {
       out = Opacity(opacity: opacity.clamp(0.0, 1.0), child: out);
     }
@@ -152,11 +169,13 @@ class MiniAppNodeView extends StatelessWidget {
         (node['onTap'] != null || node['onLongPress'] != null)) {
       out = GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap:
-            node['onTap'] == null ? null : () => scope.dispatch(node['onTap']),
+        onTap: node['onTap'] == null
+            ? null
+            : () => scope.dispatch(node['onTap'], eventName: 'onTap'),
         onLongPress: node['onLongPress'] == null
             ? null
-            : () => scope.dispatch(node['onLongPress']),
+            : () =>
+                scope.dispatch(node['onLongPress'], eventName: 'onLongPress'),
         child: out,
       );
     }

@@ -9,10 +9,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'mock_host_executor.dart';
 
 void main() {
-  test('runtime-conformance 全部用例', () {
+  test('runtime-conformance 全部用例', () async {
     final file = File('docs/schemas/runtime-conformance.json');
     expect(file.existsSync(), isTrue, reason: '找不到 ${file.path}');
-    final document = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+    final document =
+        jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
     final cases = document['cases'] as List<dynamic>;
     expect(cases.length, greaterThanOrEqualTo(40));
 
@@ -21,7 +22,7 @@ void main() {
       final testCase = (raw as Map).cast<String, Object?>();
       final name = testCase['name'] as String? ?? '<unnamed>';
       try {
-        final actual = runRuntimeConformanceCase(testCase);
+        final actual = await runRuntimeConformanceCase(testCase);
         final expectMap = _objectMap(testCase['expect']);
         final mismatch = runtimeConformanceMismatch(actual, expectMap);
         if (mismatch != null) failures.add('$name: $mismatch');

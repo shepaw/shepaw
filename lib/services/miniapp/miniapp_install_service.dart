@@ -137,16 +137,17 @@ class MiniAppInstallService {
     required String appId,
     required String installSessionToken,
     Map<String, Object?> fields = const <String, Object?>{},
+    String? requestId,
   }) async {
-    final requestId = _uuid.v4();
+    final id = requestId ?? _uuid.v4();
     final frame = buildAppInstalledRuntimeRequest(
-      requestId: requestId,
+      requestId: id,
       op: op,
       appId: appId,
       installSessionToken: installSessionToken,
       fields: fields,
     );
-    return _sendFrame(frame, requestId);
+    return _sendFrame(frame, id);
   }
 
   Future<Map<String, Object?>> _requestRaw(
@@ -210,7 +211,12 @@ class MiniAppInstallService {
       // 主机把 patch 也放在响应顶层，合并进 result 供运行时统一消费。
       // `revision` 不合并：那是主机自己的页面 revision 序号，不是本地
       // 运行时的 baseRevision，硬套会让 patch 被当成过期而丢弃。
-      for (final key in ['statePatch', 'derivedPatch', 'renderPatch']) {
+      for (final key in [
+        'statePatch',
+        'derivedPatch',
+        'renderPatch',
+        'baseRevision',
+      ]) {
         if (reply.containsKey(key) && !map.containsKey(key)) {
           map[key] = reply[key];
         }

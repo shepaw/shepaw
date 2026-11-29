@@ -36,10 +36,7 @@ class _MiniAppListWidgetState extends State<MiniAppListWidget> {
     if (items.isEmpty) {
       final empty = widget.node['empty'];
       if (empty == null) return const SizedBox.shrink();
-      return MiniAppNodeView(
-        session: widget.scope.session,
-        node: empty,
-      );
+      return MiniAppNodeView(session: widget.scope.session, node: empty);
     }
     final template = widget.node['item'];
     if (template is! Map) {
@@ -49,31 +46,31 @@ class _MiniAppListWidgetState extends State<MiniAppListWidget> {
     final onRefresh = widget.node['onRefresh'];
     final onEndReached = widget.node['onEndReached'];
 
-    final list = ListView.builder(
-      shrinkWrap: true,
-      primary: false,
-      padding: EdgeInsets.zero,
-      physics: onRefresh != null
-          ? const AlwaysScrollableScrollPhysics()
-          : const NeverScrollableScrollPhysics(),
-      itemCount: items.length,
-      itemBuilder: (context, index) {
-        final rawItem = items[index];
-        final item = rawItem is Map
-            ? Map<String, Object?>.from(rawItem)
-            : <String, Object?>{'value': rawItem};
-        String? key;
-        final rawKey = templateMap['key'];
-        if (rawKey != null) {
-          key = widget.scope.resolveKey(rawKey, withItem: item);
-        }
-        return MiniAppNodeView(
-          key: ValueKey(key ?? '${templateMap['id'] ?? 'item'}-$index'),
-          session: widget.scope.session,
-          node: templateMap,
-          item: item,
-        );
-      },
+    final list = LayoutBuilder(
+      builder: (context, constraints) => ListView.builder(
+        shrinkWrap: !constraints.hasBoundedHeight,
+        primary: false,
+        padding: EdgeInsets.zero,
+        physics: const AlwaysScrollableScrollPhysics(),
+        itemCount: items.length,
+        itemBuilder: (context, index) {
+          final rawItem = items[index];
+          final item = rawItem is Map
+              ? Map<String, Object?>.from(rawItem)
+              : <String, Object?>{'value': rawItem};
+          String? key;
+          final rawKey = templateMap['key'];
+          if (rawKey != null) {
+            key = widget.scope.resolveKey(rawKey, withItem: item);
+          }
+          return MiniAppNodeView(
+            key: ValueKey(key ?? '${templateMap['id'] ?? 'item'}-$index'),
+            session: widget.scope.session,
+            node: templateMap,
+            item: item,
+          );
+        },
+      ),
     );
 
     Widget wrapped = onEndReached == null
@@ -83,7 +80,7 @@ class _MiniAppListWidgetState extends State<MiniAppListWidget> {
               final metrics = notification.metrics;
               if (metrics.extentAfter < 200 && !_endReachedFired) {
                 _endReachedFired = true;
-                widget.scope.dispatch(onEndReached);
+                widget.scope.dispatch(onEndReached, eventName: 'onEndReached');
               } else if (metrics.extentAfter > 400 && _endReachedFired) {
                 _endReachedFired = false;
               }
@@ -95,7 +92,7 @@ class _MiniAppListWidgetState extends State<MiniAppListWidget> {
     if (onRefresh != null) {
       wrapped = RefreshIndicator(
         onRefresh: () async {
-          widget.scope.dispatch(onRefresh);
+          widget.scope.dispatch(onRefresh, eventName: 'onRefresh');
           // 等主机回包把 items 换掉前，先让指示器转一小会儿。
           await Future<void>.delayed(const Duration(milliseconds: 300));
         },

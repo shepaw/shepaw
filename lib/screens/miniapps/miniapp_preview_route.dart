@@ -8,7 +8,7 @@ import '../../services/miniapp/miniapp_session.dart';
 import 'miniapp_host_screen.dart';
 
 abstract final class MiniAppPreviewRoute {
-  static const String key = 'miniapp-preview';
+  static const String key = '/miniapp-preview';
 
   /// 解析深链并构造路由；不是应用深链时返回 null。
   static Route<void>? routeFor(String raw, {MiniAppSession? session}) {

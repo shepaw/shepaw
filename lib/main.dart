@@ -48,18 +48,12 @@ import 'onboarding/create_password_screen.dart';
 import 'onboarding/setup_done_screen.dart';
 
 import 'screens/adaptive_home_screen.dart';
+import 'screens/miniapps/miniapp_host_screen.dart';
+import 'screens/miniapps/miniapp_preview_route.dart';
+import 'services/miniapp/miniapp_launch.dart';
 import 'widgets/window_title_sync.dart';
 import 'widgets/approval/pending_approval_banner.dart';
 import 'widgets/pouch_relogin_banner.dart';
-
-// 重新导出 ACP 常量，保持 settings_screen / remote_agent_detail_screen 等
-// 现有 `import '../main.dart' show kAcpServer...` 的引用不受影响。
-export 'app_bootstrap.dart'
-    show
-        kAcpServerPortKey,
-        kAcpServerDefaultPort,
-        kAcpServerEnabledKey,
-        kAcpServerTokenKey;
 
 Locale _resolveAppLocale(Locale? preferred) {
   if (preferred != null) return preferred;
@@ -241,7 +235,7 @@ Future<void> _runSubWindow(String rawArgs) async {
 }
 
 class MyApp extends StatefulWidget {
-  const MyApp({Key? key}) : super(key: key);
+  const MyApp({super.key});
 
   @override
   State<MyApp> createState() => _MyAppState();
@@ -332,6 +326,8 @@ class _MyAppState extends State<MyApp> {
       if (ctx == null) return;
 
       showDialog(
+        // The context comes from the root navigator key, not from an async widget.
+        // ignore: use_build_context_synchronously
         context: ctx,
         barrierDismissible: false,
         builder: (dialogCtx) => AlertDialog(
@@ -480,6 +476,9 @@ class _MyAppState extends State<MyApp> {
                 );
               },
               home: const SplashScreen(),
+              onGenerateRoute: (settings) {
+                return MiniAppPreviewRoute.routeFor(settings.name ?? '');
+              },
               routes: {
                 '/setup': (context) => const PasswordSetupScreen(),
                 '/login': (context) => const LoginScreen(),
@@ -495,6 +494,19 @@ class _MyAppState extends State<MyApp> {
                 '/remote-connect': (context) => const WelcomeScreen(),
                 '/phone-login': (context) => const _LegacyUnlockRoute(),
                 '/home': (context) => const AdaptiveHomeScreen(),
+                '/miniapp-preview': (context) {
+                  final args = ModalRoute.of(context)?.settings.arguments;
+                  final launch = switch (args) {
+                    MiniAppLaunch value => value,
+                    String value => MiniAppDeepLink.parse(value),
+                    _ => null,
+                  };
+                  return launch == null
+                      ? const Scaffold(
+                          body: Center(child: Text('应用预览参数无效')),
+                        )
+                      : MiniAppHostScreen(launch: launch);
+                },
               },
             ),
           );
@@ -533,7 +545,7 @@ class _LegacyUnlockRoute extends StatelessWidget {
 
 /// 启动页 - 检查密码状态并导航到相应页面
 class SplashScreen extends StatefulWidget {
-  const SplashScreen({Key? key}) : super(key: key);
+  const SplashScreen({super.key});
 
   @override
   State<SplashScreen> createState() => _SplashScreenState();

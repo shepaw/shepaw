@@ -43,24 +43,32 @@ class MiniAppRowWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     final children = (node['children'] as List?) ?? const [];
     final gap = miniAppDouble(scope.resolve(node['gap'])) ?? 0;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: miniAppCrossAxisAlignment(node['align']),
-      mainAxisAlignment: miniAppMainAxisAlignment(node['justify']),
-      children: miniAppChildren(
-        scope: scope,
-        children: children,
-        gap: gap,
-        horizontal: true,
-        applyFlex: true,
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final applyFlex = constraints.hasBoundedWidth && _hasFlex(children);
+        return Row(
+          mainAxisSize: applyFlex ? MainAxisSize.max : MainAxisSize.min,
+          crossAxisAlignment: miniAppCrossAxisAlignment(node['align']),
+          mainAxisAlignment: miniAppMainAxisAlignment(node['justify']),
+          children: miniAppChildren(
+            scope: scope,
+            children: children,
+            gap: gap,
+            horizontal: true,
+            applyFlex: applyFlex,
+          ),
+        );
+      },
     );
   }
 }
 
 class MiniAppColumnWidget extends StatelessWidget {
-  const MiniAppColumnWidget(
-      {super.key, required this.node, required this.scope});
+  const MiniAppColumnWidget({
+    super.key,
+    required this.node,
+    required this.scope,
+  });
 
   final Map<String, dynamic> node;
   final MiniAppNodeScope scope;
@@ -69,24 +77,38 @@ class MiniAppColumnWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     final children = (node['children'] as List?) ?? const [];
     final gap = miniAppDouble(scope.resolve(node['gap'])) ?? 0;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: miniAppCrossAxisAlignment(node['align']),
-      mainAxisAlignment: miniAppMainAxisAlignment(node['justify']),
-      children: miniAppChildren(
-        scope: scope,
-        children: children,
-        gap: gap,
-        horizontal: false,
-        applyFlex: true,
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final applyFlex = constraints.hasBoundedHeight && _hasFlex(children);
+        return Column(
+          mainAxisSize: applyFlex ? MainAxisSize.max : MainAxisSize.min,
+          crossAxisAlignment: miniAppCrossAxisAlignment(node['align']),
+          mainAxisAlignment: miniAppMainAxisAlignment(node['justify']),
+          children: miniAppChildren(
+            scope: scope,
+            children: children,
+            gap: gap,
+            horizontal: false,
+            applyFlex: applyFlex,
+          ),
+        );
+      },
     );
   }
 }
 
+bool _hasFlex(List<Object?> children) {
+  return children.any(
+    (child) => child is Map && (miniAppDouble(child['flex']) ?? 0) > 0,
+  );
+}
+
 class MiniAppScrollWidget extends StatelessWidget {
-  const MiniAppScrollWidget(
-      {super.key, required this.node, required this.scope});
+  const MiniAppScrollWidget({
+    super.key,
+    required this.node,
+    required this.scope,
+  });
 
   final Map<String, dynamic> node;
   final MiniAppNodeScope scope;
@@ -108,7 +130,8 @@ class MiniAppScrollWidget extends StatelessWidget {
         : Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: items);
+            children: items,
+          );
     return SingleChildScrollView(
       scrollDirection: horizontal ? Axis.horizontal : Axis.vertical,
       child: content,

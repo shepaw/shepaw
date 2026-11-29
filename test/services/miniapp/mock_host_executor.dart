@@ -16,7 +16,8 @@ class MockMiniAppHostExecutor implements MiniAppHostExecutor {
         if (value is Map) {
           results[key.toString()] = MiniAppHostOutcome.fromJson(
             value.map<String, Object?>(
-              (innerKey, innerValue) => MapEntry(innerKey.toString(), innerValue),
+              (innerKey, innerValue) =>
+                  MapEntry(innerKey.toString(), innerValue),
             ),
           );
         }
@@ -40,10 +41,12 @@ class MockMiniAppHostExecutor implements MiniAppHostExecutor {
   }
 
   @override
-  MiniAppHostOutcome invoke(MiniAppHostInvoke request) => _lookup(request.requestId);
+  Future<MiniAppHostOutcome> invoke(MiniAppHostInvoke request) async =>
+      _lookup(request.requestId);
 
   @override
-  MiniAppHostOutcome eval(MiniAppHostEval request) => _lookup(request.requestId);
+  Future<MiniAppHostOutcome> eval(MiniAppHostEval request) async =>
+      _lookup(request.requestId);
 }
 
 /// 从语料 `initial` 构造运行时配置。语义对齐 Rust `config_from_initial`。
@@ -100,7 +103,9 @@ MiniAppRuntimeConfig miniAppConfigFromInitial(Map<String, Object?> initial) {
 }
 
 /// 跑一个 runtime-conformance 用例，返回累计结果（设计 §11.2）。
-Map<String, Object?> runRuntimeConformanceCase(Map<String, Object?> testCase) {
+Future<Map<String, Object?>> runRuntimeConformanceCase(
+  Map<String, Object?> testCase,
+) async {
   final initial = testCase['initial'];
   if (initial is! Map) {
     throw ArgumentError('case missing initial');
@@ -112,10 +117,11 @@ Map<String, Object?> runRuntimeConformanceCase(Map<String, Object?> testCase) {
   );
   final executor = MockMiniAppHostExecutor.fromJson(testCase['mockResults']);
   final runtime = MiniAppRuntime(config: config, executor: executor);
+  final init = await runtime.ready;
 
-  final effects = <MiniAppRuntimeEffect>[...runtime.initOutput.effects];
-  final lifecycle = <String>[...runtime.initOutput.lifecycle];
-  final errors = <MiniAppDiagnostic>[...runtime.initOutput.diagnostics];
+  final effects = <MiniAppRuntimeEffect>[...init.effects];
+  final lifecycle = <String>[...init.lifecycle];
+  final errors = <MiniAppDiagnostic>[...init.diagnostics];
 
   final events = testCase['events'];
   if (events is! List) {
@@ -123,7 +129,7 @@ Map<String, Object?> runRuntimeConformanceCase(Map<String, Object?> testCase) {
   }
   for (final raw in events) {
     if (raw is! Map) throw ArgumentError('event must be an object');
-    final output = runtime.applyEvent(
+    final output = await runtime.applyEvent(
       MiniAppRuntimeEvent.fromJson(
         raw.map<String, Object?>(
           (key, value) => MapEntry(key.toString(), value),

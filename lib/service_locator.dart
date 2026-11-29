@@ -117,7 +117,8 @@ void setupServiceLocator() {
   getIt.registerLazySingleton<HubGroupRegistry>(() => HubGroupRegistry());
   getIt.registerLazySingleton<HubSheMind>(() => HubSheMind());
 
-  // AI 应用预览会话工厂：Phase 0 默认 mock 执行器，P0-7 后接真主机。
+  // AI 应用预览会话工厂：有 preview_session_token 时走真实 app 帧，仅
+  // 本地组件测试/无令牌入口使用 mock 执行器。
   getIt.registerLazySingleton<MiniAppSessionFactory>(
     () => MiniAppSessionFactory(),
   );

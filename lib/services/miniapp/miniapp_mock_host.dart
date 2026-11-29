@@ -1,6 +1,6 @@
 /// Phase 0 的 mock 主机执行器：在内存里跑 todo 示例页面。
 ///
-/// 实现 P0-8 的 [MiniAppHostExecutor]（同步），供预览页 / widget 测试在
+/// 实现 P0-8 的 [MiniAppHostExecutor]（内存即时 Future），供预览页 / widget 测试在
 /// 没有 `preview_session_token` 时使用；生产链路仍由 `MiniAppBridge` 接
 /// `/peer/ws` 的 `app` 帧。
 library;
@@ -30,7 +30,10 @@ class MiniAppMockHost implements MiniAppHostExecutor, MiniAppIssueSource {
 
   List<Map<String, Object?>> get todos => List.unmodifiable(_todos);
 
-  MiniAppRuntimeConfig config({String? appId, String appSessionId = 'preview'}) {
+  MiniAppRuntimeConfig config({
+    String? appId,
+    String appSessionId = 'preview',
+  }) {
     final compiled = _compilePage(_todoHomePage);
     final page = MiniAppPageDef(
       data: <String, Object?>{
@@ -67,11 +70,13 @@ class MiniAppMockHost implements MiniAppHostExecutor, MiniAppIssueSource {
     );
   }
 
-  MiniAppRuntime buildRuntime({String? appId}) =>
-      MiniAppRuntime(config: config(appId: appId), executor: this);
+  MiniAppRuntime buildRuntime({String? appId}) => MiniAppRuntime(
+        config: config(appId: appId),
+        executor: this,
+      );
 
   @override
-  MiniAppHostOutcome invoke(MiniAppHostInvoke request) {
+  Future<MiniAppHostOutcome> invoke(MiniAppHostInvoke request) async {
     // onLoad 是运行时构造时自动发的，不消费测试注入的失败。
     if (request.actionId != 'onLoad') {
       final injected = failNextInvoke;
@@ -107,7 +112,7 @@ class MiniAppMockHost implements MiniAppHostExecutor, MiniAppIssueSource {
   }
 
   @override
-  MiniAppHostOutcome eval(MiniAppHostEval request) =>
+  Future<MiniAppHostOutcome> eval(MiniAppHostEval request) async =>
       const MiniAppHostOutcome(data: <String, Object?>{});
 
   @override
@@ -190,8 +195,9 @@ class MiniAppMockHost implements MiniAppHostExecutor, MiniAppIssueSource {
     );
   }
 
-  List<Map<String, Object?>> _clone() =>
-      <Map<String, Object?>>[for (final todo in _todos) Map<String, Object?>.from(todo)];
+  List<Map<String, Object?>> _clone() => <Map<String, Object?>>[
+        for (final todo in _todos) Map<String, Object?>.from(todo),
+      ];
 
   // ---- 页面编译 ----
 
@@ -225,10 +231,7 @@ class MiniAppMockHost implements MiniAppHostExecutor, MiniAppIssueSource {
       return value;
     }
 
-    return _CompiledPage(
-      tree: compile(page['body']),
-      bindings: bindings,
-    );
+    return _CompiledPage(tree: compile(page['body']), bindings: bindings);
   }
 
   static String? _singleBinding(String raw) {
@@ -268,15 +271,21 @@ class MiniAppMockHost implements MiniAppHostExecutor, MiniAppIssueSource {
     return deps.toList(growable: false);
   }
 
-  static final _purePath =
-      RegExp(r'^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$');
+  static final _purePath = RegExp(
+    r'^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$',
+  );
   static final _depPattern = RegExp(
-      r'\b(state|item|input|event|env|app|user)\.([A-Za-z_][A-Za-z0-9_]*)');
+    r'\b(state|item|input|event|env|app|user)\.([A-Za-z_][A-Za-z0-9_]*)',
+  );
 
   static final Map<String, Object?> _todoHomePage = <String, Object?>{
     'type': 'page',
     'title': 'AI 待办',
-    'data': <String, Object?>{'todos': <Object?>[], 'draft': '', 'category': ''},
+    'data': <String, Object?>{
+      'todos': <Object?>[],
+      'draft': '',
+      'category': '',
+    },
     'body': <String, Object?>{
       'type': 'column',
       'padding': 16,
@@ -344,10 +353,7 @@ class MiniAppMockHost implements MiniAppHostExecutor, MiniAppIssueSource {
                 'justify': 'between',
                 'align': 'center',
                 'children': <Object?>[
-                  <String, Object?>{
-                    'type': 'text',
-                    'text': r'${item.text}',
-                  },
+                  <String, Object?>{'type': 'text', 'text': r'${item.text}'},
                   <String, Object?>{
                     'type': 'button',
                     'id': 'removeButton',
@@ -362,10 +368,7 @@ class MiniAppMockHost implements MiniAppHostExecutor, MiniAppIssueSource {
               },
             ],
           },
-          'empty': <String, Object?>{
-            'type': 'empty',
-            'text': '还没有待办',
-          },
+          'empty': <String, Object?>{'type': 'empty', 'text': '还没有待办'},
         },
       ],
     },

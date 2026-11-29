@@ -9,8 +9,11 @@ import 'package:flutter/material.dart';
 import 'miniapp_scope.dart';
 
 class MiniAppInputWidget extends StatefulWidget {
-  const MiniAppInputWidget(
-      {super.key, required this.node, required this.scope});
+  const MiniAppInputWidget({
+    super.key,
+    required this.node,
+    required this.scope,
+  });
 
   final Map<String, dynamic> node;
   final MiniAppNodeScope scope;
@@ -66,14 +69,22 @@ class _MiniAppInputWidgetState extends State<MiniAppInputWidget> {
     _lastValue = text;
     final handler = widget.node['onInput'];
     if (handler != null) {
-      widget.scope.dispatch(handler, event: {'text': text, 'value': text});
+      widget.scope.dispatch(
+        handler,
+        eventName: 'onInput',
+        event: {'text': text, 'value': text},
+      );
     }
   }
 
   void _onSubmitted(String text) {
     final handler = widget.node['onConfirm'];
     if (handler != null) {
-      widget.scope.dispatch(handler, event: {'text': text, 'value': text});
+      widget.scope.dispatch(
+        handler,
+        eventName: 'onConfirm',
+        event: {'text': text, 'value': text},
+      );
     }
   }
 
@@ -109,8 +120,10 @@ class _MiniAppInputWidgetState extends State<MiniAppInputWidget> {
         hintText: placeholder is String ? placeholder : null,
         isDense: true,
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 10,
+          vertical: 12,
+        ),
       ),
     );
   }

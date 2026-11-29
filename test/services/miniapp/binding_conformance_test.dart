@@ -16,7 +16,8 @@ void main() {
   test('binding-conformance 全部用例与槽位分类', () {
     final file = File('docs/schemas/binding-conformance.json');
     expect(file.existsSync(), isTrue, reason: '找不到 ${file.path}');
-    final document = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+    final document =
+        jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
     final cases = document['cases'] as List<dynamic>;
     expect(cases.length, greaterThanOrEqualTo(80));
 
@@ -44,12 +45,7 @@ void main() {
                 scope: scope,
                 limits: limits,
               )
-            : evalMiniAppBinding(
-                expr,
-                context,
-                scope: scope,
-                limits: limits,
-              );
+            : evalMiniAppBinding(expr, context, scope: scope, limits: limits);
         if (expectedError != null) {
           failures.add('$name: 期望 $expectedError，得到 ${jsonEncode(result)}');
           continue;

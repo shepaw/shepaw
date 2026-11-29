@@ -38,6 +38,15 @@ class MiniAppRuntimeEnv {
   final String? platform;
   final String? locale;
   final String? theme;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        if (now != null) 'now': now,
+        if (timezone != null) 'timezone': timezone,
+        if (uuid != null) 'uuid': uuid,
+        if (platform != null) 'platform': platform,
+        if (locale != null) 'locale': locale,
+        if (theme != null) 'theme': theme,
+      };
 }
 
 /// 绑定槽位种类（D10 / Spec §1.6）。
@@ -130,6 +139,7 @@ class MiniAppPageDef {
     this.bindings = const <String, MiniAppBinding>{},
     this.derived = const <String, Object?>{},
     this.list,
+    this.lists = const <MiniAppListSpec>[],
   });
 
   factory MiniAppPageDef.fromJson(Map<String, Object?> json) {
@@ -146,6 +156,12 @@ class MiniAppPageDef {
       list: json['list'] is Map
           ? MiniAppListSpec.fromJson(_objectMap(json['list']))
           : null,
+      lists: json['lists'] is List
+          ? (json['lists']! as List)
+              .whereType<Map>()
+              .map((item) => MiniAppListSpec.fromJson(_objectMap(item)))
+              .toList(growable: false)
+          : const <MiniAppListSpec>[],
     );
   }
 
@@ -159,6 +175,7 @@ class MiniAppPageDef {
   final Map<String, MiniAppBinding> bindings;
   final Map<String, Object?> derived;
   final MiniAppListSpec? list;
+  final List<MiniAppListSpec> lists;
 
   /// 语料把根页的 `tree` / `bindings` / `derived` / `list` 写在 `initial`
   /// 顶层，等价于覆盖根页定义。这里只覆盖显式给出的字段。
@@ -183,6 +200,12 @@ class MiniAppPageDef {
       list: initial['list'] is Map
           ? MiniAppListSpec.fromJson(_objectMap(initial['list']))
           : base.list,
+      lists: initial['lists'] is List
+          ? (initial['lists']! as List)
+              .whereType<Map>()
+              .map((item) => MiniAppListSpec.fromJson(_objectMap(item)))
+              .toList(growable: false)
+          : base.lists,
     );
   }
 }
@@ -247,6 +270,9 @@ class MiniAppRuntimeConfig {
     this.rootState,
     this.rootRevision = 0,
     this.env = const MiniAppRuntimeEnv(),
+    this.rootEffects = const <MiniAppRuntimeEffect>[],
+    this.allowedImageHosts = const <String>[],
+    this.networkImagesAllowed = false,
   });
 
   final String appId;
@@ -264,6 +290,9 @@ class MiniAppRuntimeConfig {
   final Map<String, Object?>? rootState;
   final int rootRevision;
   final MiniAppRuntimeEnv env;
+  final List<MiniAppRuntimeEffect> rootEffects;
+  final List<String> allowedImageHosts;
+  final bool networkImagesAllowed;
 }
 
 class MiniAppRenderPatch {
@@ -361,7 +390,11 @@ class MiniAppRuntimeEffect {
 }
 
 class MiniAppDiagnostic {
-  const MiniAppDiagnostic({required this.index, required this.code, this.message});
+  const MiniAppDiagnostic({
+    required this.index,
+    required this.code,
+    this.message,
+  });
 
   final int index;
   final String code;
@@ -636,6 +669,40 @@ class MiniAppHostEval {
   final MiniAppRuntimeEnv env;
 }
 
+class MiniAppHostHandler {
+  const MiniAppHostHandler({
+    required this.appId,
+    required this.appSessionId,
+    required this.pageId,
+    required this.pageSessionId,
+    required this.instanceId,
+    required this.requestId,
+    required this.nodeId,
+    required this.eventName,
+    required this.stateSubset,
+    required this.revision,
+    required this.env,
+    this.item,
+    this.event,
+    this.input = const <String, Object?>{},
+  });
+
+  final String appId;
+  final String appSessionId;
+  final String pageId;
+  final String pageSessionId;
+  final String instanceId;
+  final String requestId;
+  final String nodeId;
+  final String eventName;
+  final Object? stateSubset;
+  final int revision;
+  final MiniAppRuntimeEnv env;
+  final Map<String, Object?>? item;
+  final Map<String, Object?>? event;
+  final Map<String, Object?> input;
+}
+
 class MiniAppRequestRecord {
   const MiniAppRequestRecord({
     required this.outcome,
@@ -700,7 +767,9 @@ Map<String, MiniAppBinding> _bindings(Object? value) {
   if (value is! Map) return const <String, MiniAppBinding>{};
   final out = <String, MiniAppBinding>{};
   value.forEach((key, item) {
-    if (item is Map) out[key.toString()] = MiniAppBinding.fromJson(_objectMap(item));
+    if (item is Map) {
+      out[key.toString()] = MiniAppBinding.fromJson(_objectMap(item));
+    }
   });
   return out;
 }

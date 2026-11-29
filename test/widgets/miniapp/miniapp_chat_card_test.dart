@@ -17,7 +17,11 @@ void main() {
     expect(payload.draftId, 'draft-1');
     expect(payload.launch.page, 'home');
     expect(payload.launch.isPreview, true);
-    expect(MiniAppCardPayload.fromMetadata(<String, Object?>{'name': '缺 app_id'}), isNull);
+    expect(payload.launch.previewSessionToken, isNull);
+    expect(
+      MiniAppCardPayload.fromMetadata(<String, Object?>{'name': '缺 app_id'}),
+      isNull,
+    );
     expect(MiniAppCardPayload.fromMetadata(null), isNull);
   });
 

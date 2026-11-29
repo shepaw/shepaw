@@ -7,8 +7,11 @@ import 'miniapp_scope.dart';
 import 'miniapp_theme.dart';
 
 class MiniAppEmptyWidget extends StatelessWidget {
-  const MiniAppEmptyWidget(
-      {super.key, required this.node, required this.scope});
+  const MiniAppEmptyWidget({
+    super.key,
+    required this.node,
+    required this.scope,
+  });
 
   final Map<String, dynamic> node;
   final MiniAppNodeScope scope;
@@ -41,8 +44,11 @@ class MiniAppEmptyWidget extends StatelessWidget {
 }
 
 class MiniAppLoadingWidget extends StatelessWidget {
-  const MiniAppLoadingWidget(
-      {super.key, required this.node, required this.scope});
+  const MiniAppLoadingWidget({
+    super.key,
+    required this.node,
+    required this.scope,
+  });
 
   final Map<String, dynamic> node;
   final MiniAppNodeScope scope;
@@ -63,8 +69,10 @@ class MiniAppLoadingWidget extends StatelessWidget {
           ),
           if (text.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Text(text,
-                style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant)),
+            Text(
+              text,
+              style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+            ),
           ],
         ],
       ),

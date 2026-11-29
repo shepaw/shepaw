@@ -710,11 +710,7 @@ void _walk(_Expr expr, void Function(_Expr node) visit) {
           _Coalesce(left: final left, right: final right):
       _walk(left, visit);
       _walk(right, visit);
-    case _Ternary(
-        condition: final condition,
-        yes: final yes,
-        no: final no,
-      ):
+    case _Ternary(condition: final condition, yes: final yes, no: final no):
       _walk(condition, visit);
       _walk(yes, visit);
       _walk(no, visit);
@@ -849,7 +845,8 @@ class _Parser {
   int _nodes = 0;
   int _depth = 0;
 
-  _Tok get _peek => _at < _tokens.length ? _tokens[_at] : const _Tok(_TokType.eof);
+  _Tok get _peek =>
+      _at < _tokens.length ? _tokens[_at] : const _Tok(_TokType.eof);
 
   bool get _atEnd => _peek.type == _TokType.eof;
 
@@ -1484,8 +1481,7 @@ class _Evaluator {
         }
         return _indexOf(eval(base), indexValue);
       case _Not(inner: final inner):
-        return _Val(_ValKind.boolean,
-            !_expectBool(eval(inner), '逻辑非的对象'));
+        return _Val(_ValKind.boolean, !_expectBool(eval(inner), '逻辑非的对象'));
       case _Neg(inner: final inner):
         return _finite(-_expectNumber(eval(inner), '负号后面'));
       case _Binary(op: final op, left: final left, right: final right):
@@ -1493,14 +1489,8 @@ class _Evaluator {
       case _Coalesce(left: final left, right: final right):
         final value = eval(left);
         return value.isNullish ? eval(right) : value;
-      case _Ternary(
-          condition: final condition,
-          yes: final yes,
-          no: final no,
-        ):
-        return _expectBool(eval(condition), '三元表达式的条件')
-            ? eval(yes)
-            : eval(no);
+      case _Ternary(condition: final condition, yes: final yes, no: final no):
+        return _expectBool(eval(condition), '三元表达式的条件') ? eval(yes) : eval(no);
       case _Call(name: final name, args: final args):
         return _call(name, args);
       case _Array(elements: final elements):
@@ -1568,17 +1558,11 @@ class _Evaluator {
       case _BinOp.and:
         final left = _expectBool(eval(leftExpr), '「并且」的左边');
         if (!left) return const _Val(_ValKind.boolean, false);
-        return _Val(
-          _ValKind.boolean,
-          _expectBool(eval(rightExpr), '「并且」的右边'),
-        );
+        return _Val(_ValKind.boolean, _expectBool(eval(rightExpr), '「并且」的右边'));
       case _BinOp.or:
         final left = _expectBool(eval(leftExpr), '「或者」的左边');
         if (left) return const _Val(_ValKind.boolean, true);
-        return _Val(
-          _ValKind.boolean,
-          _expectBool(eval(rightExpr), '「或者」的右边'),
-        );
+        return _Val(_ValKind.boolean, _expectBool(eval(rightExpr), '「或者」的右边'));
       case _BinOp.eq:
       case _BinOp.ne:
         final left = eval(leftExpr);
@@ -1625,10 +1609,7 @@ class _Evaluator {
       return (left.value! as double).compareTo(right.value! as double);
     }
     if (left.kind == _ValKind.string && right.kind == _ValKind.string) {
-      return _compareCodePoints(
-        left.value! as String,
-        right.value! as String,
-      );
+      return _compareCodePoints(left.value! as String, right.value! as String);
     }
     throw _ty('比较的两边必须同为数字或字符串');
   }
@@ -1695,7 +1676,10 @@ class _Evaluator {
     _arity(name, args.length, 1, 1);
     final value = args[0];
     if (value.kind == _ValKind.array) {
-      return _Val(_ValKind.number, (value.value! as List<Object?>).length.toDouble());
+      return _Val(
+        _ValKind.number,
+        (value.value! as List<Object?>).length.toDouble(),
+      );
     }
     if (value.kind == _ValKind.string) {
       return _Val(
@@ -1721,7 +1705,8 @@ class _Evaluator {
           throw _ty('$name 的元素必须是对象');
         }
         final map = value.value! as Map<String, Object?>;
-        final got = map.containsKey(field) ? _Val.fromJson(map[field]) : _Val.undef;
+        final got =
+            map.containsKey(field) ? _Val.fromJson(map[field]) : _Val.undef;
         if (got.isNullish) continue;
         number = _expectNumber(got, name);
       } else {
@@ -1887,7 +1872,11 @@ class _Evaluator {
       for (var i = 0; i < keyed.length; i += 1) _IndexedKeyed(i, keyed[i]),
     ];
     indexed.sort((left, right) {
-      final comparison = _compareKeys(left.item.key, right.item.key, descending);
+      final comparison = _compareKeys(
+        left.item.key,
+        right.item.key,
+        descending,
+      );
       if (comparison != 0) return comparison;
       return left.index.compareTo(right.index);
     });

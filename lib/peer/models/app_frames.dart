@@ -1,8 +1,8 @@
 /// AI 应用平台 Phase 0 帧族（RFC §6.3、D24 第 2/15 条、D18 第 7/11 条）。
 ///
 /// 与主机 `crates/protocol/src/frames.rs` 的 `InboundFrame::App*` 变体和
-/// `docs/schemas/app-frame.schema.json` 是同一份契约。Phase 0 只注册帧骨架
-/// 和调试 op `echo`，不实现任何业务 op，也不按 op 种类挑令牌：
+/// `docs/schemas/app-frame.schema.json` 是同一份契约。主机预览实现
+/// `render` / `eval` / `invoke` / `handler`，调试探针继续使用 `echo`；
 /// 管理类 op 的 Principal + approval token 授权由后续阶段定义。
 library;
 
@@ -23,6 +23,7 @@ const int kAppProtocolVersion = 1;
 /// 调试用 op：主机把 `payload` 原样装进 `app_result` 回给请求方。
 /// 它不在 RFC §6.3 的业务 op 表里，只用于 Phase 0 第 1 周的链路延迟 spike。
 const String kAppEchoOp = 'echo';
+const String kAppPreviewOpenOp = 'preview_open';
 
 /// Spec §11 里本帧族会用到的错误码。
 const String kAppErrorInputInvalid = 'E_INPUT_INVALID';
@@ -79,7 +80,8 @@ enum AppFrameType {
   static bool isAppFrame(Object? type) => fromWire(type) != null;
 
   /// 是不是「对某个 request_id 的响应」；事件没有 request_id。
-  bool get isResponse => this == AppFrameType.appResult || this == AppFrameType.appError;
+  bool get isResponse =>
+      this == AppFrameType.appResult || this == AppFrameType.appError;
 }
 
 /// 两种会话令牌（D24 第 2 条）：草稿预览 / 安装态。
@@ -94,10 +96,19 @@ enum AppSessionTokenKind {
 
 /// 帧校验失败。带 Spec §11 的错误码，供调试入口直接展示。
 class AppFrameException implements Exception {
-  const AppFrameException(this.code, this.message);
+  const AppFrameException(
+    this.code,
+    this.message, {
+    this.path,
+    this.line,
+    this.hint,
+  });
 
   final String code;
   final String message;
+  final String? path;
+  final int? line;
+  final String? hint;
 
   @override
   String toString() => '$code: $message';
@@ -120,8 +131,9 @@ class AppFrame {
   String get op => raw['op'] is String ? raw['op'] as String : '';
   String get requestId =>
       raw['request_id'] is String ? raw['request_id'] as String : '';
-  int get protocolVersion =>
-      raw['protocolVersion'] is int ? raw['protocolVersion'] as int : kAppProtocolVersion;
+  int get protocolVersion => raw['protocolVersion'] is int
+      ? raw['protocolVersion'] as int
+      : kAppProtocolVersion;
   String get appId => raw['app_id'] is String ? raw['app_id'] as String : '';
   String get appVersion =>
       raw['app_version'] is String ? raw['app_version'] as String : '';
@@ -266,13 +278,14 @@ String? validateAppRequest(Map<String, dynamic> frame) {
       requestId.isEmpty) {
     return kAppErrorInputInvalid;
   }
-  if (appManagementOp(op)) {
-    // 管理 op 用 approval_token 授权，带任何一种应用会话令牌都是口径冲突
-    // （D24 第 2 条），主机也会回 E_SESSION_TOKEN_KIND。
-    if (appSessionTokenKind(frame) != null) {
-      return kAppErrorSessionTokenKind;
-    }
-  } else if (appSessionTokenKind(frame) == null) {
+  // `preview_open` 动态申请预览令牌、管理 op 走 Principal + approval_token，
+  // 两者都不使用应用会话令牌（D24 第 2 条）。管理 op 反过来带任何一种
+  // 会话令牌都是口径冲突，主机也会回 E_SESSION_TOKEN_KIND。
+  final token = appSessionTokenKind(frame);
+  if (appManagementOp(op) && token != null) {
+    return kAppErrorSessionTokenKind;
+  }
+  if (token == null && op != kAppPreviewOpenOp && !appManagementOp(op)) {
     return kAppErrorSessionTokenKind;
   }
   if (op == kAppEchoOp &&

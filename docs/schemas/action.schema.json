@@ -182,6 +182,10 @@
             "type": "array"
           },
           "default": {},
+          "optional": {
+            "type": "boolean",
+            "description": "true 表示调用方可以省略该字段；缺省仍视为必填"
+          },
           "description": {
             "type": "string"
           }
