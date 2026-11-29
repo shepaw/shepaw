@@ -45,7 +45,8 @@ void main() {
     expect(
       problems,
       isEmpty,
-      reason: '${problems.join('; ')}。运行 tool/sync_conformance.sh <主机仓库> 同步并提交两端。',
+      reason:
+          '${problems.join('; ')}。运行 tool/sync_conformance.sh <主机仓库> 同步并提交两端。',
     );
   });
 }

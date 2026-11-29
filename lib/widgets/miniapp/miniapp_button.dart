@@ -7,8 +7,11 @@ import 'miniapp_scope.dart';
 import 'miniapp_theme.dart';
 
 class MiniAppButtonWidget extends StatelessWidget {
-  const MiniAppButtonWidget(
-      {super.key, required this.node, required this.scope});
+  const MiniAppButtonWidget({
+    super.key,
+    required this.node,
+    required this.scope,
+  });
 
   final Map<String, dynamic> node;
   final MiniAppNodeScope scope;
@@ -22,8 +25,9 @@ class MiniAppButtonWidget extends StatelessWidget {
         ? false
         : scope.resolveBool(node['disabled'], fallback: false);
     final variant = node['variant'];
-    final VoidCallback? onPressed =
-        disabled ? null : () => scope.dispatch(node['onTap']);
+    final VoidCallback? onPressed = disabled
+        ? null
+        : () => scope.dispatch(node['onTap'], eventName: 'onTap');
 
     final content = Row(
       mainAxisSize: MainAxisSize.min,

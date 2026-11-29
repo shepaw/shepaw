@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/services/miniapp/miniapp_runtime.dart';
 import 'package:shepaw/services/miniapp/miniapp_session.dart';
 import 'package:shepaw/widgets/miniapp/miniapp_renderer.dart';
+import 'package:shepaw/widgets/miniapp/miniapp_theme.dart';
 
 import 'miniapp_test_session.dart';
 
@@ -11,8 +12,16 @@ Future<MiniAppSession> _pump(
   Object? tree, {
   Map<String, Object?> data = const <String, Object?>{},
   Map<String, MiniAppBinding> bindings = const <String, MiniAppBinding>{},
+  List<String> allowedImageHosts = const <String>[],
+  bool networkImagesAllowed = false,
 }) async {
-  final session = testSession(tree: tree, data: data, bindings: bindings);
+  final session = testSession(
+    tree: tree,
+    data: data,
+    bindings: bindings,
+    allowedImageHosts: allowedImageHosts,
+    networkImagesAllowed: networkImagesAllowed,
+  );
   addTearDown(session.dispose);
   await tester.pumpWidget(
     MaterialApp(
@@ -88,6 +97,52 @@ void main() {
     expect(find.byType(Image), findsOneWidget);
     expect(tester.widget<Image>(find.byType(Image)).fit, BoxFit.contain);
     expect(find.byType(ClipRRect), findsOneWidget);
+  });
+
+  testWidgets('网络图片未在 manifest 白名单时不发起网络加载', (tester) async {
+    await _pump(tester, <String, Object?>{
+      'type': 'image',
+      'src': 'https://evil.example/pixel.png',
+      'radius': 8,
+    });
+    expect(find.byType(Image), findsNothing);
+    expect(find.byIcon(Icons.image_outlined), findsOneWidget);
+    expect(find.byType(ClipRRect), findsOneWidget);
+  });
+
+  testWidgets('网络图片即使命中 network.allow 也必须有 net.request 权限', (tester) async {
+    await _pump(
+      tester,
+      <String, Object?>{
+        'type': 'image',
+        'src': 'https://images.example/pixel.png',
+      },
+      allowedImageHosts: const <String>['images.example'],
+    );
+    expect(find.byType(Image), findsNothing);
+    expect(find.byIcon(Icons.image_outlined), findsOneWidget);
+  });
+
+  testWidgets('IPv6、整数 IP 与本地域名即使白名单命中也不加载', (tester) async {
+    for (final source in <String>[
+      'https://[::1]/pixel.png',
+      'https://2130706433/pixel.png',
+      'https://printer.local/pixel.png',
+      'https://foo.localhost/pixel.png',
+    ]) {
+      await _pump(
+        tester,
+        <String, Object?>{'type': 'image', 'src': source},
+        allowedImageHosts: const <String>[
+          '::1',
+          '2130706433',
+          'printer.local',
+          'foo.localhost',
+        ],
+        networkImagesAllowed: true,
+      );
+      expect(find.byType(Image), findsNothing, reason: source);
+    }
   });
 
   testWidgets('button 点击派发 onTap', (tester) async {
@@ -175,6 +230,30 @@ void main() {
     expect(find.text('空空如也'), findsOneWidget);
   });
 
+  testWidgets('主机保留的 item.* 原始绑定由 App 逐项求值', (tester) async {
+    await _pump(
+      tester,
+      <String, Object?>{
+        'type': 'list',
+        'items': r'${state.todos}',
+        'item': <String, Object?>{
+          'type': 'text',
+          'key': r'${item.id}',
+          'text': r'标题：${item.text}',
+        },
+      },
+      data: <String, Object?>{
+        'todos': <Object?>[
+          <String, Object?>{'id': 't1', 'text': '买牛奶'},
+          <String, Object?>{'id': 't2', 'text': '写周报'},
+        ],
+      },
+    );
+    expect(find.text('标题：买牛奶'), findsOneWidget);
+    expect(find.text('标题：写周报'), findsOneWidget);
+    expect(find.text(r'${item.text}'), findsNothing);
+  });
+
   testWidgets('card 渲染 title / subtitle / children', (tester) async {
     await _pump(tester, <String, Object?>{
       'type': 'card',
@@ -215,10 +294,7 @@ void main() {
   });
 
   testWidgets('loading 渲染进度与文案', (tester) async {
-    await _pump(tester, <String, Object?>{
-      'type': 'loading',
-      'text': '加载中',
-    });
+    await _pump(tester, <String, Object?>{'type': 'loading', 'text': '加载中'});
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(find.text('加载中'), findsOneWidget);
   });
@@ -226,11 +302,7 @@ void main() {
   testWidgets('visible 绑定为 null 时隐藏节点', (tester) async {
     await _pump(
       tester,
-      <String, Object?>{
-        'type': 'text',
-        'text': '不该出现',
-        'visible': slot('s1'),
-      },
+      <String, Object?>{'type': 'text', 'text': '不该出现', 'visible': slot('s1')},
       bindings: <String, MiniAppBinding>{
         's1': binding(MiniAppBindingKind.path, 'state.missing'),
       },
@@ -278,5 +350,35 @@ void main() {
     await tester.tap(find.text('禁用'));
     await tester.pump();
     expect(session.state['count'], 0);
+  });
+
+  testWidgets('非法样式与单元素间距不抛异常', (tester) async {
+    await _pump(tester, <String, Object?>{
+      'type': 'column',
+      'padding': <Object?>[12],
+      'style': <String, Object?>{'background': 'red'},
+      'children': <Object?>[
+        <String, Object?>{'type': 'text', 'text': '稳定'},
+      ],
+    });
+    expect(find.text('稳定'), findsOneWidget);
+  });
+
+  testWidgets('8 位十六进制按 CSS RRGGBBAA 解析', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Text(
+            '颜色',
+            style: TextStyle(color: miniAppColor(context, '#11223380')),
+          ),
+        ),
+      ),
+    );
+    final color = tester.widget<Text>(find.text('颜色')).style!.color!;
+    expect((color.a * 255).round(), 0x80);
+    expect((color.r * 255).round(), 0x11);
+    expect((color.g * 255).round(), 0x22);
+    expect((color.b * 255).round(), 0x33);
   });
 }

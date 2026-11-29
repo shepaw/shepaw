@@ -4,10 +4,11 @@ library;
 import '../../services/miniapp/miniapp_session.dart';
 
 class MiniAppNodeScope {
-  MiniAppNodeScope({required this.session, this.item});
+  MiniAppNodeScope({required this.session, this.item, this.nodeId});
 
   final MiniAppSession session;
   final Map<String, Object?>? item;
+  final String? nodeId;
 
   Object? resolve(Object? value) => session.resolveNode(value, item: item);
 
@@ -34,13 +35,21 @@ class MiniAppNodeScope {
     final resolved = resolve(value);
     if (resolved is bool) return resolved;
     if (resolved == null) return fallback;
-    throw session.issueFor(
-      'expected a boolean, got ${resolved.runtimeType}',
-    );
+    throw session.issueFor('expected a boolean, got ${resolved.runtimeType}');
   }
 
-  void dispatch(Object? handler, {Map<String, Object?>? event}) {
-    session.dispatchHandler(handler, item: item, event: event);
+  void dispatch(
+    Object? handler, {
+    required String eventName,
+    Map<String, Object?>? event,
+  }) {
+    session.dispatchHandler(
+      handler,
+      item: item,
+      event: event,
+      nodeId: nodeId,
+      eventName: eventName,
+    );
   }
 
   /// 列表项根节点的稳定 key；解析不到时返回 null。

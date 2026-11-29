@@ -13,7 +13,8 @@ void main() {
   group('binding evaluator 边界', () {
     test('空表达式与未收尾的 \${...} 都是 E_BINDING_INVALID', () {
       expect(
-        () => evalMiniAppBinding('', const {}, scope: MiniAppBindingScope.local),
+        () =>
+            evalMiniAppBinding('', const {}, scope: MiniAppBindingScope.local),
         _bindingError('E_BINDING_INVALID'),
       );
       expect(
@@ -73,14 +74,8 @@ void main() {
     });
 
     test('槽位分类 path / local / host', () {
-      expect(
-        classifyMiniAppBinding(r'${state.a}'),
-        MiniAppSlotKind.path,
-      );
-      expect(
-        classifyMiniAppBinding(r'${state.a + 1}'),
-        MiniAppSlotKind.local,
-      );
+      expect(classifyMiniAppBinding(r'${state.a}'), MiniAppSlotKind.path);
+      expect(classifyMiniAppBinding(r'${state.a + 1}'), MiniAppSlotKind.local);
       expect(
         classifyMiniAppBinding(r'${host.storage.x}'),
         MiniAppSlotKind.host,
@@ -90,32 +85,37 @@ void main() {
     test('local scope 拒绝主机根与 env.uuid', () {
       expect(
         () => evalMiniAppBinding(
-          r'${host.storage.x}',
-          const {'host': <String, Object?>{}},
-          scope: MiniAppBindingScope.local,
-        ),
+            r'${host.storage.x}',
+            const {
+              'host': <String, Object?>{},
+            },
+            scope: MiniAppBindingScope.local),
         _bindingError('E_BINDING_INVALID'),
       );
       expect(
         () => evalMiniAppBinding(
-          r'${env.uuid}',
-          const {'env': <String, Object?>{'uuid': 'u-1'}},
-          scope: MiniAppBindingScope.local,
-        ),
+            r'${env.uuid}',
+            const {
+              'env': <String, Object?>{'uuid': 'u-1'},
+            },
+            scope: MiniAppBindingScope.local),
         _bindingError('E_BINDING_INVALID'),
       );
     });
   });
 
   group('runtime 边界与不变量', () {
-    test('同一用例重复运行结果逐字段一致', () {
+    test('同一用例重复运行结果逐字段一致', () async {
       final testCase = <String, Object?>{
         'initial': <String, Object?>{
           'page': 'home',
           'state': <String, Object?>{'count': 0},
         },
         'events': <Object?>[
-          <String, Object?>{'type': 'setData', 'patch': <String, Object?>{'count': 1}},
+          <String, Object?>{
+            'type': 'setData',
+            'patch': <String, Object?>{'count': 1},
+          },
           <String, Object?>{
             'type': 'invoke',
             'action': 'inc',
@@ -128,15 +128,16 @@ void main() {
           },
         },
       };
-      final first = jsonEncode(runRuntimeConformanceCase(testCase));
-      final second = jsonEncode(runRuntimeConformanceCase(testCase));
+      final first = jsonEncode(await runRuntimeConformanceCase(testCase));
+      final second = jsonEncode(await runRuntimeConformanceCase(testCase));
       expect(second, first);
     });
 
-    test('关闭后的事件不改变状态、不产生诊断', () {
+    test('关闭后的事件不改变状态、不产生诊断', () async {
       final runtime = _runtime();
-      runtime.applyEvent(const MiniAppBackEvent());
-      final output = runtime.applyEvent(
+      await runtime.ready;
+      await runtime.applyEvent(const MiniAppBackEvent());
+      final output = await runtime.applyEvent(
         const MiniAppSetDataEvent(patch: <String, Object?>{'a': 1}),
       );
       expect(output.snapshot.closed, isTrue);
@@ -144,15 +145,14 @@ void main() {
       expect(output.snapshot.state, isEmpty);
     });
 
-    test('gcRequests 以第一次时钟为锚点，满 10 分钟才淘汰', () {
+    test('gcRequests 以第一次时钟为锚点，满 10 分钟才淘汰', () async {
       final runtime = _runtime(
         results: <String, MiniAppHostOutcome>{
-          'r1': const MiniAppHostOutcome(
-            statePatch: <String, Object?>{'a': 1},
-          ),
+          'r1': const MiniAppHostOutcome(statePatch: <String, Object?>{'a': 1}),
         },
       );
-      runtime.applyEvent(
+      await runtime.ready;
+      await runtime.applyEvent(
         const MiniAppInvokeEvent(action: 'x', requestId: 'r1'),
       );
       expect(runtime.requestRecord('r1'), isNotNull);
@@ -162,7 +162,7 @@ void main() {
       expect(runtime.requestRecord('r1'), isNull);
     });
 
-    test('列表 key 重复时展开失败并清空 keys / nodeIds', () {
+    test('列表 key 重复时展开失败并清空 keys / nodeIds', () async {
       const page = MiniAppPageDef(
         list: MiniAppListSpec(
           nodeId: 'item',
@@ -184,6 +184,7 @@ void main() {
         ),
         executor: MockMiniAppHostExecutor(const {}),
       );
+      await runtime.ready;
       expect(runtime.snapshot.keys, isEmpty);
       expect(runtime.snapshot.nodeIds, isEmpty);
       expect(
@@ -193,7 +194,107 @@ void main() {
       expect(runtime.initOutput.diagnostics.single.index, -1);
     });
 
-    test('未声明页面的注册表拒绝未知页面', () {
+    test('同一页面多个 list 的 keys / nodeIds 都会展开', () async {
+      final runtime = MiniAppRuntime(
+        config: const MiniAppRuntimeConfig(
+          rootPage: 'home',
+          pages: <String, MiniAppPageDef>{
+            'home': MiniAppPageDef(
+              lists: <MiniAppListSpec>[
+                MiniAppListSpec(
+                  nodeId: 'openList',
+                  itemsPath: 'open',
+                  keyPath: 'id',
+                ),
+                MiniAppListSpec(
+                  nodeId: 'doneList',
+                  itemsPath: 'done',
+                  keyPath: 'id',
+                ),
+              ],
+            ),
+          },
+          rootState: <String, Object?>{
+            'open': <Object?>[
+              <String, Object?>{'id': '1'},
+            ],
+            'done': <Object?>[
+              <String, Object?>{'id': '1'},
+            ],
+          },
+        ),
+        executor: MockMiniAppHostExecutor(const {}),
+      );
+      await runtime.ready;
+      expect(runtime.snapshot.keys, <String>['1', '1']);
+      expect(runtime.snapshot.nodeIds, hasLength(2));
+    });
+
+    test('列表路径优先匹配含点字面 key，并支持嵌套路径', () async {
+      Future<List<String>> keysFor(
+        Map<String, Object?> state,
+        String path,
+      ) async {
+        final runtime = MiniAppRuntime(
+          config: MiniAppRuntimeConfig(
+            rootPage: 'home',
+            pages: <String, MiniAppPageDef>{
+              'home': MiniAppPageDef(
+                lists: <MiniAppListSpec>[
+                  MiniAppListSpec(
+                    nodeId: 'list',
+                    itemsPath: path,
+                    keyPath: 'meta.id',
+                  ),
+                ],
+              ),
+            },
+            rootState: state,
+          ),
+          executor: MockMiniAppHostExecutor(const {}),
+        );
+        await runtime.ready;
+        return runtime.snapshot.keys;
+      }
+
+      expect(
+        await keysFor(
+          <String, Object?>{
+            'a.b': <Object?>[
+              <String, Object?>{
+                'meta': <String, Object?>{'id': 'literal'},
+              },
+            ],
+            'a': <String, Object?>{
+              'b': <Object?>[
+                <String, Object?>{
+                  'meta': <String, Object?>{'id': 'nested'},
+                },
+              ],
+            },
+          },
+          'a.b',
+        ),
+        <String>['literal'],
+      );
+      expect(
+        await keysFor(
+          <String, Object?>{
+            'a': <String, Object?>{
+              'b': <Object?>[
+                <String, Object?>{
+                  'meta': <String, Object?>{'id': 'nested'},
+                },
+              ],
+            },
+          },
+          'a.b',
+        ),
+        <String>['nested'],
+      );
+    });
+
+    test('未声明页面的注册表拒绝未知页面', () async {
       final runtime = MiniAppRuntime(
         config: const MiniAppRuntimeConfig(
           rootPage: 'home',
@@ -202,14 +303,15 @@ void main() {
         ),
         executor: MockMiniAppHostExecutor(const {}),
       );
-      final output = runtime.applyEvent(
+      await runtime.ready;
+      final output = await runtime.applyEvent(
         const MiniAppNavigateEvent(page: 'missing'),
       );
       expect(output.diagnostics.single.code, 'E_PAGE_NOT_FOUND');
       expect(output.snapshot.stack, <String>['home']);
     });
 
-    test('重放事件不重复发出 effect', () {
+    test('重放事件不重复发出 effect', () async {
       const effect = MiniAppRuntimeEffect(call: 'ui.toast');
       final runtime = _runtime(
         results: <String, MiniAppHostOutcome>{
@@ -219,10 +321,11 @@ void main() {
           ),
         },
       );
-      final first = runtime.applyEvent(
+      await runtime.ready;
+      final first = await runtime.applyEvent(
         const MiniAppInvokeEvent(action: 'x', requestId: 'r1'),
       );
-      final second = runtime.applyEvent(
+      final second = await runtime.applyEvent(
         const MiniAppInvokeEvent(action: 'x', requestId: 'r1'),
       );
       expect(first.effects, hasLength(1));
@@ -231,7 +334,7 @@ void main() {
       expect(second.committed, isFalse);
     });
 
-    test('renderPatch 可以把节点替换成标量', () {
+    test('renderPatch 可以把节点替换成标量', () async {
       final runtime = MiniAppRuntime(
         config: const MiniAppRuntimeConfig(
           rootPage: 'home',
@@ -256,14 +359,15 @@ void main() {
           ),
         }),
       );
-      final output = runtime.applyEvent(
+      await runtime.ready;
+      final output = await runtime.applyEvent(
         const MiniAppInvokeEvent(action: 'x', requestId: 'r1'),
       );
       final tree = output.snapshot.tree! as Map;
       expect((tree['children']! as List).first, 42);
     });
 
-    test('根节点被替换成 null 时 tree 是 null 而不是空对象', () {
+    test('根节点被替换成 null 时 tree 是 null 而不是空对象', () async {
       final runtime = MiniAppRuntime(
         config: const MiniAppRuntimeConfig(
           rootPage: 'home',
@@ -283,7 +387,8 @@ void main() {
           ),
         }),
       );
-      final output = runtime.applyEvent(
+      await runtime.ready;
+      final output = await runtime.applyEvent(
         const MiniAppInvokeEvent(action: 'x', requestId: 'r1'),
       );
       expect(output.snapshot.tree, isNull);

@@ -9,6 +9,7 @@
 /// 依据 `docs/ai_app_runtime_design.md`（Q1 / Q3 / Q5 = A）。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import '../local_user_identity.dart';
@@ -30,7 +31,7 @@ class _PageInstance {
     required this.tree,
     required this.hasTree,
     required this.bindings,
-    required this.list,
+    required this.lists,
     required this.revision,
   });
 
@@ -44,7 +45,7 @@ class _PageInstance {
   Object? tree;
   final bool hasTree;
   final Map<String, MiniAppBinding> bindings;
-  final MiniAppListSpec? list;
+  final List<MiniAppListSpec> lists;
   int revision;
   final Set<String> stale = <String>{};
   List<String> keys = <String>[];
@@ -60,6 +61,8 @@ class MiniAppRuntime {
     required this.pages,
     required this.actions,
     required this.env,
+    required this.allowedImageHosts,
+    required this.networkImagesAllowed,
     required this.executor,
   });
 
@@ -77,9 +80,11 @@ class MiniAppRuntime {
       pages: config.pages,
       actions: config.actions,
       env: env ?? config.env,
+      allowedImageHosts: List<String>.unmodifiable(config.allowedImageHosts),
+      networkImagesAllowed: config.networkImagesAllowed,
       executor: executor,
     );
-    runtime._initOutput = runtime._initialize(config);
+    runtime._initFuture = runtime._initialize(config);
     return runtime;
   }
 
@@ -90,18 +95,33 @@ class MiniAppRuntime {
   final Map<String, MiniAppPageDef> pages;
   final Map<String, MiniAppActionDef>? actions;
   final MiniAppRuntimeEnv env;
+  final List<String> allowedImageHosts;
+  final bool networkImagesAllowed;
   final MiniAppHostExecutor executor;
 
   final List<_PageInstance> _stack = <_PageInstance>[];
-  final Map<String, MiniAppRequestRecord> _requests = <String, MiniAppRequestRecord>{};
+  final Map<String, MiniAppRequestRecord> _requests =
+      <String, MiniAppRequestRecord>{};
   bool _closed = false;
   int _nextEvent = 0;
   int _nextInstance = 1;
   int? _nowMs;
-  late final MiniAppStepOutput _initOutput;
+  late final Future<MiniAppStepOutput> _initFuture;
+  MiniAppStepOutput? _initOutput;
 
   /// 构造时产出的初始化 `StepOutput`。
-  MiniAppStepOutput get initOutput => _initOutput;
+  Future<MiniAppStepOutput> get ready async =>
+      _initOutput ??= await _initFuture;
+
+  MiniAppStepOutput get initOutput {
+    final output = _initOutput;
+    if (output == null) {
+      throw StateError(
+        'MiniAppRuntime is not initialized; await runtime.ready',
+      );
+    }
+    return output;
+  }
 
   MiniAppRuntimeSnapshot get snapshot {
     if (_closed || _stack.isEmpty) {
@@ -211,7 +231,8 @@ class MiniAppRuntime {
       ..addAll(kept);
   }
 
-  MiniAppStepOutput applyEvent(MiniAppRuntimeEvent event) {
+  Future<MiniAppStepOutput> applyEvent(MiniAppRuntimeEvent event) async {
+    await ready;
     final index = _nextEvent;
     _nextEvent += 1;
     if (_closed || _stack.isEmpty) {
@@ -258,12 +279,81 @@ class MiniAppRuntime {
     }
   }
 
+  Future<MiniAppStepOutput> applyHandler(
+    String nodeId,
+    String eventName,
+    String requestId, {
+    Map<String, Object?>? item,
+    Map<String, Object?>? event,
+    Map<String, Object?> input = const <String, Object?>{},
+  }) async {
+    await ready;
+    if (_closed || _stack.isEmpty) {
+      return _finish(
+        diagnostics: const <MiniAppDiagnostic>[],
+        effects: const <MiniAppRuntimeEffect>[],
+        lifecycle: const <String>[],
+        committed: false,
+        replayed: false,
+      );
+    }
+    if (nodeId.isEmpty || eventName.isEmpty) {
+      return _finish(
+        diagnostics: <MiniAppDiagnostic>[
+          MiniAppDiagnostic(index: _nextEvent, code: 'E_INPUT_INVALID'),
+        ],
+        effects: const <MiniAppRuntimeEffect>[],
+        lifecycle: const <String>[],
+        committed: false,
+        replayed: false,
+      );
+    }
+    final index = _nextEvent;
+    _nextEvent += 1;
+    if (executor is! MiniAppHandlerExecutor) {
+      return _finish(
+        diagnostics: <MiniAppDiagnostic>[
+          MiniAppDiagnostic(
+            index: index,
+            code: 'E_CAPABILITY_UNSUPPORTED',
+            message: 'host executor does not support event handler steps',
+          ),
+        ],
+        effects: const <MiniAppRuntimeEffect>[],
+        lifecycle: const <String>[],
+        committed: false,
+        replayed: false,
+      );
+    }
+    final handlerExecutor = executor as MiniAppHandlerExecutor;
+    final top = _stack.last;
+    final outcome = await handlerExecutor.executeHandler(
+      MiniAppHostHandler(
+        appId: appId,
+        appSessionId: appSessionId,
+        pageId: top.pageId,
+        pageSessionId: top.instanceId,
+        instanceId: top.instanceId,
+        requestId: requestId,
+        nodeId: nodeId,
+        eventName: eventName,
+        stateSubset: Map<String, Object?>.of(top.state),
+        revision: top.revision,
+        env: env,
+        item: item,
+        event: event,
+        input: input,
+      ),
+    );
+    return _applyOutcome(outcome, index);
+  }
+
   // -------------------------------------------------------------------------
   // 初始化
   // -------------------------------------------------------------------------
 
-  MiniAppStepOutput _initialize(MiniAppRuntimeConfig config) {
-    final mounted = _mount(
+  Future<MiniAppStepOutput> _initialize(MiniAppRuntimeConfig config) async {
+    final mounted = await _mount(
       rootPage,
       const <String, Object?>{},
       preset: config.rootState,
@@ -279,7 +369,7 @@ class MiniAppRuntime {
     final lifecycle = <String>['$rootPage.onLoad', '$rootPage.onShow'];
     return _finish(
       diagnostics: diagnostics,
-      effects: const <MiniAppRuntimeEffect>[],
+      effects: List<MiniAppRuntimeEffect>.of(config.rootEffects),
       lifecycle: lifecycle,
       committed: false,
       replayed: false,
@@ -304,7 +394,12 @@ class MiniAppRuntime {
         MiniAppDiagnostic(index: index, code: 'E_PAGE_NODE_INVALID'),
       );
     }
-    final changed = _instanceChanged(top, beforeState, beforeDerived, beforeTree);
+    final changed = _instanceChanged(
+      top,
+      beforeState,
+      beforeDerived,
+      beforeTree,
+    );
     if (changed) _stack[top].revision += 1;
     return _finish(
       diagnostics: diagnostics,
@@ -315,30 +410,34 @@ class MiniAppRuntime {
     );
   }
 
-  MiniAppStepOutput _applyInvoke(
+  Future<MiniAppStepOutput> _applyInvoke(
     String action,
     String requestId,
     Map<String, Object?> input,
     int? revision,
     int index,
-  ) {
+  ) async {
     final replay = _replayOrReject(requestId, action, revision, index);
     if (replay != null) return replay;
-    final outcome = _callInvoke(action, requestId, input);
-    _remember(requestId, index, outcome);
+    final outcome = await _callInvoke(action, requestId, input);
+    if (!_isRetryableHostError(outcome.error?.code)) {
+      _remember(requestId, index, outcome);
+    }
     return _applyOutcome(outcome, index);
   }
 
-  MiniAppStepOutput _applyEval(
+  Future<MiniAppStepOutput> _applyEval(
     String requestId,
     List<String> changedPaths,
     int? revision,
     int index,
-  ) {
+  ) async {
     final replay = _replayOrReject(requestId, null, revision, index);
     if (replay != null) return replay;
-    final outcome = _callEval(requestId, changedPaths);
-    _remember(requestId, index, outcome);
+    final outcome = await _callEval(requestId, changedPaths);
+    if (!_isRetryableHostError(outcome.error?.code)) {
+      _remember(requestId, index, outcome);
+    }
     return _applyOutcome(outcome, index);
   }
 
@@ -361,7 +460,9 @@ class MiniAppRuntime {
       final code = _checkAction(action);
       if (code != null) {
         return _finish(
-          diagnostics: <MiniAppDiagnostic>[MiniAppDiagnostic(index: index, code: code)],
+          diagnostics: <MiniAppDiagnostic>[
+            MiniAppDiagnostic(index: index, code: code),
+          ],
           effects: const <MiniAppRuntimeEffect>[],
           lifecycle: const <String>[],
           committed: false,
@@ -397,12 +498,19 @@ class MiniAppRuntime {
     return null;
   }
 
-  MiniAppStepOutput _applyOutcome(MiniAppHostOutcome outcome, int index) {
+  Future<MiniAppStepOutput> _applyOutcome(
+    MiniAppHostOutcome outcome,
+    int index,
+  ) async {
     final error = outcome.error;
     if (error != null) {
       return _finish(
         diagnostics: <MiniAppDiagnostic>[
-          MiniAppDiagnostic(index: index, code: error.code, message: error.message),
+          MiniAppDiagnostic(
+            index: index,
+            code: error.code,
+            message: error.message,
+          ),
         ],
         effects: const <MiniAppRuntimeEffect>[],
         lifecycle: const <String>[],
@@ -446,10 +554,15 @@ class MiniAppRuntime {
         MiniAppDiagnostic(index: index, code: 'E_PAGE_NODE_INVALID'),
       );
     }
-    final changed = _instanceChanged(top, beforeState, beforeDerived, beforeTree);
+    final changed = _instanceChanged(
+      top,
+      beforeState,
+      beforeDerived,
+      beforeTree,
+    );
     if (changed) _stack[top].revision += 1;
 
-    final nav = _applyNavEffects(outcome.effects, index);
+    final nav = await _applyNavEffects(outcome.effects, index);
     diagnostics.addAll(nav.diagnostics);
     return _finish(
       diagnostics: diagnostics,
@@ -460,10 +573,8 @@ class MiniAppRuntime {
     );
   }
 
-  ({List<String> lifecycle, List<MiniAppDiagnostic> diagnostics}) _applyNavEffects(
-    List<MiniAppRuntimeEffect> effects,
-    int index,
-  ) {
+  Future<({List<String> lifecycle, List<MiniAppDiagnostic> diagnostics})>
+      _applyNavEffects(List<MiniAppRuntimeEffect> effects, int index) async {
     final lifecycle = <String>[];
     final diagnostics = <MiniAppDiagnostic>[];
     for (final effect in effects) {
@@ -482,7 +593,7 @@ class MiniAppRuntime {
                 (key, value) => MapEntry(key.toString(), value),
               )
             : const <String, Object?>{};
-        final pushed = _pushPage(pageName, params, index);
+        final pushed = await _pushPage(pageName, params, index);
         if (pushed.ok) {
           lifecycle.addAll(pushed.lifecycle);
           diagnostics.addAll(pushed.diagnostics);
@@ -496,12 +607,12 @@ class MiniAppRuntime {
     return (lifecycle: lifecycle, diagnostics: diagnostics);
   }
 
-  MiniAppStepOutput _applyNavigate(
+  Future<MiniAppStepOutput> _applyNavigate(
     String page,
     Map<String, Object?> params,
     int index,
-  ) {
-    final pushed = _pushPage(page, params, index);
+  ) async {
+    final pushed = await _pushPage(page, params, index);
     if (pushed.ok) {
       return _finish(
         diagnostics: pushed.diagnostics,
@@ -520,7 +631,7 @@ class MiniAppRuntime {
     );
   }
 
-  MiniAppStepOutput _applyBack() {
+  Future<MiniAppStepOutput> _applyBack() async {
     final lifecycle = _popPage();
     return _finish(
       diagnostics: const <MiniAppDiagnostic>[],
@@ -531,11 +642,11 @@ class MiniAppRuntime {
     );
   }
 
-  MiniAppStepOutput _applyAppEvent(
+  Future<MiniAppStepOutput> _applyAppEvent(
     String name,
     Map<String, Object?> payload,
     int index,
-  ) {
+  ) async {
     final pageId = _stack.last.pageId;
     final handler = pages[pageId]?.onEvent[name];
     if (handler != null) {
@@ -564,12 +675,13 @@ class MiniAppRuntime {
   // 导航栈
   // -------------------------------------------------------------------------
 
-  ({
-    bool ok,
-    List<String> lifecycle,
-    List<MiniAppDiagnostic> diagnostics,
-    MiniAppDiagnostic? error,
-  }) _pushPage(String page, Map<String, Object?> params, int index) {
+  Future<
+      ({
+        bool ok,
+        List<String> lifecycle,
+        List<MiniAppDiagnostic> diagnostics,
+        MiniAppDiagnostic? error,
+      })> _pushPage(String page, Map<String, Object?> params, int index) async {
     if (!_pageAllowed(page)) {
       return (
         ok: false,
@@ -582,7 +694,7 @@ class MiniAppRuntime {
     if (_stack.isNotEmpty) {
       lifecycle.add('${_stack.last.pageId}.onHide');
     }
-    final mounted = _mount(page, params, preset: null, revision: 0);
+    final mounted = await _mount(page, params, preset: null, revision: 0);
     lifecycle.add('$page.onLoad');
     lifecycle.add('$page.onShow');
     _stack.add(mounted.instance);
@@ -621,12 +733,12 @@ class MiniAppRuntime {
   // 挂载与列表
   // -------------------------------------------------------------------------
 
-  _Mounted _mount(
+  Future<_Mounted> _mount(
     String pageId,
     Map<String, Object?> params, {
     required Map<String, Object?>? preset,
     required int revision,
-  }) {
+  }) async {
     final def = pages[pageId] ?? const MiniAppPageDef();
     final instanceId = 'i$_nextInstance';
     _nextInstance += 1;
@@ -640,7 +752,12 @@ class MiniAppRuntime {
     }
     final loadRequest = def.onLoad?.resultRequestId;
     if (loadRequest != null) {
-      final outcome = _loadOutcome(loadRequest, pageId, instanceId, state);
+      final outcome = await _loadOutcome(
+        loadRequest,
+        pageId,
+        instanceId,
+        state,
+      );
       if (outcome.error == null) {
         final patch = outcome.statePatch;
         if (patch != null) _applyPatch(state, patch);
@@ -654,7 +771,7 @@ class MiniAppRuntime {
       tree: def.tree == null ? null : _deepCopy(def.tree),
       hasTree: def.tree != null,
       bindings: def.bindings,
-      list: def.list,
+      lists: _pageLists(def),
       revision: revision,
     );
     final ok = _resync(instance);
@@ -663,15 +780,15 @@ class MiniAppRuntime {
 
   /// 同一个 `resultRequestId` 在一个 app session 只执行一次；之后同名挂载
   /// 仍把缓存的 `statePatch` 应用到新实例。
-  MiniAppHostOutcome _loadOutcome(
+  Future<MiniAppHostOutcome> _loadOutcome(
     String requestId,
     String pageId,
     String instanceId,
     Map<String, Object?> state,
-  ) {
+  ) async {
     final cached = _requests[requestId]?.outcome;
     if (cached != null) return cached;
-    final outcome = executor.invoke(
+    final outcome = await executor.invoke(
       MiniAppHostInvoke(
         appId: appId,
         appSessionId: appSessionId,
@@ -691,7 +808,7 @@ class MiniAppRuntime {
     return outcome;
   }
 
-  MiniAppHostOutcome _callInvoke(
+  Future<MiniAppHostOutcome> _callInvoke(
     String action,
     String requestId,
     Map<String, Object?> input,
@@ -714,7 +831,10 @@ class MiniAppRuntime {
     );
   }
 
-  MiniAppHostOutcome _callEval(String requestId, List<String> changedPaths) {
+  Future<MiniAppHostOutcome> _callEval(
+    String requestId,
+    List<String> changedPaths,
+  ) {
     final top = _stack.last;
     return executor.eval(
       MiniAppHostEval(
@@ -829,6 +949,34 @@ Object? _resolveTree(
       extraContext: extraContext,
     );
   }
+  if (tree is String && tree.contains(r'${')) {
+    final context = <String, Object?>{
+      'state': state,
+      if (item != null) 'item': item,
+      if (event != null) 'event': event,
+      if (input != null) 'input': input,
+      ...?extraContext,
+    };
+    try {
+      return evalMiniAppBinding(
+        tree,
+        context,
+        scope: MiniAppBindingScope.local,
+        env: frozenEnv,
+      );
+    } on MiniAppBindingError {
+      try {
+        return interpolateMiniAppBinding(
+          tree,
+          context,
+          scope: MiniAppBindingScope.local,
+          env: frozenEnv,
+        );
+      } on MiniAppBindingError {
+        return null;
+      }
+    }
+  }
   if (tree is Map) {
     final out = <String, Object?>{};
     tree.forEach((key, value) {
@@ -848,17 +996,19 @@ Object? _resolveTree(
   }
   if (tree is List) {
     return tree
-        .map<Object?>((value) => _resolveTree(
-              value,
-              bindings,
-              state,
-              derived,
-              item: item,
-              event: event,
-              input: input,
-              frozenEnv: frozenEnv,
-              extraContext: extraContext,
-            ))
+        .map<Object?>(
+          (value) => _resolveTree(
+            value,
+            bindings,
+            state,
+            derived,
+            item: item,
+            event: event,
+            input: input,
+            frozenEnv: frozenEnv,
+            extraContext: extraContext,
+          ),
+        )
         .toList();
   }
   return tree;
@@ -946,39 +1096,58 @@ bool _nodeMatches(Object? node, String key) {
 // ---------------------------------------------------------------------------
 
 bool _resync(_PageInstance instance) {
-  final spec = instance.list;
-  if (spec == null) {
+  if (instance.lists.isEmpty) {
     instance.keys = <String>[];
     instance.nodeIds = <String>[];
     return true;
   }
-  final expanded = _expandList(spec, instance.state);
-  if (expanded == null) {
-    instance.keys = <String>[];
-    instance.nodeIds = <String>[];
-    return false;
+  final keys = <String>[];
+  final nodeIds = <String>[];
+  for (final spec in instance.lists) {
+    final expanded = _expandList(spec, instance.state);
+    if (expanded == null) {
+      instance.keys = <String>[];
+      instance.nodeIds = <String>[];
+      return false;
+    }
+    for (final key in expanded.keys) {
+      keys.add(key);
+    }
+    nodeIds.addAll(expanded.nodeIds);
   }
-  instance.keys = expanded.keys;
-  instance.nodeIds = expanded.nodeIds;
+  instance.keys = keys;
+  instance.nodeIds = nodeIds;
   return true;
+}
+
+List<MiniAppListSpec> _pageLists(MiniAppPageDef page) {
+  final out = <MiniAppListSpec>[];
+  final seen = <String>{};
+  for (final spec in <MiniAppListSpec?>[page.list, ...page.lists]) {
+    if (spec == null) continue;
+    final key = '${spec.nodeId}\u0000${spec.itemsPath}\u0000${spec.keyPath}';
+    if (seen.add(key)) out.add(spec);
+  }
+  return out;
 }
 
 ({List<String> keys, List<String> nodeIds})? _expandList(
   MiniAppListSpec spec,
   Map<String, Object?> state,
 ) {
-  if (!state.containsKey(spec.itemsPath)) {
+  final raw = _pathValue(state, spec.itemsPath);
+  if (identical(raw, _missing)) {
     return (keys: <String>[], nodeIds: <String>[]);
   }
-  final raw = state[spec.itemsPath];
   if (raw is! List) return null;
   final keys = <String>[];
   final nodeIds = <String>[];
   final seen = <String>{};
   for (final item in raw) {
     if (item is! Map) return null;
-    if (!item.containsKey(spec.keyPath)) return null;
-    final key = _stringifyKey(item[spec.keyPath]);
+    final rawKey = _pathValue(item, spec.keyPath);
+    if (identical(rawKey, _missing)) return null;
+    final key = _stringifyKey(rawKey);
     if (key == null) return null;
     if (!seen.add(key)) return null;
     keys.add(key);
@@ -1011,10 +1180,7 @@ String _base64NoPad(String text) {
 // ---------------------------------------------------------------------------
 
 /// 顶层浅合并：对象 / 数组整体替换，`null` 删除 key，`"a.b"` 是字面 key。
-void _applyPatch(
-  Map<String, Object?> map,
-  Map<String, Object?> patch,
-) {
+void _applyPatch(Map<String, Object?> map, Map<String, Object?> patch) {
   patch.forEach((key, value) {
     if (value == null) {
       map.remove(key);
@@ -1052,6 +1218,10 @@ bool _depHits(String dep, List<String> changed) {
   return false;
 }
 
+bool _isRetryableHostError(String? code) {
+  return code == 'E_OFFLINE' || code == 'E_CONFLICT';
+}
+
 /// 不回值、可构成 steps 末尾连续一段的 effect（D24 第 3 条）。
 bool _isTerminalEffect(String call) {
   return call == 'ui.toast' ||
@@ -1065,6 +1235,9 @@ bool _isValueReturning(String call) {
   return call == 'ui.modal' ||
       call == 'ui.share' ||
       call == 'clipboard.read' ||
+      call == 'notification.schedule' ||
+      call == 'notification.cancel' ||
+      call == 'background.sync.register' ||
       call.startsWith('device.') ||
       call.startsWith('media.') ||
       call.startsWith('document.') ||
@@ -1116,4 +1289,18 @@ Object? _deepCopy(Object? value) {
     return value.map<Object?>(_deepCopy).toList();
   }
   return value;
+}
+
+const Object _missing = Object();
+
+Object? _pathValue(Map<Object?, Object?> root, String path) {
+  if (root.containsKey(path)) return root[path];
+  Object? current = root;
+  for (final part in path.split('.')) {
+    if (part.isEmpty || current is! Map || !current.containsKey(part)) {
+      return _missing;
+    }
+    current = current[part];
+  }
+  return current;
 }

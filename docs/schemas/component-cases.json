@@ -85,10 +85,11 @@
     },
     {
       "name": "select 缺少 options 被拒绝",
+      "phase": 0,
       "node": { "type": "select", "value": "${state.kind}" },
       "expect": {
         "ok": false,
-        "error": { "code": "E_PAGE_NODE_INVALID", "field": "options" }
+        "error": { "code": "E_PAGE_NODE_INVALID", "field": "type" }
       }
     },
     {

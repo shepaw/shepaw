@@ -9,7 +9,18 @@ library;
 import 'miniapp_runtime_types.dart';
 
 abstract class MiniAppHostExecutor {
-  MiniAppHostOutcome invoke(MiniAppHostInvoke request);
+  Future<MiniAppHostOutcome> invoke(MiniAppHostInvoke request);
 
-  MiniAppHostOutcome eval(MiniAppHostEval request);
+  Future<MiniAppHostOutcome> eval(MiniAppHostEval request);
+}
+
+/// Event handlers may contain a bare `{call: ...}` step or a step array.
+/// Keeping this as an optional capability preserves the small executor
+/// contract used by the pure runtime conformance corpus.
+abstract class MiniAppHandlerExecutor {
+  Future<MiniAppHostOutcome> executeHandler(MiniAppHostHandler request);
+}
+
+abstract class MiniAppHostExecutorLifecycle {
+  Future<void> close();
 }

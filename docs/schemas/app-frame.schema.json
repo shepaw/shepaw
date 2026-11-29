@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://shepaw.dev/schemas/app-frame.schema.json",
   "title": "Shepaw AI 应用平台 app 帧族（Phase 0 骨架）",
-  "description": "RFC §6.3 / D24 第 2、15 条 / D18 第 7、11 条。四个 type 共用一个 serde(tag=\"type\") 帧族：app 是通用 op 请求，app_result / app_error 是对某个 request_id 的响应（方向跟随请求），app_event 是主机主动推的事件。Phase 0 只实现调试 op \"echo\"，其余 op 由主机回 app_error / E_CAPABILITY_UNSUPPORTED，不静默丢帧。App→Host 的 JSON 控制帧上限 192 KiB = 196608 字节（传输层 256 KiB 留信封开销），超限回 E_PAYLOAD_TOO_LARGE；echo 的 payload 上限 16 KiB。校验顺序：大小 → 版本 → 字段形状 → 令牌矩阵 → op 分发；错误消息不内嵌原始 op（防放大）。响应帧一律不回显请求令牌。",
+  "description": "RFC §6.3 / D24 第 2、15 条 / D18 第 7、11 条。四个 type 共用一个 serde(tag=\"type\") 帧族：app 是通用 op 请求，app_result / app_error 是对某个 request_id 的响应（方向跟随请求），app_event 是主机主动推的事件。预览令牌通过无会话令牌的 preview_open 引导 op 动态签发；其余业务请求带且只带一种令牌。App→Host 的 JSON 控制帧上限 192 KiB = 196608 字节（传输层 256 KiB 留信封开销），超限回 E_PAYLOAD_TOO_LARGE；echo 的 payload 上限 16 KiB。校验顺序：大小 → 版本 → 字段形状 → 令牌矩阵 → op 分发；错误消息不内嵌原始 op（防放大）。响应帧一律不回显请求令牌。",
   "oneOf": [
     { "$ref": "#/definitions/appRequest" },
     { "$ref": "#/definitions/appResult" },
@@ -42,7 +42,7 @@
     },
     "errorBody": {
       "type": "object",
-      "description": "Spec §11 错误码表，本帧族只会用这 5 个：E_INPUT_INVALID / E_CLIENT_UNSUPPORTED / E_SESSION_TOKEN_KIND / E_PAYLOAD_TOO_LARGE / E_CAPABILITY_UNSUPPORTED。",
+      "description": "帧结构错误使用五个骨架错误码；通过结构校验后的预览运行时错误沿用 Spec §11，并原样放在同一个 error 对象里。",
       "required": ["code", "message"],
       "properties": {
         "code": {
@@ -52,7 +52,23 @@
             "E_CLIENT_UNSUPPORTED",
             "E_SESSION_TOKEN_KIND",
             "E_PAYLOAD_TOO_LARGE",
-            "E_CAPABILITY_UNSUPPORTED"
+            "E_CAPABILITY_UNSUPPORTED",
+            "E_REVISION_STALE",
+            "E_PAGE_NOT_FOUND",
+            "E_PAGE_NODE_INVALID",
+            "E_PAGE_TOO_LARGE",
+            "E_ACTION_NOT_FOUND",
+            "E_ACTION_INVALID",
+            "E_MANIFEST_INVALID",
+            "E_RUNTIME_UNSUPPORTED",
+            "E_ID_INVALID",
+            "E_VERSION_INVALID",
+            "E_PERMISSION_MISSING",
+            "E_OFFLINE",
+            "E_CONFLICT",
+            "E_BINDING_INVALID",
+            "E_BINDING_TYPE",
+            "E_EFFECT_NOT_TERMINAL"
           ]
         },
         "message": { "type": "string" }
@@ -74,7 +90,18 @@
         "install_session_token": { "$ref": "#/definitions/sessionToken" },
         "payload": { "description": "echo 专用：任意 JSON，UTF-8 编码后 ≤ 16 KiB，主机原样回显" }
       },
-      "allOf": [{ "$ref": "#/definitions/sessionTokens" }],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "op": { "const": "preview_open" } },
+            "required": ["op"]
+          },
+          "then": {
+            "description": "preview_open 通过当前已配对连接申请令牌，不携带会话令牌"
+          },
+          "else": { "$ref": "#/definitions/sessionTokens" }
+        }
+      ],
       "additionalProperties": true,
       "examples": [
         {

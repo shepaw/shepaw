@@ -7,11 +7,11 @@ import 'package:shepaw/services/miniapp/miniapp_session.dart';
 
 class NoopMiniAppHostExecutor implements MiniAppHostExecutor {
   @override
-  MiniAppHostOutcome invoke(MiniAppHostInvoke request) =>
+  Future<MiniAppHostOutcome> invoke(MiniAppHostInvoke request) async =>
       const MiniAppHostOutcome();
 
   @override
-  MiniAppHostOutcome eval(MiniAppHostEval request) =>
+  Future<MiniAppHostOutcome> eval(MiniAppHostEval request) async =>
       const MiniAppHostOutcome();
 }
 
@@ -30,6 +30,9 @@ MiniAppSession testSession({
   Map<String, Object?> data = const <String, Object?>{},
   Map<String, MiniAppBinding> bindings = const <String, MiniAppBinding>{},
   Map<String, Object?> derived = const <String, Object?>{},
+  List<String> allowedImageHosts = const <String>[],
+  bool networkImagesAllowed = false,
+  List<MiniAppRuntimeEffect> rootEffects = const <MiniAppRuntimeEffect>[],
   String page = 'home',
   String title = '测试页',
 }) {
@@ -44,6 +47,9 @@ MiniAppSession testSession({
       appId: 'test',
       rootPage: page,
       pages: <String, MiniAppPageDef>{page: def},
+      allowedImageHosts: allowedImageHosts,
+      networkImagesAllowed: networkImagesAllowed,
+      rootEffects: rootEffects,
     ),
     executor: NoopMiniAppHostExecutor(),
   );

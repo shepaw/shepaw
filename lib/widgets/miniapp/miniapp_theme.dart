@@ -26,17 +26,22 @@ Color? miniAppColor(BuildContext context, Object? raw) {
 
 Color? _parseHexColor(String raw) {
   final text = raw.startsWith('#') ? raw.substring(1) : raw;
+  final value = int.tryParse(text, radix: 16);
+  if (value == null) return null;
   if (text.length == 3) {
     final r = text[0];
     final g = text[1];
     final b = text[2];
-    return Color(int.parse('FF$r$r$g$g$b$b', radix: 16));
+    return Color(int.tryParse('FF$r$r$g$g$b$b', radix: 16) ?? 0);
   }
   if (text.length == 6) {
-    return Color(int.parse('FF$text', radix: 16));
+    return Color(0xFF000000 | value);
   }
   if (text.length == 8) {
-    return Color(int.parse(text, radix: 16));
+    // CSS / Web convention is #RRGGBBAA; Flutter stores AARRGGBB.
+    final rgb = value >> 8;
+    final alpha = value & 0xFF;
+    return Color((alpha << 24) | rgb);
   }
   return null;
 }
@@ -52,6 +57,7 @@ EdgeInsets miniAppSpacing(Object? raw) {
   if (raw is List && raw.isNotEmpty) {
     final values = [for (final v in raw) miniAppDouble(v) ?? 0];
     return switch (values.length) {
+      1 => EdgeInsets.all(values[0]),
       2 => EdgeInsets.symmetric(vertical: values[0], horizontal: values[1]),
       3 => EdgeInsets.fromLTRB(values[1], values[0], values[1], values[2]),
       _ => EdgeInsets.fromLTRB(values[3], values[0], values[1], values[2]),

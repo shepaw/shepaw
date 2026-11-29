@@ -57,7 +57,7 @@ class MiniAppSession extends ChangeNotifier {
     this.onCloseRequested,
     this.evalDebounce = const Duration(milliseconds: 100),
   }) {
-    _consume(runtime.initOutput);
+    _ready = _initialize();
   }
 
   final MiniAppRuntime runtime;
@@ -80,14 +80,20 @@ class MiniAppSession extends ChangeNotifier {
   String? _evalPage;
   List<String> _evalPaths = const <String>[];
   bool _disposed = false;
+  late final Future<void> _ready;
+  Future<void> _eventTail = Future<void>.value();
+  Future<void> Function()? _lastRetry;
 
   List<MiniAppIssue> get issues => List.unmodifiable(_issues);
   MiniAppIssue? get issue => _issues.isEmpty ? null : _issues.first;
   String? get toast => _toast;
+  Future<void> get ready => _ready;
 
   MiniAppRuntimeSnapshot get snapshot => runtime.snapshot;
   Object? get tree => runtime.rawTree;
   Map<String, Object?> get state => snapshot.state;
+  List<String> get allowedImageHosts => runtime.allowedImageHosts;
+  bool get networkImagesAllowed => runtime.networkImagesAllowed;
   bool get canGoBack => snapshot.stack.length > 1;
   String get title {
     final t = launch.title;
@@ -107,79 +113,217 @@ class MiniAppSession extends ChangeNotifier {
     return runtime.resolveNode(value, item: item, event: event, input: input);
   }
 
-  void setData(Map<String, Object?> patch) {
-    _apply(MiniAppSetDataEvent(patch: patch));
+  Future<void> setData(Map<String, Object?> patch) {
+    return _apply(MiniAppSetDataEvent(patch: patch));
   }
 
-  void navigate(String page, {Map<String, Object?> params = const {}}) {
+  Future<void> navigate(String page, {Map<String, Object?> params = const {}}) {
     _cancelEval();
-    _apply(MiniAppNavigateEvent(page: page, params: params));
+    return _apply(MiniAppNavigateEvent(page: page, params: params));
   }
 
-  void back() {
+  Future<void> back() {
     _cancelEval();
-    _apply(const MiniAppBackEvent());
+    return _apply(const MiniAppBackEvent());
   }
 
-  void invoke(String action, Map<String, Object?> input) {
-    _apply(MiniAppInvokeEvent(
-      action: action,
-      requestId: _nextRequestId(),
-      input: input,
-    ));
+  Future<void> invoke(String action, Map<String, Object?> input) {
+    return _apply(
+      MiniAppInvokeEvent(
+        action: action,
+        requestId: _nextRequestId(),
+        input: input,
+      ),
+    );
   }
 
   /// 测试 / 幂等重放用：带显式 request_id。
-  void invokeWithRequestId(
+  Future<void> invokeWithRequestId(
     String requestId,
     String action,
     Map<String, Object?> input,
   ) {
-    _apply(MiniAppInvokeEvent(
-      action: action,
-      requestId: requestId,
-      input: input,
-    ));
+    return _apply(
+      MiniAppInvokeEvent(action: action, requestId: requestId, input: input),
+    );
   }
 
   /// 页面节点上的 handler：`setData` / `action` / `navigate` / `back`。
-  void dispatchHandler(
+  Future<void> dispatchHandler(
     Object? handler, {
     Map<String, Object?>? item,
     Map<String, Object?>? event,
-  }) {
+    String? nodeId,
+    String? eventName,
+  }) async {
+    if (_disposed) return;
     try {
-      final resolved = runtime.resolveNode(handler, item: item, event: event);
-      if (resolved is! Map) return;
-      final map = Map<String, Object?>.from(resolved);
+      _lastRetry = () => dispatchHandler(
+            handler,
+            item: item,
+            event: event,
+            nodeId: nodeId,
+            eventName: eventName,
+          );
+      if (_isHostHandler(handler)) {
+        await _runHostHandler(
+          (nodeId ?? '').trim(),
+          (eventName ?? '').trim(),
+          item: item,
+          event: event,
+        );
+        return;
+      }
+      final rawMap = handler is Map && handler[r'$slot'] is String
+          ? runtime.resolveNode(handler, item: item, event: event)
+          : handler;
+      if (rawMap is! Map) return;
+      final map = Map<String, Object?>.from(rawMap);
       final setData = map['setData'];
       if (setData is Map) {
-        this.setData(Map<String, Object?>.from(setData));
+        final resolvedPatch =
+            runtime.resolveNode(setData, item: item, event: event);
+        if (resolvedPatch is Map) {
+          await this.setData(Map<String, Object?>.from(resolvedPatch));
+          if (_disposed) return;
+        }
       }
       final action = map['action'];
       if (action is String && action.isNotEmpty) {
         final rawInput = map['input'];
-        invoke(
+        await invoke(
           action,
-          rawInput is Map ? Map<String, Object?>.from(rawInput) : const {},
-        );
-      }
-      final navigate = map['navigate'];
-      if (navigate is Map && navigate['page'] is String) {
-        final rawParams = navigate['params'];
-        this.navigate(
-          navigate['page'] as String,
-          params: rawParams is Map
-              ? Map<String, Object?>.from(rawParams)
+          rawInput is Map
+              ? Map<String, Object?>.from(
+                  runtime.resolveNode(rawInput, item: item, event: event)
+                      as Map,
+                )
               : const {},
         );
+        if (_disposed) return;
+      }
+      final navigate = map['navigate'];
+      if (navigate is String && navigate.isNotEmpty) {
+        final target = runtime.resolveNode(navigate, item: item, event: event);
+        if (target is! String || target.isEmpty) return;
+        final rawParams = map['params'];
+        await this.navigate(
+          target,
+          params: rawParams is Map
+              ? Map<String, Object?>.from(
+                  runtime.resolveNode(rawParams, item: item, event: event)
+                      as Map,
+                )
+              : const {},
+        );
+        if (_disposed) return;
+      } else if (navigate is Map && navigate['page'] is String) {
+        final target =
+            runtime.resolveNode(navigate['page'], item: item, event: event);
+        if (target is! String || target.isEmpty) return;
+        final rawParams = navigate['params'];
+        await this.navigate(
+          target,
+          params: rawParams is Map
+              ? Map<String, Object?>.from(
+                  runtime.resolveNode(rawParams, item: item, event: event)
+                      as Map,
+                )
+              : const {},
+        );
+        if (_disposed) return;
       }
       if (map['back'] == true) {
-        back();
+        await back();
+        if (_disposed) return;
       }
+      if (map['toast'] is String) {
+        final text = runtime.resolveNode(
+          map['toast'],
+          item: item,
+          event: event,
+        );
+        _toast = text is String ? text : null;
+        onEffect?.call(
+          MiniAppRuntimeEffect(
+            call: 'ui.toast',
+            args: <String, Object?>{'text': _toast},
+          ),
+        );
+        notifyListeners();
+      }
+      if (map['modal'] is Map) {
+        final modal = runtime.resolveNode(
+          map['modal'],
+          item: item,
+          event: event,
+        );
+        if (modal is! Map) return;
+        onEffect?.call(
+          MiniAppRuntimeEffect(
+            call: 'ui.modal',
+            args: Map<String, Object?>.from(modal),
+          ),
+        );
+      }
+      if (map['refresh'] == true) {
+        await _refreshHostBindings();
+        if (_disposed) return;
+      }
+      final call = map['call'];
+      if (call is String && call.isNotEmpty) {
+        await _runHostHandler(
+          (nodeId ?? '').trim(),
+          (eventName ?? '').trim(),
+          item: item,
+          event: event,
+        );
+      }
+      if (_issues.isEmpty) _lastRetry = null;
     } catch (e) {
       reportIssue(issueFor(e));
     }
+  }
+
+  bool _isHostHandler(Object? handler) {
+    if (handler is List) return true;
+    return handler is Map && handler['call'] is String;
+  }
+
+  Future<void> _runHostHandler(
+    String nodeId,
+    String eventName, {
+    Map<String, Object?>? item,
+    Map<String, Object?>? event,
+    String? replayRequestId,
+  }) {
+    final requestId = replayRequestId ?? _nextRequestId();
+    final next = _eventTail.then((_) async {
+      await _ready;
+      if (_disposed || snapshot.closed) return;
+      runtime.gcRequests(DateTime.now().millisecondsSinceEpoch);
+      final output = await runtime.applyHandler(
+        nodeId,
+        eventName,
+        requestId,
+        item: item,
+        event: event,
+      );
+      if (!_disposed) {
+        if (output.diagnostics.isNotEmpty) {
+          _lastRetry = () => _runHostHandler(
+                nodeId,
+                eventName,
+                item: item,
+                event: event,
+                replayRequestId: requestId,
+              );
+        }
+        _consume(output);
+      }
+    });
+    _eventTail = next.catchError((Object _) {});
+    return next;
   }
 
   /// 本地 state 变化后，命中 host 槽位时防抖发一次 eval（§10.4）。
@@ -189,7 +333,9 @@ class MiniAppSession extends ChangeNotifier {
     _evalPage = snap.page;
     _evalTimer?.cancel();
     final generation = ++_evalGeneration;
-    _evalTimer = Timer(evalDebounce, () => _runEval(generation));
+    _evalTimer = Timer(evalDebounce, () {
+      unawaited(_runEval(generation));
+    });
   }
 
   void _cancelEval() {
@@ -198,31 +344,49 @@ class MiniAppSession extends ChangeNotifier {
     _evalPaths = const <String>[];
   }
 
-  void _runEval(int generation) {
+  Future<void> _runEval(int generation) async {
     if (_disposed || generation != _evalGeneration) return;
     final page = _evalPage;
     if (page == null || snapshot.page != page) return;
     final paths = _evalPaths;
     _evalPaths = const <String>[];
-    _apply(MiniAppEvalEvent(
-      requestId: _nextRequestId(),
-      changedPaths: paths,
-    ));
+    await _apply(
+      MiniAppEvalEvent(requestId: _nextRequestId(), changedPaths: paths),
+    );
   }
 
   @override
   void dispose() {
     _disposed = true;
     _evalTimer?.cancel();
+    final executor = runtime.executor;
+    if (executor is MiniAppHostExecutorLifecycle) {
+      unawaited((executor as MiniAppHostExecutorLifecycle).close());
+    }
     super.dispose();
   }
 
-  void _apply(MiniAppRuntimeEvent event) {
+  Future<void> _apply(MiniAppRuntimeEvent event) {
+    final next = _eventTail.then((_) => _applyNow(event));
+    _eventTail = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<void> _applyNow(MiniAppRuntimeEvent event) async {
+    await _ready;
+    if (_disposed) return;
     final before = Map<String, Object?>.of(snapshot.state);
     // 运行时没有时钟；由调用方在事件前锚定，幂等记录才有 TTL。
     runtime.gcRequests(DateTime.now().millisecondsSinceEpoch);
-    _consume(runtime.applyEvent(event));
-    if (event is MiniAppEvalEvent) return;
+    final output = await runtime.applyEvent(event);
+    if (_disposed) return;
+    if (output.diagnostics.isNotEmpty) {
+      _lastRetry = () => _apply(event);
+    }
+    _consume(output);
+    if (_disposed || output.snapshot.closed || event is MiniAppEvalEvent) {
+      return;
+    }
     final after = snapshot.state;
     final changed = <String>{
       ...before.keys,
@@ -234,19 +398,44 @@ class MiniAppSession extends ChangeNotifier {
     _scheduleEval();
   }
 
+  Future<void> _initialize() async {
+    try {
+      final output = await runtime.ready;
+      if (!_disposed) _consume(output);
+    } catch (e) {
+      if (!_disposed) reportIssue(issueFor(e));
+    }
+  }
+
+  Future<void> _refreshHostBindings() {
+    final page = snapshot.page;
+    if (page == null) return Future<void>.value();
+    _cancelEval();
+    return _apply(
+      MiniAppEvalEvent(
+        requestId: _nextRequestId(),
+        changedPaths: const <String>[],
+      ),
+    );
+  }
+
   void _consume(MiniAppStepOutput output) {
+    if (_disposed) return;
     _issues.clear();
+    if (output.diagnostics.isEmpty) _lastRetry = null;
     for (final diagnostic in output.diagnostics) {
       final source = runtime.executor is MiniAppIssueSource
           ? (runtime.executor as MiniAppIssueSource).takeIssue()
           : null;
-      _issues.add(source ??
-          MiniAppIssue(
-            code: diagnostic.code,
-            message: diagnostic.message,
-            path: pagePath,
-            line: 1,
-          ));
+      _issues.add(
+        source ??
+            MiniAppIssue(
+              code: diagnostic.code,
+              message: diagnostic.message,
+              path: pagePath,
+              line: 1,
+            ),
+      );
     }
     for (final effect in output.effects) {
       if (effect.call == 'ui.toast') {
@@ -260,7 +449,7 @@ class MiniAppSession extends ChangeNotifier {
       }
     }
     if (output.snapshot.closed) onCloseRequested?.call();
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   MiniAppIssue issueFor(Object error) {
@@ -274,10 +463,25 @@ class MiniAppSession extends ChangeNotifier {
   }
 
   void reportIssue(MiniAppIssue issue) {
+    if (_disposed) return;
+    final current = _issues.isEmpty ? null : _issues.first;
+    if (current != null &&
+        current.code == issue.code &&
+        current.message == issue.message &&
+        current.path == issue.path &&
+        current.line == issue.line) {
+      return;
+    }
     _issues
       ..clear()
       ..add(issue);
     notifyListeners();
+  }
+
+  Future<void> retry() async {
+    clearIssue();
+    final action = _lastRetry;
+    if (action != null) await action();
   }
 
   void clearIssue() {

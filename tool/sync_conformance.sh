@@ -5,7 +5,7 @@
 # （主机落点：spec/conformance/）。两端 CI 都会校验这份清单。
 set -euo pipefail
 cd "$(dirname "$0")/.."
-FILES=(binding-conformance.json binding-conformance.schema.json runtime-conformance.json runtime-conformance.schema.json)
+FILES=(binding-conformance.json binding-conformance.schema.json runtime-conformance.json runtime-conformance.schema.json component-cases.json)
 (cd docs/schemas && shasum -a 256 "${FILES[@]}" > conformance.sha256)
 echo "已更新 docs/schemas/conformance.sha256"
 if [[ $# -ge 1 ]]; then

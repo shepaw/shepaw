@@ -6,7 +6,7 @@ import 'package:shepaw/services/miniapp/miniapp_mock_host.dart';
 import 'package:shepaw/services/miniapp/miniapp_session.dart';
 
 void main() {
-  test('mock 主机跑通 todo 增删', () {
+  test('mock 主机跑通 todo 增删', () async {
     final host = MiniAppMockHost();
     final session = MiniAppSession(
       runtime: host.buildRuntime(),
@@ -17,15 +17,16 @@ void main() {
       ),
     );
     addTearDown(session.dispose);
+    await session.ready;
 
     expect(session.tree, isNotNull);
     expect(session.state['todos'], isEmpty);
     expect(session.snapshot.stack, <String>['home']);
 
-    session.setData(<String, Object?>{'draft': '买牛奶'});
+    await session.setData(<String, Object?>{'draft': '买牛奶'});
     expect(session.state['draft'], '买牛奶');
 
-    session.invoke('addTodo', <String, Object?>{'text': '买牛奶'});
+    await session.invoke('addTodo', <String, Object?>{'text': '买牛奶'});
     final todos = session.state['todos'] as List<Object?>;
     expect(todos, hasLength(1));
     expect((todos.first as Map)['text'], '买牛奶');
@@ -34,7 +35,7 @@ void main() {
     expect(host.todos, hasLength(1));
 
     final id = (todos.first as Map)['id'] as String;
-    session.invoke('removeTodo', <String, Object?>{'id': id});
+    await session.invoke('removeTodo', <String, Object?>{'id': id});
     expect(session.state['todos'], isEmpty);
     expect(session.toast, '已删除');
     expect(host.todos, isEmpty);

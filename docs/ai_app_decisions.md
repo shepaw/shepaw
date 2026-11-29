@@ -719,7 +719,7 @@ D4 只说“grant 以 `(app_id, capability, scope)` 为主键”，没有说每�
 ### 决策
 
 1. **`statePatch` / `setData` 合并规则**：顶层浅合并；对象和数组作为整体替换；`null` 删除该 key；v1 不支持嵌套路径（`a.b` 作为字面 key，不拆层）。未知 key 允许新增。`setData` 与 `statePatch` 使用同一规则；动作返回的 `statePatch` 在 `derivedPatch` / `renderPatch` 之前应用。
-2. **revision**：每个页面会话维护单调递增 `revision`。**只有主机会递增它**：主机每次下发 `render` / `derivedPatch` / `renderPatch`（含随动作结果下发的 `statePatch`）时递增；App 本地的 `setData` / `setValue` / `fill` 只改 `state`，不递增。App 的 `eval` / `invoke` 带当前 `revision`。主机发现过期返回 `E_REVISION_STALE`，App 重新 `render` 后再试；`derivedPatch` / `renderPatch` 的 base revision 不匹配时 App 丢弃并请求全量 `render`。
+2. **revision**：每个页面实例维护独立的单调递增 `revision`，以用户裁决 Q5=A 为准。初始化不算提交；每个实际改变页面内容的事件（包括本地 `setData` / `setValue` / `fill`、成功应用的主机 `statePatch` / `derivedPatch` / `renderPatch`）只推进一次；无变化、错误、幂等重放不推进。App 的 `eval` / `invoke` 带当前实例 revision；主机把它当作请求基线并回传 `baseRevision`，不维护第二份全局计数器。迟到响应的 base revision 不匹配时 App 丢弃该 patch；`request_id` 幂等仍由主机按预览会话维护。
 3. **并发与幂等**：主机按 `(app_id, page_session_id)` 串行处理动作；App 也串行发送点击动作。`request_id` 在主机保留 10 分钟，重复请求返回首次结果；有副作用的动作（`net` / `agent` / `flow` / `notification`）不得因客户端超时被重复执行。
 4. **超时**：见 D15。超时是“结果未知”，不是“失败”；App 只能用同一 `request_id` 重试，不能换 id 重发。
 5. **导航与生命周期**：
@@ -1037,12 +1037,12 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
 
 #### A. Phase 0 契约包（开工第 1 周补齐，阻塞编码）
 
-1. **Phase 0 的载体是草稿预览会话，不是「聊天内嵌页面」。** 惜宝在聊天里给出应用卡片，用户点开后进入 `preview` 会话（D14 第 6 条）全屏渲染草稿。聊天消息里不内嵌可交互页面树。
+1. **Phase 0 的载体是草稿预览会话，不是「聊天内嵌页面」。** 惜宝在聊天里给出应用卡片，用户点开后进入 `preview` 会话（D14 第 6 条）全屏渲染草稿。聊天消息里不内嵌可交互页面树，也不持久化会话令牌；卡片只保存 `app_id` / `draft_id` / `page` / `name`，点开时由当前设备通过已认证连接发 `preview_open` 动态申请绑定本设备的令牌。
 2. **令牌矩阵。** 每个 `app` 帧带且只带一种会话令牌，主机按下表授权：
 
    | 会话 | 令牌 | 签发时机 | 可用能力 | 引入阶段 |
    |---|---|---|---|---|
-   | 草稿预览 | `preview_session_token`，绑定 `app_id + draft_id + draft_revision + device_id` | 打开预览 | `storage.*`（重映射到 `drafts/preview/<session_id>/`，见 Spec §7.5）、`ui.*`、`clipboard.*`、`events.emit` | Phase 0 |
+   | 草稿预览 | `preview_session_token`，绑定 `app_id + draft_id + draft_revision + device_id` | 当前设备点开卡片时用无令牌 `preview_open` 申请 | `storage.*`（重映射到 `preview/<session_id>/`，见 Spec §7.5）、`ui.*`、`clipboard.*`、`events.emit` | Phase 0 |
    | 本机自装 | `install_session_token`，`source = self` | 自装完成、打开应用 | manifest 声明且用户已授予的全部能力 | Phase 1 |
    | 正式安装 | `install_session_token`，`source = link / group / channel` | 安装完成、打开应用 | 同上 | Phase 2 |
    | Agent 操作 | `operator_session_id`（不是 capability token，见协议 §3.2） | 首次 observe | 继承对应安装的授权 | Phase 2 |
@@ -1094,10 +1094,10 @@ Agent 直接在宿主工作目录开发应用时，草稿、预览、发布、�
 17. `confirm: true` 的动作不能声明 `offline: queue`（离线队列后移后此字段暂不生效，校验器仍拒绝这种组合）。
 18. `app.json` 新增可选 `assets: string[]`（包内 glob），工作区发布只收 `app.json` 引用到的文件和 `assets` 命中的文件。
 19. 能力矩阵中标为「已有」的 camera / location / file 改为「底层已有、缺调用契约」，在补齐 D11 契约前不可调用；`device.health` 统一为 `critical`。
-20. **revision 的唯一推进方是主机（Q5 收口）。** 以 operator 协议 §6.2 为准：本地 `setData` / `setValue` / `fill` 只改页面 `state`，不推进 `revision`；主机只在下发 `render` / `derivedPatch` / `renderPatch`（含随动作结果一起下发的 `statePatch`）时递增。D18 第 2 条按此解释，`runtime-conformance.json` 的 `setData-shallow-merge` 期望值由 2 改为 0（运行时 `revision` 初值为 0）。由此：
-    - `observe` 的幂等约束落在 `observation_id` 上——同一 `observation_id` 内容一致；同一 `revision` 允许存在内容不同的新观察，Agent 以 `(observation_id, revision)` 共同判断新鲜度，不能因 revision 相同就复用旧观察；
+20. **revision 由 App 的 page instance 推进（Q5 收口 = A）。** 本地 `setData` / `setValue` / `fill` 与成功应用的主机 patch 都按同一规则提交：每个实际改变页面内容的事件推进一次，初始化、无变化、错误和幂等重放不推进；不同页面实例各自从 0 计数。主机不维护与 App 冲突的 `page_revision` 计数器，只校验请求形状并回传 `baseRevision` 供客户端丢弃迟到 patch。由此：
+    - `observe` 的幂等约束仍落在 `observation_id` 上——同一 `observation_id` 内容一致；Agent 以 `(observation_id, revision)` 共同判断新鲜度；
     - 待确认令牌与分页游标绑定的 `revision` 不会因填值失效，输入是否被改动由 `input_digest` 校验；
-    - `app.render` / `app.test` 与两端运行时 CI 都以主机 patch 计数为准；Phase 0 扩充 `runtime-conformance.json` 时沿用这一规则，任何按本地输入递增 revision 的既有派生用例须同步修正期望值。
+    - `app.render` / `app.test` 与两端运行时 CI 都以 `runtime-conformance.json` 的 page-instance 事件计数为准。
 
 ### 排期重估
 

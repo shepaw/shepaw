@@ -387,7 +387,7 @@ crates/api/src/app/
 }
 ```
 
-`app_id` 只是路由提示；授权以主机签发的会话令牌为准（决策 D14）。按 D24 第 2 条的令牌矩阵，每个帧带且只带一种：草稿预览用 `preview_session_token`（绑定 `app_id + draft_id + draft_revision + device_id`），本机自装与正式安装用 `install_session_token`（绑定 `app_id + app_version + package_hash + device_id`，并与 `app_installs` 校验）；类型与 op 不匹配返回 `E_SESSION_TOKEN_KIND`。管理类 op（`install` / `publish` / `submit` …）走已认证 Principal + approval token。客户端自报的权限、scope、manifest 一律忽略。App→Host JSON 控制帧上限 192 KiB（传输层 256 KiB，留信封开销）；超限返回 `E_PAYLOAD_TOO_LARGE`，大对象走 `pouch.write` 或二进制分块（决策 D18）。
+`app_id` 只是路由提示；授权以主机签发的会话令牌为准（决策 D14）。按 D24 第 2 条的令牌矩阵，除无令牌的 `preview_open` 引导请求外，每个帧带且只带一种令牌：草稿预览用 `preview_session_token`（绑定 `app_id + draft_id + draft_revision + device_id`），本机自装与正式安装用 `install_session_token`（绑定 `app_id + app_version + package_hash + device_id`，并与 `app_installs` 校验）；类型与 op 不匹配返回 `E_SESSION_TOKEN_KIND`。`preview_open` 只凭当前已认证、已配对的设备连接签发新版预览令牌，聊天卡片不得持久化旧令牌。管理类 op（`install` / `publish` / `submit` …）走已认证 Principal + approval token。客户端自报的权限、scope、manifest 一律忽略。App→Host JSON 控制帧上限 192 KiB（传输层 256 KiB，留信封开销）；超限返回 `E_PAYLOAD_TOO_LARGE`，大对象走 `pouch.write` 或二进制分块（决策 D18）。
 
 支持 `op`：
 
@@ -1103,7 +1103,7 @@ App: 打开 shepaw://app/<id>/preview?draft=<draft_id>
 **运行时语义（决策 D18）：**
 
 - `statePatch` / `setData`：顶层浅合并；对象/数组整体替换；`null` 删除 key；v1 不支持嵌套路径。
-- `revision`：每页单调递增，**仅主机下发 `render` / `derivedPatch` / `renderPatch`（含动作结果的 `statePatch`）时递增**，本地 `setData` 不递增（D24 第 20 条）；`eval` / `invoke` 带当前 revision，过期返回 `E_REVISION_STALE`；`derivedPatch` / `renderPatch` base revision 不匹配时 App 丢弃并请求全量 `render`。
+- `revision`：每个 page instance 独立单调递增；每个实际改变页面内容的事件（本地 `setData` 与成功应用的主机 patch）推进一次，初始化 / 无变化 / 错误 / 重放不推进（D24 第 20 条、Q5=A）；`eval` / `invoke` 带当前 revision，主机回传 `baseRevision`；base revision 不匹配时 App 丢弃迟到 patch。
 - 并发：主机按 `(app_id, page_session_id)` 串行；`request_id` 10 分钟内幂等；超时是“结果未知”，只能用同一 id 重试。
 - 导航：`ui.navigate` 的 `params` 合并进目标页 `data` 后执行 `onLoad`；页面栈保留每页 `state`；`onShow` / `onUnload` 按栈生命周期触发；深链解析为 `page + params`，敏感动作需确认。
 - 绑定上下文：`host` 只用于 host 槽位（`host.storage.*` / `host.pouch.*` / `host.app.*`），主机求值；`env.uuid` 禁止出现在 `local` 槽位；`item` 只存在于列表项模板。

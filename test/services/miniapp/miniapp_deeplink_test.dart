@@ -32,8 +32,9 @@ void main() {
   });
 
   test('preview 路径即使没有 draft 也算预览', () {
-    final launch =
-        MiniAppDeepLink.parse('shepaw://app/com.example.todo/preview');
+    final launch = MiniAppDeepLink.parse(
+      'shepaw://app/com.example.todo/preview',
+    );
     expect(launch, isNotNull);
     expect(launch!.draftId, isNull);
     expect(launch.isPreview, true);
