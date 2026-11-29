@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shepaw/peer/services/peer_connection_manager.dart';
 import 'package:shepaw/peer/models/app_frames.dart';
 import 'package:shepaw/services/miniapp/miniapp_install_service.dart';
 
 import 'miniapp_install_fake_host.dart';
 
 void main() {
+  _streamFailureTests();
   late FakeInstallHost host;
   late MiniAppInstallService service;
 
@@ -152,5 +156,64 @@ void main() {
       ),
     );
     expect(host.frames, isEmpty);
+  });
+}
+
+void _streamFailureTests() {
+  test('控制流报错 / 关闭时立刻回 E_OFFLINE，不等 15 秒', () async {
+    final controller = StreamController<PeerControlEvent>.broadcast();
+    addTearDown(controller.close);
+    final service = MiniAppInstallService(
+      send: (_, __) async {
+        // 帧发出后立刻让流报错，模拟主机连接断开。
+        scheduleMicrotask(() => controller.addError('disconnected'));
+        return true;
+      },
+      peerId: 'host-p12',
+      events: controller.stream,
+      timeout: const Duration(seconds: 10),
+    );
+    await expectLater(
+      service.list(),
+      throwsA(
+        isA<MiniAppInstallException>()
+            .having((e) => e.code, 'code', 'E_OFFLINE'),
+      ),
+    );
+  });
+
+  test('响应 op 不一致时不会被当成当前请求的结果', () async {
+    final controller = StreamController<PeerControlEvent>.broadcast();
+    addTearDown(controller.close);
+    final service = MiniAppInstallService(
+      send: (_, frame) async {
+        scheduleMicrotask(() {
+          controller.add(PeerControlEvent(
+            peerId: 'host-p12',
+            data: <String, dynamic>{
+              'type': 'app_result',
+              'request_id': frame['request_id'],
+              'op': 'invoke',
+              'result': <String, Object?>{'apps': <Object?>[]},
+            },
+          ));
+          controller.add(PeerControlEvent(
+            peerId: 'host-p12',
+            data: <String, dynamic>{
+              'type': 'app_result',
+              'request_id': frame['request_id'],
+              'op': 'list',
+              'result': <String, Object?>{'apps': <Object?>[]},
+            },
+          ));
+        });
+        return true;
+      },
+      peerId: 'host-p12',
+      events: controller.stream,
+    );
+    // 第一条 op=invoke 的串帧被忽略，第二条 op=list 才是正确匹配。
+    final apps = await service.list();
+    expect(apps, isEmpty);
   });
 }
