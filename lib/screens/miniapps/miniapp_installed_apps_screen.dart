@@ -14,6 +14,7 @@ import '../../l10n/app_localizations.dart';
 import '../../services/miniapp/miniapp_install_models.dart';
 import '../../services/miniapp/miniapp_install_service.dart';
 import '../../services/miniapp/miniapp_installed_executor.dart';
+import '../../services/miniapp/miniapp_runtime_types.dart';
 import '../../services/miniapp/miniapp_session.dart';
 import 'miniapp_host_screen.dart';
 
@@ -43,6 +44,7 @@ class _MiniAppInstalledAppsScreenState
   late List<MiniAppInstalledApp> _apps;
   late bool _loading;
   String? _error;
+  String? _openingAppId;
 
   @override
   void initState() {
@@ -59,6 +61,7 @@ class _MiniAppInstalledAppsScreenState
   }
 
   Future<void> _refresh() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -68,18 +71,55 @@ class _MiniAppInstalledAppsScreenState
       if (!mounted) return;
       setState(() {
         _apps = apps;
-        _loading = false;
       });
-    } on MiniAppInstallException catch (error) {
+    } catch (error) {
       if (!mounted) return;
-      setState(() {
-        _error = '${error.code}: ${error.message}';
-        _loading = false;
-      });
+      final code = error is MiniAppInstallException ? error.code : 'E_OFFLINE';
+      final message =
+          error is MiniAppInstallException ? error.message : '$error';
+      setState(() => _error = '$code: $message');
+    } finally {
+      // 任何异常都不能把列表永久卡在 loading。
+      if (mounted) {
+        setState(() {
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  void _executeEffect(MiniAppRuntimeEffect effect) {
+    final args = effect.args;
+    switch (effect.call) {
+      case 'clipboard.write':
+        final text = args['text'];
+        if (text is String) Clipboard.setData(ClipboardData(text: text));
+        break;
+      case 'ui.modal':
+        final title = args['title'];
+        final content = args['content'];
+        final confirm = args['confirmText'];
+        if (!mounted) return;
+        showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(title is String ? title : ''),
+            content: content is String ? Text(content) : null,
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: Text(confirm is String ? confirm : '确定'),
+              ),
+            ],
+          ),
+        );
+        break;
     }
   }
 
   Future<void> _open(MiniAppInstalledApp app) async {
+    if (_openingAppId != null) return;
+    setState(() => _openingAppId = app.appId);
     final l10n = AppLocalizations.of(context);
     try {
       final opener = widget.sessionOpener;
@@ -88,33 +128,40 @@ class _MiniAppInstalledAppsScreenState
           : await MiniAppInstalledSessions.open(
               service: widget.service,
               appId: app.appId,
-              onEffect: (effect) {
-                if (effect.call == 'clipboard.write') {
-                  final text = effect.args['text'];
-                  if (text is String) {
-                    Clipboard.setData(ClipboardData(text: text));
-                  }
-                }
+              onEffect: _executeEffect,
+              // 注入的会话不会经过 MiniAppHostScreen 的 factory，
+              // 必须自己接上关闭回调，否则根页 ui.back 关不掉页面。
+              onCloseRequested: () {
+                if (mounted) Navigator.of(context).maybePop();
               },
             );
       if (!mounted) {
         session.dispose();
         return;
       }
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
-          builder: (_) => MiniAppHostScreen(
-            launch: session.launch,
-            session: session,
+      try {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => MiniAppHostScreen(
+              launch: session.launch,
+              session: session,
+            ),
           ),
-        ),
-      );
-      session.dispose();
-    } on MiniAppInstallException catch (error) {
+        );
+      } finally {
+        // 宿主壳不拥有注入的会话；弹出 / 抛错都要在这里回收。
+        session.dispose();
+      }
+    } catch (error) {
       if (!mounted) return;
+      final code = error is MiniAppInstallException ? error.code : 'E_OFFLINE';
+      final message =
+          error is MiniAppInstallException ? error.message : '$error';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${l10n.miniapp_installFailed}: ${error.code} ${error.message}')),
+        SnackBar(content: Text('${l10n.miniapp_installFailed}: $code $message')),
       );
+    } finally {
+      if (mounted) setState(() => _openingAppId = null);
     }
   }
 
@@ -234,7 +281,8 @@ class _MiniAppInstalledAppsScreenState
                 ),
                 TextButton(
                   key: Key('miniapp-open-${app.appId}'),
-                  onPressed: () => _open(app),
+                  onPressed:
+                      _openingAppId != null ? null : () => _open(app),
                   child: Text(l10n.miniapp_open),
                 ),
               ],

@@ -43,6 +43,7 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
   bool _ownsSession = false;
   MiniAppIssue? _loadError;
   String? _lastToast;
+  bool _installing = false;
 
   @override
   void initState() {
@@ -160,7 +161,10 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
   /// 再进确认 / 授权页。已安装应用的页面不显示这个按钮。
   Future<void> _installToHost() async {
     final draftId = widget.launch.draftId;
-    if (draftId == null || draftId.isEmpty || !mounted) return;
+    if (draftId == null || draftId.isEmpty || !mounted || _installing) return;
+    setState(() {
+      _installing = true;
+    });
     final l10n = AppLocalizations.of(context);
     final service = getIt.isRegistered<MiniAppInstallService>()
         ? getIt<MiniAppInstallService>()
@@ -187,15 +191,22 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
           ),
         ),
       );
-    } on MiniAppInstallException catch (error) {
+    } catch (error) {
       if (!mounted) return;
+      final code = error is MiniAppInstallException ? error.code : 'E_OFFLINE';
+      final message =
+          error is MiniAppInstallException ? error.message : '$error';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            '${l10n.miniapp_installFailed}: ${error.code} ${error.message}',
-          ),
+          content: Text('${l10n.miniapp_installFailed}: $code $message'),
         ),
       );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _installing = false;
+        });
+      }
     }
   }
 
@@ -261,7 +272,7 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
                     (widget.launch.draftId ?? '').isNotEmpty)
                   TextButton(
                     key: const Key('miniapp-install-to-device'),
-                    onPressed: _installToHost,
+                    onPressed: _installing ? null : _installToHost,
                     child: Text(AppLocalizations.of(context).miniapp_installToDevice),
                   ),
               ],

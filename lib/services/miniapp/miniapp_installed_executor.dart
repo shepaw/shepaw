@@ -9,7 +9,6 @@ library;
 import 'miniapp_install_service.dart';
 import 'miniapp_launch.dart';
 import 'miniapp_runtime.dart';
-import 'miniapp_runtime_types.dart';
 import 'miniapp_session.dart';
 
 class MiniAppInstalledExecutor
@@ -132,15 +131,26 @@ abstract final class MiniAppInstalledSessions {
         '主机没有签发 install_session_token',
       );
     }
-    final pageId = opened.manifest['entry'] as String? ?? 'home';
+    final entry = opened.manifest['entry'];
+    final pageId = entry is String && entry.isNotEmpty ? entry : 'home';
     final rendered = await service.runtime(
       op: 'render',
       appId: appId,
       installSessionToken: opened.installSessionToken,
       fields: <String, Object?>{'page': pageId, 'revision': 0},
     );
+    if (rendered['tree'] is! Map) {
+      // 主机返回的页面树不合法时直接失败，让 _open 显示错误并可重试；
+      // 否则会话会带着「无法重试」的错误浮层永远停在空白页。
+      throw const MiniAppInstallException(
+        'E_PAGE_NODE_INVALID',
+        '主机没有返回可渲染的页面树',
+      );
+    }
     final state = _objectMap(rendered['state']);
-    final page = MiniAppPageDef.fromJson(<String, Object?>{
+    final pages = _pages(rendered['pages']);
+    // 入口页已经由主机执行过 onLoad，其 state/derived 覆盖编译结果。
+    pages[pageId] = MiniAppPageDef.fromJson(<String, Object?>{
       'data': state,
       'tree': rendered['tree'],
       'bindings': rendered['bindings'],
@@ -177,11 +187,21 @@ abstract final class MiniAppInstalledSessions {
         appId: appId,
         appSessionId: opened.sessionId,
         rootPage: pageId,
-        pages: <String, MiniAppPageDef>{pageId: page},
+        pages: pages,
+        actions: _actions(rendered['actions']),
         rootState: state,
         rootRevision: _intValue(rendered['baseRevision']) ?? 0,
         rootEffects: effects,
-        openPages: true,
+        // 页面表来自主机：只允许已声明的页，避免导航到空页面得到空白屏。
+        openPages: false,
+        allowedImageHosts: _networkHosts(
+          rendered['network'],
+          rendered['permissions'],
+        ),
+        networkImagesAllowed: _networkHosts(
+          rendered['network'],
+          rendered['permissions'],
+        ).isNotEmpty,
         env: MiniAppRuntimeEnv(
           now: DateTime.now().toUtc().toIso8601String(),
           timezone: 'UTC',
@@ -198,7 +218,14 @@ abstract final class MiniAppInstalledSessions {
       onEffect: onEffect,
       onCloseRequested: onCloseRequested,
     );
-    await session.ready;
+    try {
+      await session.ready;
+    } catch (_) {
+      // 初始化失败（页面树不合法 / 主机帧异常）不能把一个半初始化的
+      // ChangeNotifier 和它的 debounce timer 留在内存里。
+      session.dispose();
+      rethrow;
+    }
     return session;
   }
 }
@@ -211,3 +238,73 @@ int? _intValue(Object? value) => value is int
     : value is num
         ? value.toInt()
         : int.tryParse('$value');
+
+
+Map<String, MiniAppPageDef> _pages(Object? raw) {
+  if (raw is! Map) return <String, MiniAppPageDef>{};
+  final out = <String, MiniAppPageDef>{};
+  raw.forEach((key, value) {
+    if (value is Map) {
+      out[key.toString()] = MiniAppPageDef.fromJson(
+        value.map<String, Object?>(
+          (nestedKey, item) => MapEntry(nestedKey.toString(), item),
+        ),
+      );
+    }
+  });
+  return out;
+}
+
+Map<String, MiniAppActionDef>? _actions(Object? raw) {
+  if (raw is! Map) return null;
+  final out = <String, MiniAppActionDef>{};
+  raw.forEach((key, value) {
+    if (value is Map) {
+      out[key.toString()] = MiniAppActionDef.fromJson(
+        value.map<String, Object?>(
+          (nestedKey, item) => MapEntry(nestedKey.toString(), item),
+        ),
+      );
+    }
+  });
+  return out;
+}
+
+/// 有效图片域名 = manifest network.allow ∩ 用户授予的 net.request scope，
+/// 与 MiniAppSessionFactory 的口径一致（D4 第 6 条）。
+List<String> _networkHosts(Object? network, Object? permissions) {
+  final manifestHosts = _strings(network is Map ? network['allow'] : null)
+      .map((host) => host.toLowerCase())
+      .toSet();
+  final granted = _strings(permissions)
+      .where((permission) => permission.startsWith('net.request:'))
+      .map((permission) =>
+          permission.substring('net.request:'.length).toLowerCase())
+      .where((host) => host.isNotEmpty)
+      .toSet();
+  final effective = <String>{};
+  for (final host in manifestHosts) {
+    for (final rule in granted) {
+      if (host == rule ||
+          (!host.startsWith('*.') && _hostMatchesRule(host, rule)) ||
+          (!rule.startsWith('*.') && _hostMatchesRule(rule, host))) {
+        effective.add(host);
+      }
+    }
+  }
+  return effective.toList(growable: false);
+}
+
+List<String> _strings(Object? raw) => raw is List
+    ? raw.whereType<String>().toList(growable: false)
+    : const <String>[];
+
+bool _hostMatchesRule(String host, String rule) {
+  if (rule.startsWith('*.')) {
+    final suffix = rule.substring(1);
+    return host.endsWith(suffix) &&
+        host.length > suffix.length &&
+        !host.substring(0, host.length - suffix.length).contains('.');
+  }
+  return host == rule;
+}

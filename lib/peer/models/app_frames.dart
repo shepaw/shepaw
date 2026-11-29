@@ -281,11 +281,19 @@ String? validateAppRequest(Map<String, dynamic> frame) {
   // `preview_open` 动态申请预览令牌、管理 op 走 Principal + approval_token，
   // 两者都不使用应用会话令牌（D24 第 2 条）。管理 op 反过来带任何一种
   // 会话令牌都是口径冲突，主机也会回 E_SESSION_TOKEN_KIND。
+  // 按 key 是否存在判断：两种都带 / 值非法时 appSessionTokenKind 返回
+  // null，只按它判断会把这类帧误当成合法免令牌帧。
   final token = appSessionTokenKind(frame);
-  if (appManagementOp(op) && token != null) {
+  final hasTokenKey = frame.containsKey('preview_session_token') ||
+      frame.containsKey('install_session_token');
+  if (op == kAppPreviewOpenOp && hasTokenKey) {
     return kAppErrorSessionTokenKind;
   }
-  if (token == null && op != kAppPreviewOpenOp && !appManagementOp(op)) {
+  if (appManagementOp(op)) {
+    if (hasTokenKey) {
+      return kAppErrorSessionTokenKind;
+    }
+  } else if (token == null && op != kAppPreviewOpenOp) {
     return kAppErrorSessionTokenKind;
   }
   if (op == kAppEchoOp &&

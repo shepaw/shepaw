@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/peer/models/app_frames.dart';
 import 'package:shepaw/peer/services/peer_connection_manager.dart';
 import 'package:shepaw/services/miniapp/miniapp_bridge.dart';
+import 'package:shepaw/services/miniapp/miniapp_install_service.dart';
 import 'package:shepaw/services/miniapp/miniapp_launch.dart';
 import 'package:shepaw/services/miniapp/miniapp_runtime.dart';
 import 'package:shepaw/services/miniapp/miniapp_session_factory.dart';
@@ -342,17 +343,24 @@ void main() {
     expect(session.allowedImageHosts, isEmpty);
   });
 
-  test('生产工厂对非预览 Deep Link 明确报不支持，不回退 mock', () async {
-    final factory = MiniAppSessionFactory();
+  test('生产工厂对非预览 Deep Link 走已装应用链路，不回退 mock', () async {
+    // P1-2：非预览 launch 交给 MiniAppInstalledSessions.open；注入一个
+    // 必定离线的 service，断言它确实没有回退到内存 mock 执行器。
+    final installService = MiniAppInstallService(
+      send: (_, __) async => true,
+      readActive: () async => null,
+      events: const Stream<PeerControlEvent>.empty(),
+    );
+    final factory = MiniAppSessionFactory(installService: installService);
     await expectLater(
       factory.create(
         launch: const MiniAppLaunch(appId: 'com.example.installed'),
       ),
       throwsA(
-        isA<AppFrameException>().having(
+        isA<MiniAppInstallException>().having(
           (error) => error.code,
           'code',
-          'E_CAPABILITY_UNSUPPORTED',
+          'E_OFFLINE',
         ),
       ),
     );

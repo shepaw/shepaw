@@ -1,6 +1,9 @@
 library;
 
+import '../../service_locator.dart';
 import 'miniapp_bridge.dart';
+import 'miniapp_install_service.dart';
+import 'miniapp_installed_executor.dart';
 import 'miniapp_launch.dart';
 import 'miniapp_runtime.dart';
 import 'miniapp_session.dart';
@@ -10,9 +13,12 @@ import '../../peer/services/peer_connection_manager.dart';
 class MiniAppSessionFactory {
   MiniAppSessionFactory({
     MiniAppBridge Function(MiniAppLaunch launch)? bridgeFactory,
-  }) : _bridgeFactory = bridgeFactory ?? _defaultBridge;
+    MiniAppInstallService? installService,
+  })  : _bridgeFactory = bridgeFactory ?? _defaultBridge,
+        _installService = installService;
 
   final MiniAppBridge Function(MiniAppLaunch launch) _bridgeFactory;
+  final MiniAppInstallService? _installService;
 
   Future<MiniAppSession> create({
     required MiniAppLaunch launch,
@@ -86,9 +92,18 @@ class MiniAppSessionFactory {
       return session;
     }
 
-    throw const AppFrameException(
-      'E_CAPABILITY_UNSUPPORTED',
-      'Phase 0 尚未支持打开已安装应用',
+    // 已安装应用（深链 / 应用卡片没有 draftId）：走 open 换
+    // install_session_token，再按主机 render 结果装配镜像会话。
+    // 不注入的话，非预览深链会直接落到错误浮层。
+    final installService = _installService ??
+        (getIt.isRegistered<MiniAppInstallService>()
+            ? getIt<MiniAppInstallService>()
+            : MiniAppInstallService());
+    return MiniAppInstalledSessions.open(
+      service: installService,
+      appId: launch.appId,
+      onEffect: onEffect,
+      onCloseRequested: onCloseRequested,
     );
   }
 

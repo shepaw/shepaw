@@ -2,6 +2,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/peer/models/app_frames.dart';
 
 void main() {
+  _bothTokenManagementFramesAreRejected();
+  test('preview_open 带会话令牌要被拒绝', () {
+    final frame = buildAppManagementRequest(
+      requestId: 'r1',
+      op: kAppPreviewOpenOp,
+      fields: const <String, Object?>{'draft_id': 'd1'},
+    )..['preview_session_token'] = 'p';
+    expect(validateAppRequest(frame), kAppErrorSessionTokenKind);
+  });
   group('P1-2 管理 op 的令牌矩阵', () {
     test('install / list / publish 不带会话令牌也能通过本地校验', () {
       for (final op in ['install', 'list', 'get', 'open', 'permission', 'uninstall']) {
@@ -69,5 +78,26 @@ void main() {
       expect(kAppErrorSignatureInvalid, 'E_SIGNATURE_INVALID');
       expect(kAppErrorDataMigrationMissing, 'E_DATA_MIGRATION_MISSING');
     });
+  });
+}
+
+void _bothTokenManagementFramesAreRejected() {
+  test('管理 op 带两种令牌或非法形状令牌都要被拒绝', () {
+    for (final fields in <Map<String, Object?>>[
+      <String, Object?>{
+        'preview_session_token': 'p',
+        'install_session_token': 'i',
+      },
+      <String, Object?>{'preview_session_token': 42},
+      <String, Object?>{'install_session_token': null},
+    ]) {
+      final frame = buildAppManagementRequest(
+        requestId: 'r1',
+        op: 'install',
+        fields: const <String, Object?>{'phase': 'prepare'},
+      )..addAll(fields);
+      expect(validateAppRequest(frame), kAppErrorSessionTokenKind,
+          reason: '$fields');
+    }
   });
 }

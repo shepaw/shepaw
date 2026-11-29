@@ -180,17 +180,34 @@ class MiniAppInstallService {
       throw const MiniAppInstallException('E_OFFLINE', '还没有连接主机');
     }
     final done = Completer<Map<String, dynamic>>();
-    StreamSubscription<PeerControlEvent>? sub;
-    sub = events.listen((event) {
-      if (done.isCompleted) return;
-      if (event.peerId != host) return;
-      final type = AppFrameType.fromWire(event.data['type']);
-      if (type != AppFrameType.appResult && type != AppFrameType.appError) {
-        return;
+    void offline(Object error, [StackTrace? stack]) {
+      if (!done.isCompleted) {
+        done.completeError(
+          MiniAppInstallException('E_OFFLINE', '与主机的连接已断开: $error'),
+        );
       }
-      if (event.data['request_id'] != requestId) return;
-      done.complete(event.data);
-    });
+    }
+
+    final sub = events.listen(
+      (event) {
+        if (done.isCompleted) return;
+        if (event.peerId != host) return;
+        final type = AppFrameType.fromWire(event.data['type']);
+        if (type != AppFrameType.appResult && type != AppFrameType.appError) {
+          return;
+        }
+        if (event.data['request_id'] != requestId) return;
+        // 会话级 request_id 可能被缓存复用；op 不一致必须当成串帧丢弃，
+        // 不能把别的 op 的 result 当成当前请求消费。
+        final op = event.data['op'];
+        if (op is String && op.isNotEmpty && op != frame['op']) {
+          return;
+        }
+        done.complete(event.data);
+      },
+      onError: offline,
+      onDone: () => offline('control stream closed'),
+    );
     try {
       final sent = await _send(host, frame);
       if (!sent) {
@@ -199,8 +216,12 @@ class MiniAppInstallService {
       final reply = await done.future.timeout(timeout);
       if (reply['type'] == AppFrameType.appError.wireName) {
         final error = reply['error'];
-        final code = error is Map ? error['code'] as String? : null;
-        final message = error is Map ? error['message'] as String? : null;
+        final code = error is Map && error['code'] is String
+            ? error['code'] as String
+            : null;
+        final message = error is Map && error['message'] is String
+            ? error['message'] as String
+            : null;
         throw MiniAppInstallException(
           code ?? kAppErrorCapabilityUnsupported,
           message ?? '主机拒绝了请求',
@@ -223,7 +244,9 @@ class MiniAppInstallService {
       }
       return map;
     } on TimeoutException {
-      throw const MiniAppInstallException('E_TIMEOUT', '等待主机回复超时');
+      // 本地链路丢失/超时按 E_OFFLINE 处理：App 运行时把它归为可重试，
+      // 且主机用同一个 request_id 幂等重放不会重复副作用（D15）。
+      throw const MiniAppInstallException('E_OFFLINE', '等待主机回复超时');
     } finally {
       await sub.cancel();
     }

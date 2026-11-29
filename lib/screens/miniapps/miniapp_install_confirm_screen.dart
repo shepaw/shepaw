@@ -32,6 +32,8 @@ class _MiniAppInstallConfirmScreenState
   late MiniAppInstallPrepare _prepare;
   late Map<String, bool> _grants;
   bool _busy = false;
+  /// 重新 prepare 失败时旧的确认令牌已经作废，必须阻止再次提交。
+  bool _needsPrepare = false;
 
   @override
   void initState() {
@@ -41,8 +43,13 @@ class _MiniAppInstallConfirmScreenState
   }
 
   Future<void> _submit() async {
-    if (_busy) return;
+    if (_busy || _needsPrepare) return;
     setState(() => _busy = true);
+    // 主机确认门的 token 一次即焚：提交前先把它换掉，避免失败路径里
+    // 页面还拿着一个已被消费的 token。
+    setState(() {
+      _needsPrepare = true;
+    });
     try {
       final result = await widget.service.commit(
         approvalToken: _prepare.approvalToken,
@@ -66,12 +73,27 @@ class _MiniAppInstallConfirmScreenState
           draftId: _prepare.draftId,
         );
         if (!mounted) return;
+        // 重新 prepare 不能把用户已经关掉的权限悄悄恢复成默认值：
+        // 按 permission 键保留旧决策，只补新增项、删已消失项。
+        final previous = Map<String, bool>.from(_grants);
+        final keys = <String>{
+          for (final item in fresh.permissions) item.permission,
+        };
+        final next = <String, bool>{
+          for (final entry in previous.entries)
+            if (keys.contains(entry.key)) entry.key: entry.value,
+        };
+        for (final item in fresh.permissions) {
+          next.putIfAbsent(item.permission, () => item.initiallyAllowed);
+        }
         setState(() {
           _prepare = fresh;
-          _grants = fresh.defaultGrants();
+          _grants = next;
+          _needsPrepare = false;
         });
-      } on MiniAppInstallException catch (_) {
-        // 重新准备也失败时保留原页面，用户可退出重试。
+      } catch (_) {
+        // 重新准备也失败时保留 _needsPrepare=true，页面提示退出重试，
+        // 不会拿已消费的 token 反复撞 E_APPROVAL_REQUIRED。
       }
     } finally {
       if (mounted) setState(() => _busy = false);
