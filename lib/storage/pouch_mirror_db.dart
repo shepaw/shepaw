@@ -78,11 +78,10 @@ class PouchMirrorDb {
             // v1 的 applyChanges 使用了错误的 op 名导致漏写 entry_put，升级时重置游标全量重拉。
             await db.delete('mirror_entries');
             await db.delete('mirror_records');
-            await db.update(
-              'mirror_meta',
-              <String, Object?>{'head_seq': 0, 'epoch': _unsetEpoch},
-              where: 'id = 1',
-            );
+            await db.update('mirror_meta', <String, Object?>{
+              'head_seq': 0,
+              'epoch': _unsetEpoch,
+            }, where: 'id = 1');
           }
         },
         onOpen: (db) async {
@@ -92,11 +91,7 @@ class PouchMirrorDb {
       ),
     );
     // 确保 meta 行存在
-    final existing = await db.query(
-      'mirror_meta',
-      where: 'id = 1',
-      limit: 1,
-    );
+    final existing = await db.query('mirror_meta', where: 'id = 1', limit: 1);
     if (existing.isEmpty) {
       await db.insert('mirror_meta', <String, Object?>{
         'id': 1,
@@ -208,15 +203,11 @@ class PouchMirrorDb {
       await txn.delete('mirror_scopes');
       await txn.delete('mirror_entries');
       await txn.delete('mirror_records');
-      await txn.update(
-        'mirror_meta',
-        <String, Object?>{
-          'head_seq': 0,
-          'epoch': epoch,
-          'updated_ms': now,
-        },
-        where: 'id = 1',
-      );
+      await txn.update('mirror_meta', <String, Object?>{
+        'head_seq': 0,
+        'epoch': epoch,
+        'updated_ms': now,
+      }, where: 'id = 1');
     });
   }
 
@@ -230,19 +221,15 @@ class PouchMirrorDb {
         await txn.delete('mirror_scopes');
       }
       for (final s in scopes) {
-        await txn.insert(
-          'mirror_scopes',
-          <String, Object?>{
-            'id': s.id,
-            'isolation': s.isolation,
-            'domain': s.domain,
-            'owner_id': s.ownerId,
-            'parent': s.parent,
-            'attrs_json': s.attrsJson == null ? null : jsonEncode(s.attrsJson),
-            'created_ms': s.createdMs,
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+        await txn.insert('mirror_scopes', <String, Object?>{
+          'id': s.id,
+          'isolation': s.isolation,
+          'domain': s.domain,
+          'owner_id': s.ownerId,
+          'parent': s.parent,
+          'attrs_json': s.attrsJson == null ? null : jsonEncode(s.attrsJson),
+          'created_ms': s.createdMs,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     });
   }
@@ -266,32 +253,32 @@ class PouchMirrorDb {
         } else {
           await txn.delete(
             'mirror_entries',
-            where: 'scope = ? AND (path = ? OR path LIKE ?)',
-            whereArgs: <Object?>[scopeId, normPrefix, '$normPrefix/%'],
+            where: r"scope = ? AND (path = ? OR path LIKE ? ESCAPE '\')",
+            whereArgs: <Object?>[
+              scopeId,
+              normPrefix,
+              '${_escapeLike(normPrefix)}/%',
+            ],
           );
         }
       }
       for (final e in entries) {
         if (e.isDir) continue;
-        await txn.insert(
-          'mirror_entries',
-          <String, Object?>{
-            'scope': scopeId,
-            'path': e.path,
-            'class': e.pouchClass.wire,
-            'kind': e.kind,
-            'title': e.title,
-            'mime': e.mime,
-            'size': e.size,
-            'sha256': e.sha256,
-            'mtime_ms': e.mtimeMs,
-            'version': e.version,
-            'author': e.author,
-            'uri': e.uri,
-            'meta_json': e.metaJson == null ? null : jsonEncode(e.metaJson),
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+        await txn.insert('mirror_entries', <String, Object?>{
+          'scope': scopeId,
+          'path': e.path,
+          'class': e.pouchClass.wire,
+          'kind': e.kind,
+          'title': e.title,
+          'mime': e.mime,
+          'size': e.size,
+          'sha256': e.sha256,
+          'mtime_ms': e.mtimeMs,
+          'version': e.version,
+          'author': e.author,
+          'uri': e.uri,
+          'meta_json': e.metaJson == null ? null : jsonEncode(e.metaJson),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     });
   }
@@ -312,24 +299,20 @@ class PouchMirrorDb {
         );
       }
       for (final r in records) {
-        await txn.insert(
-          'mirror_records',
-          <String, Object?>{
-            'scope': scopeId,
-            'collection': collection,
-            'record_id': r.recordId,
-            'version': r.version,
-            'status': r.status,
-            'title': r.title,
-            'sort_key': r.sortKey,
-            'body_json': jsonEncode(r.bodyJson),
-            'blob_object': r.blobObject,
-            'created_ms': r.createdMs,
-            'updated_ms': r.updatedMs,
-            'author': r.author,
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+        await txn.insert('mirror_records', <String, Object?>{
+          'scope': scopeId,
+          'collection': collection,
+          'record_id': r.recordId,
+          'version': r.version,
+          'status': r.status,
+          'title': r.title,
+          'sort_key': r.sortKey,
+          'body_json': jsonEncode(r.bodyJson),
+          'blob_object': r.blobObject,
+          'created_ms': r.createdMs,
+          'updated_ms': r.updatedMs,
+          'author': r.author,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     });
   }
@@ -430,36 +413,34 @@ class PouchMirrorDb {
             }
           case 'scope_del':
           case 'scope_delete':
+            final childPattern = '${_escapeLike(row.scope)}:%';
             await txn.delete(
               'mirror_scopes',
-              where: 'id = ?',
-              whereArgs: <Object?>[row.scope],
+              where: r"id = ? OR id LIKE ? ESCAPE '\'",
+              whereArgs: <Object?>[row.scope, childPattern],
             );
             await txn.delete(
               'mirror_entries',
-              where: 'scope = ?',
-              whereArgs: <Object?>[row.scope],
+              where: r"scope = ? OR scope LIKE ? ESCAPE '\'",
+              whereArgs: <Object?>[row.scope, childPattern],
             );
             await txn.delete(
               'mirror_records',
-              where: 'scope = ?',
-              whereArgs: <Object?>[row.scope],
+              where: r"scope = ? OR scope LIKE ? ESCAPE '\'",
+              whereArgs: <Object?>[row.scope, childPattern],
             );
           default:
             break;
         }
       }
-      final nextSeq =
-          page.headSeq > latestSeq && page.rows.isEmpty ? page.headSeq : latestSeq;
-      await txn.update(
-        'mirror_meta',
-        <String, Object?>{
-          'head_seq': nextSeq,
-          'epoch': page.epoch,
-          'updated_ms': now,
-        },
-        where: 'id = 1',
-      );
+      final nextSeq = page.headSeq > latestSeq && page.rows.isEmpty
+          ? page.headSeq
+          : latestSeq;
+      await txn.update('mirror_meta', <String, Object?>{
+        'head_seq': nextSeq,
+        'epoch': page.epoch,
+        'updated_ms': now,
+      }, where: 'id = 1');
     });
     return (
       needsFullRefresh: epochChanged,
@@ -475,18 +456,14 @@ class PouchMirrorDb {
   ) async {
     final parsed = PouchScope.tryParse(scopeId);
     if (parsed == null) return;
-    await txn.insert(
-      'mirror_scopes',
-      <String, Object?>{
-        'id': parsed.id,
-        'isolation': parsed.isolation.wire,
-        'domain': parsed.domain,
-        'owner_id': parsed.ownerId,
-        'parent': parsed.parentId,
-        'created_ms': atMs,
-      },
-      conflictAlgorithm: ConflictAlgorithm.ignore,
-    );
+    await txn.insert('mirror_scopes', <String, Object?>{
+      'id': parsed.id,
+      'isolation': parsed.isolation.wire,
+      'domain': parsed.domain,
+      'owner_id': parsed.ownerId,
+      'parent': parsed.parentId,
+      'created_ms': atMs,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 
   static (String, String)? _splitRecordTarget(String target) {
@@ -503,8 +480,8 @@ class PouchMirrorDb {
     final where = <String>[];
     final args = <Object?>[];
     if (prefix != null && prefix.isNotEmpty) {
-      where.add('id LIKE ?');
-      args.add('$prefix%');
+      where.add(r"id LIKE ? ESCAPE '\'");
+      args.add('${_escapeLike(prefix)}%');
     }
     if (domain != null && domain.isNotEmpty) {
       where.add('domain = ?');
@@ -537,6 +514,7 @@ class PouchMirrorDb {
     int limit = 2000,
   }) async {
     final norm = prefix.trim().replaceAll(RegExp(r'^/+|/+$'), '');
+    final escaped = _escapeLike(norm);
     final rows = norm.isEmpty
         ? await _db.query(
             'mirror_entries',
@@ -547,8 +525,8 @@ class PouchMirrorDb {
           )
         : await _db.query(
             'mirror_entries',
-            where: 'scope = ? AND (path = ? OR path LIKE ?)',
-            whereArgs: <Object?>[scopeId, norm, '$norm/%'],
+            where: r"scope = ? AND (path = ? OR path LIKE ? ESCAPE '\')",
+            whereArgs: <Object?>[scopeId, norm, '$escaped/%'],
             orderBy: 'path ASC',
             limit: limit,
           );
@@ -614,7 +592,8 @@ class PouchMirrorDb {
               : 'pouch://$pouchId/${r['scope']}/${r['path']}',
           sourceKind: 'entry',
           scope: r['scope'] as String? ?? '',
-          domain: PouchScope.tryParse(r['scope'] as String? ?? '')?.domain ?? '',
+          domain:
+              PouchScope.tryParse(r['scope'] as String? ?? '')?.domain ?? '',
           pathOrKey: r['path'] as String? ?? '',
           kind: r['kind'] as String? ?? 'file',
           status: '',
@@ -632,7 +611,8 @@ class PouchMirrorDb {
               'pouch://$pouchId/${r['scope']}/records/${r['collection']}/${r['record_id']}',
           sourceKind: 'record',
           scope: r['scope'] as String? ?? '',
-          domain: PouchScope.tryParse(r['scope'] as String? ?? '')?.domain ?? '',
+          domain:
+              PouchScope.tryParse(r['scope'] as String? ?? '')?.domain ?? '',
           pathOrKey: '${r['collection']}/${r['record_id']}',
           kind: r['collection'] as String? ?? 'record',
           status: r['status'] as String? ?? '',
@@ -692,19 +672,19 @@ class PouchMirrorDb {
   }
 
   static StoreEntry _entryFromRow(Map<String, Object?> r) => StoreEntry(
-        path: r['path'] as String? ?? '',
-        size: (r['size'] as num?)?.toInt() ?? 0,
-        sha256: r['sha256'] as String? ?? '',
-        mtimeMs: (r['mtime_ms'] as num?)?.toInt() ?? 0,
-        kind: r['kind'] as String? ?? 'file',
-        pouchClass: PouchClass.parse(r['class'] as String?),
-        title: r['title'] as String? ?? '',
-        mime: r['mime'] as String? ?? '',
-        version: (r['version'] as num?)?.toInt() ?? 0,
-        author: r['author'] as String? ?? '',
-        uri: r['uri'] as String? ?? '',
-        metaJson: _decodeMap(r['meta_json'] as String?),
-      );
+    path: r['path'] as String? ?? '',
+    size: (r['size'] as num?)?.toInt() ?? 0,
+    sha256: r['sha256'] as String? ?? '',
+    mtimeMs: (r['mtime_ms'] as num?)?.toInt() ?? 0,
+    kind: r['kind'] as String? ?? 'file',
+    pouchClass: PouchClass.parse(r['class'] as String?),
+    title: r['title'] as String? ?? '',
+    mime: r['mime'] as String? ?? '',
+    version: (r['version'] as num?)?.toInt() ?? 0,
+    author: r['author'] as String? ?? '',
+    uri: r['uri'] as String? ?? '',
+    metaJson: _decodeMap(r['meta_json'] as String?),
+  );
 
   static Map<String, dynamic>? _decodeMap(String? raw) {
     if (raw == null || raw.isEmpty) return null;
@@ -725,3 +705,6 @@ class PouchMirrorDb {
     }
   }
 }
+
+String _escapeLike(String raw) =>
+    raw.replaceAll(r'\', r'\\').replaceAll('%', r'\%').replaceAll('_', r'\_');
