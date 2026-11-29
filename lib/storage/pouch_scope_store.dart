@@ -303,7 +303,11 @@ class HubPouchScopeTransport
       ),
     );
     final normPrefix = (prefix ?? '').trim().replaceAll(RegExp(r'^/+|/+$'), '');
-    return _recallHitsToSearchRows(hits, prefix: normPrefix);
+    return _recallHitsToSearchRows(
+      hits,
+      prefix: normPrefix,
+      scopeId: scope.id,
+    );
   }
 
   @override
@@ -846,10 +850,14 @@ List<PouchRecallHit> _recallHitsOf(Map<String, dynamic> data) {
 List<Map<String, dynamic>> _recallHitsToSearchRows(
   List<PouchRecallHit> hits, {
   String prefix = '',
+  String scopeId = '',
 }) {
   final out = <Map<String, dynamic>>[];
   for (final hit in hits) {
     if (hit.isRecord) continue;
+    // recall 的 scope 过滤本身含子 scope；单 scope 搜索必须在这里收紧，
+    // 否则命中的 path 会被拿回当前 scope 打开。
+    if (scopeId.isNotEmpty && hit.scope != scopeId) continue;
     final path = hit.pathOrKey;
     if (prefix.isNotEmpty &&
         path != prefix &&
@@ -858,6 +866,7 @@ List<Map<String, dynamic>> _recallHitsToSearchRows(
     }
     out.add(<String, dynamic>{
       'path': path,
+      'scope': hit.scope,
       'uri': hit.uri,
       'title': hit.title,
       'kind': hit.kind.isEmpty ? 'file' : hit.kind,
@@ -931,7 +940,11 @@ class LocalPouchSocketTransport
       ),
     );
     final normPrefix = (prefix ?? '').trim().replaceAll(RegExp(r'^/+|/+$'), '');
-    return _recallHitsToSearchRows(hits, prefix: normPrefix);
+    return _recallHitsToSearchRows(
+      hits,
+      prefix: normPrefix,
+      scopeId: scope.id,
+    );
   }
 
   @override
@@ -1692,7 +1705,8 @@ class PouchScopeStore {
         );
         return <StoreEntry>[
           for (final row in rows)
-            if ((row['path'] as String? ?? '').trim().isNotEmpty)
+            if ((row['path'] as String? ?? '').trim().isNotEmpty &&
+                ((row['scope'] as String?) ?? scope.id) == scope.id)
               StoreEntry.fromJson(row),
         ];
       } on StoreException catch (e) {

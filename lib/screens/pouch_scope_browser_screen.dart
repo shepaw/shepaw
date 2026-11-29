@@ -533,7 +533,10 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
   /// 点文件：交给 [StoreOpenService]（图片/文本直接预览，其余物化后系统打开）。
   Future<void> _openFile(PouchScope scope, StoreEntry entry) async {
     final store = await _store();
-    final uri = store.uriFor(scope, entry.path).format();
+    // 召回命中可能带自己的 uri；优先用它，避免把子 scope 的文件当父 scope 打开。
+    final uri = entry.uri.isNotEmpty
+        ? entry.uri
+        : store.uriFor(scope, entry.path).format();
     if (!mounted) return;
     await StoreOpenService.instance.openStoreUri(context, uri);
   }
