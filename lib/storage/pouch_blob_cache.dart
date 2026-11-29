@@ -20,6 +20,7 @@ class PouchBlobCache {
     required this.rootDir,
     this.maxBytes = defaultMaxBytes,
     this.verifyOnRead = true,
+    this.tempFileTtl = const Duration(hours: 1),
   });
 
   /// 默认 256 MiB 磁盘缓存上限。
@@ -28,6 +29,8 @@ class PouchBlobCache {
   final Directory rootDir;
   final int maxBytes;
   final bool verifyOnRead;
+  final Duration tempFileTtl;
+  int? _estimatedBytes;
 
   Directory get blobsDir => Directory(p.join(rootDir.path, 'blobs'));
 
@@ -91,12 +94,24 @@ class PouchBlobCache {
       '${target.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
     );
     await tmp.writeAsBytes(bytes, flush: false);
+    var installed = false;
     try {
       await tmp.rename(target.path);
+      installed = true;
     } catch (_) {
       await _deleteQuietly(tmp);
     }
-    await evictIfNeeded();
+    if (!installed) {
+      _estimatedBytes = null;
+      await evictIfNeeded();
+      return actual;
+    }
+    final estimated = _estimatedBytes;
+    if (estimated == null || estimated + bytes.length > maxBytes) {
+      await evictIfNeeded();
+    } else {
+      _estimatedBytes = estimated + bytes.length;
+    }
     return actual;
   }
 
@@ -123,6 +138,7 @@ class PouchBlobCache {
         count++;
       } catch (_) {}
     }
+    _estimatedBytes = totalBytes;
     return (bytes: totalBytes, count: count);
   }
 
@@ -136,9 +152,14 @@ class PouchBlobCache {
       if (entity is! File) continue;
       final name = p.basename(entity.path);
       if (!isValidSha256(name)) {
-        // 清理滞留的临时文件
+        // 只清理已经过期的临时文件；并发 put 可能正往刚创建的 .tmp 写。
         if (name.contains('.tmp.')) {
-          await _deleteQuietly(entity);
+          try {
+            final stat = await entity.stat();
+            if (DateTime.now().difference(stat.modified) > tempFileTtl) {
+              await _deleteQuietly(entity);
+            }
+          } catch (_) {}
         }
         continue;
       }
@@ -148,6 +169,7 @@ class PouchBlobCache {
         total += st.size;
       } catch (_) {}
     }
+    _estimatedBytes = total;
     if (total <= maxBytes) return 0;
     items.sort((a, b) {
       final byTime = a.mtime.compareTo(b.mtime);
@@ -161,6 +183,7 @@ class PouchBlobCache {
       total -= item.size;
       removed++;
     }
+    _estimatedBytes = total;
     return removed;
   }
 
@@ -169,6 +192,7 @@ class PouchBlobCache {
     if (await blobsDir.exists()) {
       await blobsDir.delete(recursive: true);
     }
+    _estimatedBytes = null;
   }
 
   Future<void> _deleteQuietly(File file) async {

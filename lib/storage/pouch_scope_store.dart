@@ -299,6 +299,7 @@ class HubPouchScopeTransport
       query: PouchRecallQuery(
         query: query,
         scope: scope.id,
+        exactScope: true,
         limit: limit,
       ),
     );
@@ -936,6 +937,7 @@ class LocalPouchSocketTransport
       query: PouchRecallQuery(
         query: query,
         scope: scope.id,
+        exactScope: true,
         limit: limit,
       ),
     );
@@ -1445,6 +1447,8 @@ class PouchScopeStore {
       transport is PouchV4Transport ? transport as PouchV4Transport : null;
 
   bool _searchOpUnsupported = false;
+  Future<({int appliedRows, int headSeq, bool epochReset})>?
+      _mirrorSyncInFlight;
 
   final Map<String, ({List<StoreEntry> files, int atMs})> _fallbackSearchLists =
       <String, ({List<StoreEntry> files, int atMs})>{};
@@ -2007,6 +2011,21 @@ class PouchScopeStore {
     int pageLimit = 500,
     int maxPages = 50,
   }) async {
+    final running = _mirrorSyncInFlight;
+    if (running != null) return running;
+    final task = _syncMirrorInner(pageLimit: pageLimit, maxPages: maxPages);
+    _mirrorSyncInFlight = task;
+    return task.whenComplete(() {
+      if (identical(_mirrorSyncInFlight, task)) {
+        _mirrorSyncInFlight = null;
+      }
+    });
+  }
+
+  Future<({int appliedRows, int headSeq, bool epochReset})> _syncMirrorInner({
+    required int pageLimit,
+    required int maxPages,
+  }) async {
     final mirror = mirrorDb;
     final v4 = _v4;
     if (mirror == null || v4 == null) {
@@ -2038,11 +2057,40 @@ class PouchScopeStore {
         break;
       }
     }
+    await _hydrateMirrorRecords(mirror, v4);
     return (
       appliedRows: totalApplied,
       headSeq: state.headSeq,
       epochReset: epochReset,
     );
+  }
+
+  Future<void> _hydrateMirrorRecords(
+    PouchMirrorDb mirror,
+    PouchV4Transport v4,
+  ) async {
+    final pending = await mirror.recordsNeedingHydration();
+    for (final item in pending) {
+      final scope = PouchScope.tryParse(item.scope);
+      if (scope == null) continue;
+      try {
+        final record = await v4.recordGet(
+          pouchId: pouchId,
+          scope: scope,
+          collection: item.collection,
+          recordId: item.recordId,
+        );
+        if (record != null) {
+          await mirror.cacheRecords(
+            item.scope,
+            item.collection,
+            <PouchRecord>[record],
+          );
+        }
+      } on StoreException {
+        // 保持空壳，下一次 syncMirror 会继续尝试回源。
+      }
+    }
   }
 
   /// 这只袋子里某个 scope 的地址。

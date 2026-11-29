@@ -41,6 +41,8 @@ bool isValidPouchDomain(String value) =>
 /// 通用 ID 段校验（与 Rust `is_id` 对齐；不再保留 `shared`/`member` 等旧关键字）。
 bool isValidPouchScopeId(String value) =>
     value.isNotEmpty &&
+    value != '.' &&
+    value != '..' &&
     value.length <= maxPouchIdBytes &&
     _idPattern.hasMatch(value);
 

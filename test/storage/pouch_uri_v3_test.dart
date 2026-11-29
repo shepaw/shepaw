@@ -90,6 +90,8 @@ void main() {
     expect(isValidPouchScopeId('a95b5782-4d50-45d2-83e1-8e40954d1239'), isTrue);
     expect(isValidPouchScopeId('pouch-a'), isTrue);
     expect(isValidPouchScopeId(''), isFalse);
+    expect(isValidPouchScopeId('.'), isFalse);
+    expect(isValidPouchScopeId('..'), isFalse);
     expect(isValidPouchScopeId('a b'), isFalse);
     expect(isValidPouchScopeId('a/b'), isFalse);
     expect(PouchScope.tryParse('group:g1'), isNotNull);

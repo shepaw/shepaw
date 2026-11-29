@@ -73,4 +73,25 @@ void main() {
     expect(st.bytes, 100);
     expect(st.count, 2);
   });
+
+  test('淘汰扫描不会删除并发写入中的新 .tmp 文件', () async {
+    final cache = PouchBlobCache(
+      rootDir: tempDir,
+      maxBytes: 1024,
+      tempFileTtl: const Duration(minutes: 10),
+    );
+    await cache.blobsDir.create(recursive: true);
+    final active = File(p.join(cache.blobsDir.path, 'active.tmp.123'));
+    final stale = File(p.join(cache.blobsDir.path, 'stale.tmp.122'));
+    await active.writeAsBytes([1, 2, 3]);
+    await stale.writeAsBytes([4, 5, 6]);
+    await stale.setLastModified(
+      DateTime.now().subtract(const Duration(hours: 1)),
+    );
+
+    await cache.evictIfNeeded();
+
+    expect(await active.exists(), isTrue);
+    expect(await stale.exists(), isFalse);
+  });
 }

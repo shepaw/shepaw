@@ -420,11 +420,11 @@ class MemoryScopeTransport implements PouchScopeTransport, PouchV4Transport {
       if (q.isNotEmpty && !text.contains(q)) continue;
       hits.add(PouchRecallHit(
         uri:
-            'pouch://$pouchId/${rec.scope}/records/${rec.collection}/${rec.recordId}',
+            'pouch://$pouchId/${rec.scope}/data/${rec.collection}/${rec.recordId}?source=record',
         sourceKind: 'record',
         scope: rec.scope,
         domain: PouchScope.tryParse(rec.scope)?.domain ?? '',
-        pathOrKey: '${rec.collection}/${rec.recordId}',
+        pathOrKey: 'data/${rec.collection}/${rec.recordId}',
         kind: rec.collection,
         status: rec.status,
         title: rec.title,

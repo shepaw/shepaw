@@ -324,13 +324,27 @@ class AppBootstrap {
   }
 
   /// 后台消费 Hub 的 `changes.pull` 追平本地只读元数据镜像（`mirror.sqlite`）。
+  static Future<void>? _pouchMirrorSyncInFlight;
+
   static Future<void> _syncPouchMirrorInBackground() async {
-    try {
-      final store = await StoreService.instance.scopeStoreOrNull();
-      if (store != null) {
-        await store.syncMirror();
+    final running = _pouchMirrorSyncInFlight;
+    if (running != null) return running;
+    late final Future<void> task;
+    task = () async {
+      try {
+        final store = await StoreService.instance.scopeStoreOrNull();
+        if (store != null) {
+          await store.syncMirror();
+        }
+      } catch (_) {
+      } finally {
+        if (identical(_pouchMirrorSyncInFlight, task)) {
+          _pouchMirrorSyncInFlight = null;
+        }
       }
-    } catch (_) {}
+    }();
+    _pouchMirrorSyncInFlight = task;
+    return task;
   }
 
   /// 通讯录目录预热。

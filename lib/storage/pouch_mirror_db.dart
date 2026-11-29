@@ -16,7 +16,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'pouch_scope.dart';
-import 'pouch_types.dart';
+import 'store_protocol.dart';
 
 class PouchMirrorState {
   const PouchMirrorState({
@@ -329,9 +329,11 @@ class PouchMirrorDb {
         current.epoch != _unsetEpoch && current.epoch != page.epoch;
     if (epochChanged) {
       await resetForEpoch(page.epoch);
+      return (needsFullRefresh: true, appliedRows: 0, headSeq: 0);
     }
 
-    var latestSeq = epochChanged ? 0 : current.headSeq;
+    var latestSeq = current.headSeq;
+    var nextSeq = current.headSeq;
     final now = DateTime.now().millisecondsSinceEpoch;
     await _db.transaction((txn) async {
       for (final row in page.rows) {
@@ -363,7 +365,11 @@ class PouchMirrorDb {
                 row.atMs,
                 row.version,
                 row.author,
-                'pouch://$pouchId/${row.scope}/${row.target}',
+                PouchV2Uri(
+                  pouchId: pouchId,
+                  scope: row.scope,
+                  path: row.target,
+                ).format(),
               ],
             );
           case 'entry_del':
@@ -411,6 +417,8 @@ class PouchMirrorDb {
                 whereArgs: <Object?>[row.scope, parts.$1, parts.$2],
               );
             }
+          case 'scope_put':
+            await _ensureScopeRow(txn, row.scope, row.atMs);
           case 'scope_del':
           case 'scope_delete':
             final childPattern = '${_escapeLike(row.scope)}:%';
@@ -433,7 +441,7 @@ class PouchMirrorDb {
             break;
         }
       }
-      final nextSeq = page.headSeq > latestSeq && page.rows.isEmpty
+      nextSeq = page.headSeq > latestSeq && page.rows.isEmpty
           ? page.headSeq
           : latestSeq;
       await txn.update('mirror_meta', <String, Object?>{
@@ -443,9 +451,9 @@ class PouchMirrorDb {
       }, where: 'id = 1');
     });
     return (
-      needsFullRefresh: epochChanged,
+      needsFullRefresh: false,
       appliedRows: page.rows.length,
-      headSeq: latestSeq,
+      headSeq: nextSeq,
     );
   }
 
@@ -607,13 +615,21 @@ class PouchMirrorDb {
         ),
       for (final r in recordRows)
         PouchRecallHit(
-          uri:
-              'pouch://$pouchId/${r['scope']}/records/${r['collection']}/${r['record_id']}',
+          uri: _recordRecallUri(
+            pouchId,
+            r['scope'] as String? ?? '',
+            r['collection'] as String? ?? '',
+            r['record_id'] as String? ?? '',
+          ),
           sourceKind: 'record',
           scope: r['scope'] as String? ?? '',
           domain:
               PouchScope.tryParse(r['scope'] as String? ?? '')?.domain ?? '',
-          pathOrKey: '${r['collection']}/${r['record_id']}',
+          pathOrKey: _recordAclPath(
+            r['scope'] as String? ?? '',
+            r['collection'] as String? ?? '',
+            r['record_id'] as String? ?? '',
+          ),
           kind: r['collection'] as String? ?? 'record',
           status: r['status'] as String? ?? '',
           title: (r['title'] as String? ?? '').isNotEmpty
@@ -628,6 +644,51 @@ class PouchMirrorDb {
 
     if (hits.length > limit) return hits.sublist(0, limit);
     return hits;
+  }
+
+  /// `record_put` 增量只有版本和 blob 引用；后续由 Store 回源补拉完整正文。
+  Future<List<({String scope, String collection, String recordId})>>
+      recordsNeedingHydration({int limit = 200}) async {
+    final rows = await _db.query(
+      'mirror_records',
+      columns: <String>['scope', 'collection', 'record_id'],
+      where: "status = '' AND title = '' AND body_json = '{}'",
+      orderBy: 'updated_ms ASC',
+      limit: limit,
+    );
+    return <({String scope, String collection, String recordId})>[
+      for (final row in rows)
+        (
+          scope: row['scope'] as String? ?? '',
+          collection: row['collection'] as String? ?? '',
+          recordId: row['record_id'] as String? ?? '',
+        ),
+    ];
+  }
+
+  static String _recordAclPath(
+    String scopeId,
+    String collection,
+    String recordId,
+  ) {
+    final scope = PouchScope.tryParse(scopeId);
+    return scope?.isolation == PouchIsolation.sandbox
+        ? 'data/$collection/$recordId'
+        : '$collection/$recordId';
+  }
+
+  static String _recordRecallUri(
+    String pouchId,
+    String scopeId,
+    String collection,
+    String recordId,
+  ) {
+    final base = PouchV2Uri(
+      pouchId: pouchId,
+      scope: scopeId,
+      path: _recordAclPath(scopeId, collection, recordId),
+    ).format();
+    return '$base?source=record';
   }
 
   /// 离线只读查询已缓存的结构化记录。

@@ -334,6 +334,7 @@ class PouchRecallQuery {
   const PouchRecallQuery({
     this.query,
     this.scope,
+    this.exactScope = false,
     this.domain,
     this.kind,
     this.status,
@@ -346,6 +347,7 @@ class PouchRecallQuery {
 
   final String? query;
   final String? scope;
+  final bool exactScope;
   final String? domain;
   final String? kind;
   final String? status;
@@ -358,6 +360,7 @@ class PouchRecallQuery {
   Map<String, dynamic> toFrameFields() => <String, dynamic>{
         if (query != null && query!.trim().isNotEmpty) 'q': query!.trim(),
         if (scope != null && scope!.isNotEmpty) 'scope': scope,
+        if (exactScope) 'exact_scope': true,
         if (domain != null && domain!.isNotEmpty) 'domain': domain,
         if (kind != null && kind!.isNotEmpty) 'kind': kind,
         if (status != null && status!.isNotEmpty) 'status': status,

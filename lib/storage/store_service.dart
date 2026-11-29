@@ -145,9 +145,14 @@ class StoreService {
   PouchScopeStore? _cachedScopeStore;
   String? _cachedScopeKey;
   PouchMirrorDb? _cachedMirrorDb;
+  int _scopeCacheGeneration = 0;
+  Future<({PouchBlobCache? cache, PouchMirrorDb? mirror})>?
+      _openingScopeHelpers;
+  String? _openingScopePouchId;
 
   /// 换袋子后丢掉上一只的 scope 通道与只读镜像连接，下次按新的登录态再建。
   void resetScopeCache() {
+    _scopeCacheGeneration++;
     _cachedScopeStore = null;
     _cachedScopeKey = null;
     final mirror = _cachedMirrorDb;
@@ -160,6 +165,28 @@ class StoreService {
   Future<({PouchBlobCache? cache, PouchMirrorDb? mirror})> _openLocalV4Helpers(
     String pouchId,
   ) async {
+    final pending = _openingScopeHelpers;
+    if (pending != null) {
+      if (_openingScopePouchId == pouchId) return pending;
+      try {
+        await pending;
+      } catch (_) {}
+    }
+    final generation = _scopeCacheGeneration;
+    late final Future<({PouchBlobCache? cache, PouchMirrorDb? mirror})> task;
+    task = _openLocalV4HelpersNow(pouchId, generation).whenComplete(() {
+      if (identical(_openingScopeHelpers, task)) {
+        _openingScopeHelpers = null;
+        _openingScopePouchId = null;
+      }
+    });
+    _openingScopeHelpers = task;
+    _openingScopePouchId = pouchId;
+    return task;
+  }
+
+  Future<({PouchBlobCache? cache, PouchMirrorDb? mirror})>
+      _openLocalV4HelpersNow(String pouchId, int generation) async {
     try {
       final docs = await AppPaths.documents();
       final pouchDir = Directory(p.join(docs.path, 'shepaw', 'pouches', pouchId));
@@ -168,6 +195,14 @@ class StoreService {
         rootDir: pouchDir,
         pouchId: pouchId,
       );
+      if (generation != _scopeCacheGeneration) {
+        await mirror.close();
+        return (cache: cache, mirror: null);
+      }
+      final previous = _cachedMirrorDb;
+      if (previous != null && !identical(previous, mirror)) {
+        await previous.close();
+      }
       _cachedMirrorDb = mirror;
       return (cache: cache, mirror: mirror);
     } catch (_) {
@@ -194,6 +229,7 @@ class StoreService {
   Future<PouchScopeStore> scopeStore() async {
     final override = scopeStoreOverride;
     if (override != null) return override;
+    final generation = _scopeCacheGeneration;
     final session = await PouchSessionStore.readActive();
     if (session != null && session.hostPeerId.isNotEmpty) {
       final key = '${session.pouchId}|${session.hostPeerId}';
@@ -209,8 +245,10 @@ class StoreService {
         blobCache: helpers.cache,
         mirrorDb: helpers.mirror,
       );
-      _cachedScopeStore = store;
-      _cachedScopeKey = key;
+      if (generation == _scopeCacheGeneration) {
+        _cachedScopeStore = store;
+        _cachedScopeKey = key;
+      }
       return store;
     }
     final local = await _localPouchEndpoint();
@@ -228,8 +266,10 @@ class StoreService {
         blobCache: helpers.cache,
         mirrorDb: helpers.mirror,
       );
-      _cachedScopeStore = store;
-      _cachedScopeKey = key;
+      if (generation == _scopeCacheGeneration) {
+        _cachedScopeStore = store;
+        _cachedScopeKey = key;
+      }
       return store;
     }
     throw StoreException(StoreError.notPaired, '还没有登录袋子');

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -10,6 +11,26 @@ import 'package:shepaw/storage/pouch_scope_store.dart';
 import 'package:shepaw/storage/store_protocol.dart';
 
 import 'memory_scope_transport.dart';
+
+class _BlockingChangesTransport extends MemoryScopeTransport {
+  final gate = Completer<void>();
+  int calls = 0;
+
+  @override
+  Future<PouchChangesPage> changesPull({
+    required String pouchId,
+    int sinceSeq = 0,
+    int limit = 500,
+  }) async {
+    calls++;
+    await gate.future;
+    return super.changesPull(
+      pouchId: pouchId,
+      sinceSeq: sinceSeq,
+      limit: limit,
+    );
+  }
+}
 
 class _OfflineWrapperTransport
     implements PouchScopeTransport, PouchV4Transport {
@@ -330,9 +351,10 @@ void main() {
     expect(syncRes.appliedRows, 2);
     expect(syncRes.headSeq, 2);
     expect(syncRes.epochReset, isFalse);
+    final hydrated = await mirror.queryRecords('app:com.shepaw.slip', 'slips');
+    expect(hydrated.single.title, '周报汇总');
+    expect((hydrated.single.bodyJson as Map)['id'], 'sl_1');
 
-    // 顺手拉一次 recordQuery 把完整标题与 body 写进 mirror
-    await store.recordQuery(PouchScope.slipApp, 'slips');
     final meta = await store.meta(PouchScope.files, 'docs/readme.md');
     expect(meta, isNotNull);
 
@@ -363,6 +385,22 @@ void main() {
       const PouchRecallQuery(query: 'readme'),
     );
     expect(fileHits.map((h) => h.pathOrKey), contains('docs/readme.md'));
+  });
+
+  test('syncMirror 并发进入时共用一个同步任务', () async {
+    final mem = _BlockingChangesTransport();
+    final store = PouchScopeStore(
+      transport: mem,
+      pouchId: 'pouch-1',
+      mirrorDb: mirror,
+    );
+
+    final first = store.syncMirror();
+    final second = store.syncMirror();
+    mem.gate.complete();
+    await Future.wait(<Future<Object?>>[first, second]);
+
+    expect(mem.calls, 1);
   });
 
   test('服务端 epoch 漂移时自动重置镜像并重新同步', () async {
@@ -435,6 +473,90 @@ void main() {
     expect((await mirror.listEntries('files')).map((e) => e.path), [
       'fresh.md',
     ]);
+  });
+
+  test('epoch 重置不把旧 sinceSeq 或新 headSeq 写回重置后的镜像', () async {
+    await mirror.cacheEntries('files', <StoreEntry>[
+      StoreEntry(path: 'old.txt', size: 1, sha256: '', mtimeMs: 1),
+    ]);
+    final initial = await mirror.applyChanges(
+      const PouchChangesPage(rows: <PouchChangeRow>[], headSeq: 500, epoch: 1),
+    );
+    expect(initial.headSeq, 500);
+
+    // 恢复后的新袋子只有 300 个变更，旧游标 500 会拉到空页；此刻必须停在
+    // 新 epoch 的 sinceSeq=0，由 sync 从头补齐，不能让 300 覆盖进去。
+    final reset = await mirror.applyChanges(
+      const PouchChangesPage(rows: <PouchChangeRow>[], headSeq: 300, epoch: 2),
+    );
+    expect(reset.needsFullRefresh, isTrue);
+    expect(reset.appliedRows, 0);
+    expect(reset.headSeq, 0);
+    final state = await mirror.readState();
+    expect(state.epoch, 2);
+    expect(state.headSeq, 0);
+    expect(await mirror.listEntries('files'), isEmpty);
+  });
+
+  test('scope_put 增量会立即建立离线 Scope 占位', () async {
+    final result = await mirror.applyChanges(
+      const PouchChangesPage(
+        rows: <PouchChangeRow>[
+          PouchChangeRow(
+            seq: 1,
+            txId: 'tx-scope',
+            op: 'scope_put',
+            scope: 'agent:a1',
+            target: '',
+            version: 1,
+            atMs: 1,
+            author: 'hub',
+          ),
+        ],
+        headSeq: 1,
+        epoch: 1,
+      ),
+    );
+    expect(result.needsFullRefresh, isFalse);
+    expect(result.headSeq, 1);
+    expect((await mirror.listScopes()).map((scope) => scope.id), ['agent:a1']);
+  });
+
+  test('增量镜像与离线记录 URI 使用 Rust 一致的 percent-encoding 和 ACL 路径', () async {
+    final mem = MemoryScopeTransport();
+    final store = PouchScopeStore(
+      transport: mem,
+      pouchId: 'pouch-1',
+      mirrorDb: mirror,
+    );
+    await store.write(
+      PouchScope.files,
+      'docs/中文 备忘.md',
+      Uint8List.fromList(utf8.encode('encoded path')),
+    );
+    await store.recordPut(
+      PouchScope.slipApp,
+      'slips',
+      'sl_1',
+      <String, dynamic>{'title': '离线周报'},
+      title: '离线周报',
+    );
+    await store.syncMirror();
+
+    final entries = await mirror.listEntries('files');
+    expect(
+      entries.single.uri,
+      const PouchV2Uri(
+        pouchId: 'pouch-1',
+        scope: 'files',
+        path: 'docs/中文 备忘.md',
+      ).format(),
+    );
+    final hits = await mirror.searchOffline('离线周报');
+    final record = hits.singleWhere((hit) => hit.isRecord);
+    expect(record.pathOrKey, 'data/slips/sl_1');
+    expect(record.uri, endsWith('?source=record'));
+    expect(record.uri, contains('/data/slips/sl_1?source=record'));
   });
 
   test('scope_del 会删除整棵子 scope，不留离线陈旧数据', () async {
