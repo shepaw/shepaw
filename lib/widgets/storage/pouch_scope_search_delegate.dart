@@ -26,6 +26,7 @@ class PouchScopeSearchDelegate extends SearchDelegate<PouchSearchSelection?> {
     required this.nameOf,
     this.globalRecall,
     this.scopeLabel,
+    this.scopeLabelOf,
     bool initialGlobal = false,
   })  : _globalMode = initialGlobal && globalRecall != null,
         super(searchFieldLabel: hint);
@@ -37,6 +38,9 @@ class PouchScopeSearchDelegate extends SearchDelegate<PouchSearchSelection?> {
 
   /// 当前 Scope 的可读名称，用于切换条展示。
   final String? scopeLabel;
+
+  /// 全局召回命中行的 scope 名称；没有时回落到 scope 种类名。
+  final String Function(String scopeId)? scopeLabelOf;
 
   /// 列表里显示的名字（聊天附件用消息里的原名，其余用文件名）。
   final String Function(StoreEntry entry) nameOf;
@@ -181,9 +185,11 @@ class PouchScopeSearchDelegate extends SearchDelegate<PouchSearchSelection?> {
                             itemCount: hits.length,
                             itemBuilder: (context, index) {
                               final hit = hits[index];
-                              final scopeText =
-                                  PouchScope.tryParse(hit.scope)?.displayName ??
-                                      hit.scope;
+                              final scopeText = scopeLabelOf?.call(hit.scope) ??
+                                  PouchScope.tryParse(hit.scope)
+                                      ?.family
+                                      .label ??
+                                  hit.scope;
                               return ListTile(
                                 key: ValueKey<String>(
                                   'pouch-recall-${hit.uri}',

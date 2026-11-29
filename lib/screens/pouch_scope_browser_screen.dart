@@ -879,6 +879,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
       delegate: PouchScopeSearchDelegate(
         hint: l10n.storage_browserSearchHint,
         scopeLabel: _scopeTitle(scope),
+        scopeLabelOf: _scopeLabelForId,
         nameOf: (entry) => _fileName(l10n, scope, entry),
         search: (query) => _searchScope(scope, query),
         globalRecall: widget.lockToInitialScope
@@ -932,8 +933,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
       }
     } catch (_) {}
     if (!mounted) return;
-    final scopeTitle =
-        PouchScope.tryParse(hit.scope)?.displayName ?? hit.scope;
+    final scopeTitle = _scopeLabelForId(hit.scope);
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -960,6 +960,15 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
         ],
       ),
     );
+  }
+
+  /// 全局召回结果里的 scope 名称：优先用已解析的标签，缺失时只显示种类名。
+  String _scopeLabelForId(String id) {
+    final scope = PouchScope.tryParse(id);
+    if (scope == null) return id;
+    final known = _scopeLabels[scope.id]?.title.trim();
+    if (known != null && known.isNotEmpty) return known;
+    return _scopeTitle(scope);
   }
 
   Future<List<StoreEntry>> _searchScope(
