@@ -11,7 +11,8 @@ import 'package:shepaw/storage/store_protocol.dart';
 
 import 'memory_scope_transport.dart';
 
-class _OfflineWrapperTransport implements PouchScopeTransport, PouchV4Transport {
+class _OfflineWrapperTransport
+    implements PouchScopeTransport, PouchV4Transport {
   _OfflineWrapperTransport(this.inner);
 
   final MemoryScopeTransport inner;
@@ -247,7 +248,11 @@ class _OfflineWrapperTransport implements PouchScopeTransport, PouchV4Transport 
     int limit = 500,
   }) {
     _check();
-    return inner.changesPull(pouchId: pouchId, sinceSeq: sinceSeq, limit: limit);
+    return inner.changesPull(
+      pouchId: pouchId,
+      sinceSeq: sinceSeq,
+      limit: limit,
+    );
   }
 
   @override
@@ -275,7 +280,11 @@ class _OfflineWrapperTransport implements PouchScopeTransport, PouchV4Transport 
     required int chunkIndex,
   }) {
     _check();
-    return inner.recallChunk(pouchId: pouchId, uri: uri, chunkIndex: chunkIndex);
+    return inner.recallChunk(
+      pouchId: pouchId,
+      uri: uri,
+      chunkIndex: chunkIndex,
+    );
   }
 }
 
@@ -333,7 +342,10 @@ void main() {
     // 1. 离线列出 files 根与子目录
     final rootChildren = await store.listChildren(PouchScope.files);
     expect(rootChildren.map((e) => e.path), contains('docs'));
-    final docChildren = await store.listChildren(PouchScope.files, path: 'docs');
+    final docChildren = await store.listChildren(
+      PouchScope.files,
+      path: 'docs',
+    );
     expect(docChildren.map((e) => e.path), ['docs/readme.md']);
 
     // 2. 离线读已缓存 sha256 blob 直接命中磁盘缓存
@@ -347,8 +359,9 @@ void main() {
     // 3. 离线跨 Scope 搜索命中文件与玉简记录
     final hits = await store.recallSearch(const PouchRecallQuery(query: '周报'));
     expect(hits.map((h) => h.title), contains('周报汇总'));
-    final fileHits =
-        await store.recallSearch(const PouchRecallQuery(query: 'readme'));
+    final fileHits = await store.recallSearch(
+      const PouchRecallQuery(query: 'readme'),
+    );
     expect(fileHits.map((h) => h.pathOrKey), contains('docs/readme.md'));
   });
 
@@ -419,6 +432,121 @@ void main() {
     );
     final res = await store.syncMirror();
     expect(res.epochReset, isTrue);
-    expect((await mirror.listEntries('files')).map((e) => e.path), ['fresh.md']);
+    expect((await mirror.listEntries('files')).map((e) => e.path), [
+      'fresh.md',
+    ]);
+  });
+
+  test('scope_del 会删除整棵子 scope，不留离线陈旧数据', () async {
+    await mirror.cacheScopes(const <PouchScopeInfo>[
+      PouchScopeInfo(
+        id: 'group:g1',
+        isolation: 'workspace',
+        domain: 'group',
+        ownerId: 'g1',
+      ),
+      PouchScopeInfo(
+        id: 'group:g1:session:s1',
+        isolation: 'workspace',
+        domain: 'session',
+        ownerId: 's1',
+        parent: 'group:g1',
+      ),
+    ]);
+    await mirror.cacheEntries('group:g1', <StoreEntry>[
+      StoreEntry(path: 'shared/root.txt', size: 1, sha256: '', mtimeMs: 1),
+    ]);
+    await mirror.cacheEntries('group:g1:session:s1', <StoreEntry>[
+      StoreEntry(path: 'tasks/secret.txt', size: 1, sha256: '', mtimeMs: 2),
+    ]);
+    await mirror.cacheRecords('group:g1:session:s1', 'tasks', <PouchRecord>[
+      const PouchRecord(
+        scope: 'group:g1:session:s1',
+        collection: 'tasks',
+        recordId: 't1',
+        version: 1,
+        status: 'open',
+        title: '子会话任务',
+        sortKey: 1,
+        bodyJson: <String, dynamic>{'title': '子会话任务'},
+        createdMs: 1,
+        updatedMs: 1,
+        author: 'a1',
+      ),
+    ]);
+
+    final result = await mirror.applyChanges(
+      const PouchChangesPage(
+        rows: <PouchChangeRow>[
+          PouchChangeRow(
+            seq: 1,
+            txId: 'tx-delete',
+            op: 'scope_del',
+            scope: 'group:g1',
+            target: '',
+            version: 2,
+            atMs: 2,
+            author: 'hub',
+          ),
+        ],
+        headSeq: 1,
+        epoch: 1,
+      ),
+    );
+    expect(result.appliedRows, 1);
+    expect(await mirror.listScopes(), isEmpty);
+    expect(await mirror.listEntries('group:g1'), isEmpty);
+    expect(await mirror.listEntries('group:g1:session:s1'), isEmpty);
+    expect(await mirror.queryRecords('group:g1:session:s1', 'tasks'), isEmpty);
+  });
+
+  test('路径和 scope 前缀中的 _ 与 % 按字面匹配，不误删相邻缓存', () async {
+    await mirror.cacheScopes(const <PouchScopeInfo>[
+      PouchScopeInfo(
+        id: 'agent:a_1',
+        isolation: 'workspace',
+        domain: 'agent',
+        ownerId: 'a_1',
+      ),
+      PouchScopeInfo(
+        id: 'agent:aX1',
+        isolation: 'workspace',
+        domain: 'agent',
+        ownerId: 'aX1',
+      ),
+    ]);
+    await mirror.cacheEntries('files', <StoreEntry>[
+      StoreEntry(path: 'a_b/old.md', size: 1, sha256: '', mtimeMs: 1),
+      StoreEntry(path: 'aXb/neighbor.md', size: 1, sha256: '', mtimeMs: 1),
+      StoreEntry(path: 'a%b/percent.md', size: 1, sha256: '', mtimeMs: 1),
+      StoreEntry(
+          path: 'aAnythingB/neighbor.md', size: 1, sha256: '', mtimeMs: 1),
+    ]);
+
+    await mirror.cacheEntries(
+      'files',
+      <StoreEntry>[
+        StoreEntry(path: 'a_b/new.md', size: 1, sha256: '', mtimeMs: 2),
+      ],
+      prefix: 'a_b',
+      replaceRange: true,
+    );
+
+    expect(
+      (await mirror.listEntries('files')).map((e) => e.path),
+      containsAll(<String>[
+        'a_b/new.md',
+        'aXb/neighbor.md',
+        'a%b/percent.md',
+        'aAnythingB/neighbor.md',
+      ]),
+    );
+    expect(
+      (await mirror.listEntries('files', prefix: 'a_b')).map((e) => e.path),
+      ['a_b/new.md'],
+    );
+    expect((await mirror.listScopes(prefix: 'agent:a_1')).map((s) => s.id), [
+      'agent:a_1',
+    ]);
   });
 }
