@@ -30,6 +30,32 @@ const String kAppErrorClientUnsupported = 'E_CLIENT_UNSUPPORTED';
 const String kAppErrorSessionTokenKind = 'E_SESSION_TOKEN_KIND';
 const String kAppErrorPayloadTooLarge = 'E_PAYLOAD_TOO_LARGE';
 const String kAppErrorCapabilityUnsupported = 'E_CAPABILITY_UNSUPPORTED';
+const String kAppErrorPermissionDenied = 'E_PERMISSION_DENIED';
+const String kAppErrorPermissionMissing = 'E_PERMISSION_MISSING';
+const String kAppErrorApprovalRequired = 'E_APPROVAL_REQUIRED';
+const String kAppErrorAppNotInstalled = 'E_APP_NOT_INSTALLED';
+const String kAppErrorCacheTampered = 'E_CACHE_TAMPERED';
+const String kAppErrorSignatureInvalid = 'E_SIGNATURE_INVALID';
+const String kAppErrorDataMigrationMissing = 'E_DATA_MIGRATION_MISSING';
+
+/// P1-2 的管理 op：走已认证连接的 Principal + 主机签发的
+/// `approval_token`，**不**带 `preview_session_token` /
+/// `install_session_token`（D24 第 2 条）。`publish` / `submit` /
+/// `share` / `export` 也列进来，好让主机明确回「Phase 1 不支持」。
+const Set<String> kAppManagementOps = <String>{
+  'install',
+  'list',
+  'get',
+  'open',
+  'permission',
+  'uninstall',
+  'publish',
+  'submit',
+  'share',
+  'export',
+};
+
+bool appManagementOp(String op) => kAppManagementOps.contains(op);
 
 /// 帧族的四个 `type`。不要用字符串字面量到处比较，统一走这里。
 enum AppFrameType {
@@ -240,7 +266,13 @@ String? validateAppRequest(Map<String, dynamic> frame) {
       requestId.isEmpty) {
     return kAppErrorInputInvalid;
   }
-  if (appSessionTokenKind(frame) == null) {
+  if (appManagementOp(op)) {
+    // 管理 op 用 approval_token 授权，带任何一种应用会话令牌都是口径冲突
+    // （D24 第 2 条），主机也会回 E_SESSION_TOKEN_KIND。
+    if (appSessionTokenKind(frame) != null) {
+      return kAppErrorSessionTokenKind;
+    }
+  } else if (appSessionTokenKind(frame) == null) {
     return kAppErrorSessionTokenKind;
   }
   if (op == kAppEchoOp &&
@@ -303,6 +335,44 @@ Map<String, dynamic> buildAppErrorFrame({
       'op': op,
       'error': {'code': code, 'message': message},
       if (tokenKind != null && token != null) tokenKind.fieldName: token,
+    };
+
+/// 构造管理类 op 请求（P1-2）。`fields` 里放 op 自己的参数；
+/// `approvalToken` 只给需要主机确认门的 op（commit / permission / uninstall）。
+Map<String, dynamic> buildAppManagementRequest({
+  required String requestId,
+  required String op,
+  Map<String, Object?> fields = const <String, Object?>{},
+  String? approvalToken,
+  String? appId,
+}) =>
+    {
+      'type': AppFrameType.app.wireName,
+      'op': op,
+      'protocolVersion': kAppProtocolVersion,
+      'request_id': requestId,
+      if (appId != null && appId.isNotEmpty) 'app_id': appId,
+      if (approvalToken != null && approvalToken.isNotEmpty)
+        'approval_token': approvalToken,
+      ...fields,
+    };
+
+/// 构造已安装应用的运行时 op（render / eval / invoke）。
+Map<String, dynamic> buildAppInstalledRuntimeRequest({
+  required String requestId,
+  required String op,
+  required String appId,
+  required String installSessionToken,
+  Map<String, Object?> fields = const <String, Object?>{},
+}) =>
+    {
+      'type': AppFrameType.app.wireName,
+      'op': op,
+      'protocolVersion': kAppProtocolVersion,
+      'request_id': requestId,
+      'app_id': appId,
+      AppSessionTokenKind.install.fieldName: installSessionToken,
+      ...fields,
     };
 
 /// 构造 `app_event`（主机主动推的事件，不带 request_id）。默认不带令牌。

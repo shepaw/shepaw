@@ -6,12 +6,16 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../l10n/app_localizations.dart';
 import '../../service_locator.dart';
+import '../../services/miniapp/miniapp_install_models.dart';
+import '../../services/miniapp/miniapp_install_service.dart';
 import '../../services/miniapp/miniapp_launch.dart';
 import '../../services/miniapp/miniapp_runtime.dart';
 import '../../services/miniapp/miniapp_session.dart';
 import '../../services/miniapp/miniapp_session_factory.dart';
 import '../../widgets/miniapp/miniapp_renderer.dart';
+import 'miniapp_install_confirm_screen.dart';
 
 class MiniAppHostScreen extends StatefulWidget {
   const MiniAppHostScreen({
@@ -82,6 +86,49 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
     });
   }
 
+  /// 预览页的「安装到本机」入口（D24 第 9 条）：先让主机冻结草稿，
+  /// 再进确认 / 授权页。已安装应用的页面不显示这个按钮。
+  Future<void> _installToHost() async {
+    final draftId = widget.launch.draftId;
+    if (draftId == null || draftId.isEmpty || !mounted) return;
+    final l10n = AppLocalizations.of(context);
+    final service = getIt.isRegistered<MiniAppInstallService>()
+        ? getIt<MiniAppInstallService>()
+        : MiniAppInstallService();
+    try {
+      final prepared = await service.prepare(
+        appId: widget.launch.appId,
+        draftId: draftId,
+      );
+      if (!mounted) return;
+      final result = await Navigator.of(context).push<MiniAppInstallResult>(
+        MaterialPageRoute<MiniAppInstallResult>(
+          builder: (_) => MiniAppInstallConfirmScreen(
+            service: service,
+            prepare: prepared,
+          ),
+        ),
+      );
+      if (result == null || !mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${l10n.miniapp_installDone} v${result.installedVersion}',
+          ),
+        ),
+      );
+    } on MiniAppInstallException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${l10n.miniapp_installFailed}: ${error.code} ${error.message}',
+          ),
+        ),
+      );
+    }
+  }
+
   void _handleBack() {
     if (_session.canGoBack) {
       _session.back();
@@ -116,6 +163,15 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
                 onPressed: _handleBack,
               ),
               title: Text(_session.title),
+              actions: [
+                if (widget.launch.isPreview &&
+                    (widget.launch.draftId ?? '').isNotEmpty)
+                  TextButton(
+                    key: const Key('miniapp-install-to-device'),
+                    onPressed: _installToHost,
+                    child: Text(AppLocalizations.of(context).miniapp_installToDevice),
+                  ),
+              ],
             ),
             body: SafeArea(
               child: Stack(

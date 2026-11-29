@@ -217,6 +217,13 @@ class MiniAppSession extends ChangeNotifier {
     super.dispose();
   }
 
+  /// P1-2：帧往返结束后把主机的 `statePatch` / `derivedPatch` / effects /
+  /// 错误应用到本地镜像。错误只显示为浮层，不影响应用已经打开的页面。
+  void applyHostOutcome(MiniAppHostOutcome outcome) {
+    if (_disposed) return;
+    _consume(runtime.applyHostOutcome(outcome));
+  }
+
   void _apply(MiniAppRuntimeEvent event) {
     final before = Map<String, Object?>.of(snapshot.state);
     // 运行时没有时钟；由调用方在事件前锚定，幂等记录才有 TTL。

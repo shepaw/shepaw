@@ -1,0 +1,158 @@
+/// 本机自装确认页 + 权限授权页（P1-2）。
+///
+/// 主机 `install.prepare` 已经把草稿冻结成不可变包；这里只展示包摘要、
+/// 逐项权限与常驻能力开关，用户确认后把决策交给主机 `install.commit`
+/// 写进 `app_installs` / `app_grants` / 审计。页面不产生分享链接，也没有
+/// 提交 channel 的入口（D24 第 9 条）。
+library;
+
+import 'package:flutter/material.dart';
+
+import '../../l10n/app_localizations.dart';
+import '../../services/miniapp/miniapp_install_models.dart';
+import '../../services/miniapp/miniapp_install_service.dart';
+
+class MiniAppInstallConfirmScreen extends StatefulWidget {
+  const MiniAppInstallConfirmScreen({
+    super.key,
+    required this.service,
+    required this.prepare,
+  });
+
+  final MiniAppInstallService service;
+  final MiniAppInstallPrepare prepare;
+
+  @override
+  State<MiniAppInstallConfirmScreen> createState() =>
+      _MiniAppInstallConfirmScreenState();
+}
+
+class _MiniAppInstallConfirmScreenState
+    extends State<MiniAppInstallConfirmScreen> {
+  late MiniAppInstallPrepare _prepare;
+  late Map<String, bool> _grants;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _prepare = widget.prepare;
+    _grants = widget.prepare.defaultGrants();
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final result = await widget.service.commit(
+        approvalToken: _prepare.approvalToken,
+        grants: _grants,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(result);
+    } catch (error) {
+      if (!mounted) return;
+      final l10n = AppLocalizations.of(context);
+      final code = error is MiniAppInstallException ? error.code : 'E_INPUT_INVALID';
+      final message =
+          error is MiniAppInstallException ? error.message : '$error';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${l10n.miniapp_installFailed}: $code $message')),
+      );
+      // 确认门 token 是一次性的，失败后要重新 prepare 才能再提交。
+      try {
+        final fresh = await widget.service.prepare(
+          appId: _prepare.appId,
+          draftId: _prepare.draftId,
+        );
+        if (!mounted) return;
+        setState(() {
+          _prepare = fresh;
+          _grants = fresh.defaultGrants();
+        });
+      } on MiniAppInstallException catch (_) {
+        // 重新准备也失败时保留原页面，用户可退出重试。
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    return Scaffold(
+      key: const Key('miniapp-install-confirm'),
+      appBar: AppBar(title: Text(l10n.miniapp_installConfirm)),
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  Text(
+                    _prepare.name.isEmpty ? _prepare.appId : _prepare.name,
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 6),
+                  Text('${l10n.miniapp_version} ${_prepare.version}'
+                      '${_prepare.upgrade ? ' · ${l10n.miniapp_installUpgrade}' : ''}'),
+                  const SizedBox(height: 6),
+                  Text(l10n.miniapp_installTrust),
+                  const SizedBox(height: 6),
+                  Text(
+                    l10n.miniapp_installNoShare,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  if (_prepare.warnings.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    for (final warning in _prepare.warnings)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text('${warning['message'] ?? ''}',
+                            style: Theme.of(context).textTheme.bodySmall),
+                      ),
+                  ],
+                  const Divider(height: 24),
+                  Text(l10n.miniapp_installPermissions,
+                      style: Theme.of(context).textTheme.titleMedium),
+                  for (final item in _prepare.permissions)
+                    SwitchListTile(
+                      key: Key('miniapp-permission-${item.permission}'),
+                      value: _grants[item.permission] ?? false,
+                      title: Text(item.permission),
+                      subtitle: Text(
+                        item.persistent
+                            ? l10n.miniapp_resident
+                            : (item.scope.isEmpty
+                                ? item.capability
+                                : item.scope),
+                      ),
+                      onChanged: _busy
+                          ? null
+                          : (value) => setState(
+                              () => _grants[item.permission] = value),
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: FilledButton(
+                key: const Key('miniapp-install-submit'),
+                onPressed: _busy ? null : _submit,
+                child: Text(_busy
+                    ? l10n.miniapp_installing
+                    : (_prepare.upgrade
+                        ? l10n.miniapp_installUpgrade
+                        : l10n.miniapp_installToDevice)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

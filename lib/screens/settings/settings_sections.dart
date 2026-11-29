@@ -7,12 +7,14 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../service_locator.dart';
 import '../../peer/host_model_catalog.dart';
 import '../../peer/screens/app_frame_echo_screen.dart';
 import '../location_settings_screen.dart';
 import 'settings_model.dart';
 import '../../providers/locale_provider.dart';
 import '../../providers/theme_provider.dart';
+import '../../services/miniapp/miniapp_install_service.dart';
 import '../../services/model_registry.dart';
 import '../../services/diagnostic_bundle_service.dart';
 import '../../services/diagnostic_scan_service.dart';
@@ -22,6 +24,7 @@ import '../../widgets/model_icon.dart';
 import '../../widgets/update_dialog.dart';
 import '../change_password_screen.dart';
 import '../instruction_set_screen.dart';
+import '../miniapps/miniapp_installed_apps_screen.dart';
 import '../cli_config_management_screen.dart';
 import '../event_management/event_management_screen.dart';
 import '../host_config_screen.dart';
@@ -523,6 +526,17 @@ class SettingsSections {
           trailing: const Icon(Icons.chevron_right),
           onTap: () => openPage(const ModelManagementScreen()),
         ),
+      const Divider(),
+      ListTile(
+        key: const Key('settings-miniapp-apps'),
+        leading: const Icon(Icons.apps_outlined),
+        title: Text(l10n.miniapp_myApps),
+        subtitle: Text(l10n.miniapp_myAppsSub),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => openPage(
+          MiniAppInstalledAppsScreen(service: getIt<MiniAppInstallService>()),
+        ),
+      ),
       const Divider(),
       ListTile(
         leading: const Icon(Icons.playlist_add_check_outlined),

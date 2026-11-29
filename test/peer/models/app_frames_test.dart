@@ -282,18 +282,26 @@ void main() {
       expect(validateAppRequest(badToken), kAppErrorSessionTokenKind);
     });
 
-    test('Phase 0 骨架不按 op 种类挑令牌（管理类授权留待后续阶段）', () {
+    test('P1-2 管理 op 的令牌矩阵与运行 op 分开（D24 第 2 条）', () {
       final good = buildAppEchoRequest(requestId: 'r', payload: {'seq': 1});
-      final installWithPreview = Map<String, dynamic>.from(good)
-        ..['op'] = 'install';
-      expect(validateAppRequest(installWithPreview), isNull);
-      final installWithInstallToken = Map<String, dynamic>.from(installWithPreview)
-        ..remove('preview_session_token')
-        ..['install_session_token'] = 'i';
-      expect(validateAppRequest(installWithInstallToken), isNull);
-      final noToken = Map<String, dynamic>.from(installWithPreview)
+      // 管理 op 不带任何会话令牌才合法，靠 approval_token 授权。
+      final management = Map<String, dynamic>.from(good)
+        ..['op'] = 'install'
+        ..remove('preview_session_token');
+      expect(validateAppRequest(management), isNull);
+      // 反过来带任何一种会话令牌都是口径冲突。
+      for (final kind in AppSessionTokenKind.values) {
+        final withToken = Map<String, dynamic>.from(management)
+          ..[kind.fieldName] = 'i';
+        expect(validateAppRequest(withToken), kAppErrorSessionTokenKind);
+      }
+      // 非管理 op 仍然必须带且只带一种会话令牌。
+      final noToken = Map<String, dynamic>.from(good)
         ..remove('preview_session_token');
       expect(validateAppRequest(noToken), kAppErrorSessionTokenKind);
+      final installWithInstallToken = Map<String, dynamic>.from(noToken)
+        ..['install_session_token'] = 'i';
+      expect(validateAppRequest(installWithInstallToken), isNull);
     });
 
     test('echo payload 上限 16 KiB，超限回 E_INPUT_INVALID', () {

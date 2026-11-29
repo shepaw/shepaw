@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shepaw/l10n/app_localizations.dart';
 import 'package:shepaw/screens/miniapps/miniapp_host_screen.dart';
 import 'package:shepaw/widgets/miniapp/miniapp_chat_card.dart';
 
@@ -28,7 +29,9 @@ void main() {
       draftId: 'draft-1',
     );
     await tester.pumpWidget(
-      const MaterialApp(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(body: MiniAppChatCard(payload: payload)),
       ),
     );

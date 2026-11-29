@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shepaw/l10n/app_localizations.dart';
 import 'package:shepaw/screens/miniapps/miniapp_host_screen.dart';
 import 'package:shepaw/services/miniapp/miniapp_launch.dart';
 import 'package:shepaw/services/miniapp/miniapp_mock_host.dart';
@@ -28,6 +29,8 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: MiniAppHostScreen(
           launch: const MiniAppLaunch(
             appId: 'com.example.todo',
@@ -57,6 +60,8 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: MiniAppHostScreen(
           launch: const MiniAppLaunch(appId: 'test', title: '坏页面'),
           session: session,

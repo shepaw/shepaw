@@ -6053,5 +6053,22 @@
   "file_uploadedCount": "{count, plural, one{{count} file uploaded} other{{count} files uploaded}}",
   "search_groupFallback": "Group",
   "search_chatFallback": "Chat",
-  "search_unknown": "Unknown"
+  "search_unknown": "Unknown",
+  "miniapp_myApps": "My Apps",
+  "miniapp_installToDevice": "Install on this device",
+  "miniapp_installConfirm": "Confirm install",
+  "miniapp_installUpgrade": "Upgrade",
+  "miniapp_installPermissions": "Permissions",
+  "miniapp_installTrust": "Local install · trust_tier = self",
+  "miniapp_installNoShare": "Local installs cannot be shared or submitted to channel",
+  "miniapp_installFailed": "Install failed",
+  "miniapp_installDone": "Installed on this host",
+  "miniapp_myAppsSub": "AI apps installed on this host",
+  "miniapp_empty": "No installed apps",
+  "miniapp_open": "Open",
+  "miniapp_cancel": "Cancel",
+  "miniapp_resident": "Resident capability",
+  "miniapp_version": "Version",
+  "miniapp_installing": "Installing…",
+  "miniapp_permissionDenied": "Denied"
 }

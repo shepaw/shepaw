@@ -6600,5 +6600,22 @@
   },
   "search_groupFallback": "群",
   "search_chatFallback": "聊天",
-  "search_unknown": "未知"
+  "search_unknown": "未知",
+  "miniapp_myApps": "我的应用",
+  "miniapp_installToDevice": "安装到本机",
+  "miniapp_installConfirm": "确认安装",
+  "miniapp_installUpgrade": "升级",
+  "miniapp_installPermissions": "权限授权",
+  "miniapp_installTrust": "本机自装 · trust_tier = self",
+  "miniapp_installNoShare": "本机自装不支持分享或提交 channel",
+  "miniapp_installFailed": "安装失败",
+  "miniapp_installDone": "已安装到本机",
+  "miniapp_myAppsSub": "装在这台主机上的 AI 应用",
+  "miniapp_empty": "还没有安装应用",
+  "miniapp_open": "打开",
+  "miniapp_cancel": "取消",
+  "miniapp_resident": "常驻能力",
+  "miniapp_version": "版本",
+  "miniapp_installing": "正在安装…",
+  "miniapp_permissionDenied": "已拒绝"
 }

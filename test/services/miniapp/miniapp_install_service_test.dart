@@ -1,0 +1,156 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shepaw/peer/models/app_frames.dart';
+import 'package:shepaw/services/miniapp/miniapp_install_service.dart';
+
+import 'miniapp_install_fake_host.dart';
+
+void main() {
+  late FakeInstallHost host;
+  late MiniAppInstallService service;
+
+  setUp(() {
+    host = FakeInstallHost();
+    service = host.service();
+  });
+  tearDown(() => host.dispose());
+
+  test('prepare 发 install 管理帧，解析出权限默认决策与确认令牌', () async {
+    host.onRequest = (op, frame) => host.result(frame, prepareBody());
+    final prepared = await service.prepare(
+      appId: 'com.example.todo',
+      draftId: 'dft_1',
+    );
+    final frame = host.lastFrame();
+    expect(frame['op'], 'install');
+    expect(frame['phase'], 'prepare');
+    expect(frame['app_id'], 'com.example.todo');
+    expect(frame['draft_id'], 'dft_1');
+    expect(frame['source'], 'self');
+    expect(frame.containsKey('preview_session_token'), isFalse);
+    expect(frame.containsKey('install_session_token'), isFalse);
+    expect(prepared.source, 'self');
+    expect(prepared.trustTier, 'self');
+    expect(prepared.shareable, isFalse);
+    expect(prepared.channelSubmission, isFalse);
+    expect(prepared.approvalToken, 'apt_prepare');
+    expect(prepared.permissions.length, 4);
+    final push = prepared.permissions
+        .firstWhere((item) => item.capability == 'notification.push');
+    expect(push.persistent, isTrue);
+    expect(push.initiallyAllowed, isFalse);
+    expect(prepared.defaultGrants()['agent.chat'], isTrue);
+    expect(prepared.defaultGrants()['notification.push'], isFalse);
+  });
+
+  test('commit 带 approval_token 与逐项授权，不带会话令牌', () async {
+    host.onRequest = (op, frame) => host.result(frame, commitBody());
+    final result = await service.commit(
+      approvalToken: 'apt_prepare',
+      grants: const <String, bool>{'agent.chat': false},
+    );
+    final frame = host.lastFrame();
+    expect(frame['approval_token'], 'apt_prepare');
+    expect(frame['phase'], 'commit');
+    expect(frame['grants'], <String, bool>{'agent.chat': false});
+    expect(frame.containsKey('install_session_token'), isFalse);
+    expect(result.installSessionToken, 'ist_open');
+    expect(result.source, 'self');
+    expect(result.channelSubmission, isFalse);
+  });
+
+  test('主机的 E_APPROVAL_REQUIRED 原样抛给调用方', () async {
+    host.onRequest = (op, frame) =>
+        host.error(frame, kAppErrorApprovalRequired, '确认令牌已过期');
+    await expectLater(
+      service.commit(approvalToken: 'stale', grants: const <String, bool>{}),
+      throwsA(
+        isA<MiniAppInstallException>()
+            .having((e) => e.code, 'code', kAppErrorApprovalRequired),
+      ),
+    );
+  });
+
+  test('拒绝权限后 invoke 返回 E_PERMISSION_DENIED', () async {
+    host.onRequest = (op, frame) {
+      if (op == 'invoke') {
+        return host.error(frame, kAppErrorPermissionDenied, '用户未授予 agent.chat');
+      }
+      return host.result(frame, renderBody());
+    };
+    await expectLater(
+      service.runtime(
+        op: 'invoke',
+        appId: 'com.example.todo',
+        installSessionToken: 'ist_open',
+        fields: const <String, Object?>{'action': 'askAi'},
+      ),
+      throwsA(
+        isA<MiniAppInstallException>()
+            .having((e) => e.code, 'code', kAppErrorPermissionDenied),
+      ),
+    );
+    final frame = host.lastFrame();
+    expect(frame['install_session_token'], 'ist_open');
+  });
+
+  test('list / get / open 的解析与 no-share 标记', () async {
+    host.onRequest = (op, frame) => switch (op) {
+          'list' => host.result(frame, listBody()),
+          'get' => host.result(
+            frame,
+            <String, Object?>{
+              ...((listBody()['apps']! as List<Object?>).first as Map)
+                  .map((key, value) => MapEntry('$key', value)),
+              'grants': <String, Object?>{'agent.chat': 'deny'},
+              'audit': <Object?>[],
+              'approval_token': 'apt_get',
+            },
+          ),
+          'open' => host.result(frame, openBody()),
+          _ => host.result(frame, const <String, Object?>{'ok': true}),
+        };
+    final apps = await service.list();
+    expect(apps.length, 1);
+    expect(apps.first.shareable, isFalse);
+    final detail = await service.detail('com.example.todo');
+    expect(detail.grants['agent.chat'], 'deny');
+    final opened = await service.open('com.example.todo');
+    expect(opened.installSessionToken, 'ist_open');
+    expect(opened.manifest['entry'], 'home');
+    expect(opened.detail.trustTier, 'self');
+  });
+
+  test('permission op 使用主机确认门 token', () async {
+    host.onRequest = (op, frame) => host.result(
+      frame,
+      const <String, Object?>{
+        'ok': true,
+        'grants': <String, Object?>{'agent.chat': 'deny'},
+      },
+    );
+    final grants = await service.setPermissions(
+      appId: 'com.example.todo',
+      approvalToken: 'apt_open',
+      grants: const <String, bool>{'agent.chat': false},
+    );
+    expect(grants['agent.chat'], 'deny');
+    expect(host.lastFrame()['approval_token'], 'apt_open');
+    expect(host.lastFrame()['op'], 'permission');
+  });
+
+  test('没有连接主机时直接回 E_OFFLINE，不发帧', () async {
+    final offline = MiniAppInstallService(
+      send: host.send,
+      readActive: () async => null,
+      events: host.events,
+    );
+    await expectLater(
+      offline.list(),
+      throwsA(
+        isA<MiniAppInstallException>()
+            .having((e) => e.code, 'code', 'E_OFFLINE'),
+      ),
+    );
+    expect(host.frames, isEmpty);
+  });
+}

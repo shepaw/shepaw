@@ -11,6 +11,7 @@ import 'services/token_service.dart';
 import 'services/remote_agent_service.dart';
 import 'services/contacts_directory.dart';
 import 'services/message_collapse_preference.dart';
+import 'services/miniapp/miniapp_install_service.dart';
 import 'services/miniapp/miniapp_session_factory.dart';
 import 'services/composer_draft_service.dart';
 import 'services/session/last_activated_session_store.dart';
@@ -119,6 +120,10 @@ void setupServiceLocator() {
   // AI 应用预览会话工厂：Phase 0 默认 mock 执行器，P0-7 后接真主机。
   getIt.registerLazySingleton<MiniAppSessionFactory>(
     () => MiniAppSessionFactory(),
+  );
+  // P1-2：本机自装 / 我的应用共用的主机帧服务。
+  getIt.registerLazySingleton<MiniAppInstallService>(
+    () => MiniAppInstallService(),
   );
 
   if (!getIt.isRegistered<EventBus>()) {

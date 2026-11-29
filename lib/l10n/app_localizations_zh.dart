@@ -11098,4 +11098,56 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get search_unknown => '未知';
+
+  // P1-2 本机自装
+  @override
+  String get miniapp_myApps => '我的应用';
+
+  @override
+  String get miniapp_myAppsSub => '装在这台主机上的 AI 应用';
+
+  @override
+  String get miniapp_installToDevice => '安装到本机';
+
+  @override
+  String get miniapp_installConfirm => '确认安装';
+
+  @override
+  String get miniapp_installUpgrade => '升级';
+
+  @override
+  String get miniapp_installPermissions => '权限授权';
+
+  @override
+  String get miniapp_installTrust => '本机自装 · trust_tier = self';
+
+  @override
+  String get miniapp_installNoShare => '本机自装不支持分享或提交 channel';
+
+  @override
+  String get miniapp_installFailed => '安装失败';
+
+  @override
+  String get miniapp_installDone => '已安装到本机';
+
+  @override
+  String get miniapp_empty => '还没有安装应用';
+
+  @override
+  String get miniapp_open => '打开';
+
+  @override
+  String get miniapp_cancel => '取消';
+
+  @override
+  String get miniapp_resident => '常驻能力';
+
+  @override
+  String get miniapp_version => '版本';
+
+  @override
+  String get miniapp_installing => '正在安装…';
+
+  @override
+  String get miniapp_permissionDenied => '已拒绝';
 }

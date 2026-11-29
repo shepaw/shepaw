@@ -397,6 +397,14 @@ class MiniAppRuntime {
     return null;
   }
 
+  /// P1-2：主机侧已装应用的能力结果异步回来后，把它应用到本地镜像。
+  /// 主机是唯一权威后端（D1 / D24 第 4 条），本地运行时不自己重算动作。
+  MiniAppStepOutput applyHostOutcome(MiniAppHostOutcome outcome) {
+    final index = _nextEvent;
+    _nextEvent += 1;
+    return _applyOutcome(outcome, index);
+  }
+
   MiniAppStepOutput _applyOutcome(MiniAppHostOutcome outcome, int index) {
     final error = outcome.error;
     if (error != null) {

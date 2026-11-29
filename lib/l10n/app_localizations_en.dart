@@ -11545,4 +11545,56 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get search_unknown => 'Unknown';
+
+  // P1-2 本机自装
+  @override
+  String get miniapp_myApps => 'My Apps';
+
+  @override
+  String get miniapp_myAppsSub => 'AI apps installed on this host';
+
+  @override
+  String get miniapp_installToDevice => 'Install on this device';
+
+  @override
+  String get miniapp_installConfirm => 'Confirm install';
+
+  @override
+  String get miniapp_installUpgrade => 'Upgrade';
+
+  @override
+  String get miniapp_installPermissions => 'Permissions';
+
+  @override
+  String get miniapp_installTrust => 'Local install · trust_tier = self';
+
+  @override
+  String get miniapp_installNoShare => 'Local installs cannot be shared or submitted to channel';
+
+  @override
+  String get miniapp_installFailed => 'Install failed';
+
+  @override
+  String get miniapp_installDone => 'Installed on this host';
+
+  @override
+  String get miniapp_empty => 'No installed apps';
+
+  @override
+  String get miniapp_open => 'Open';
+
+  @override
+  String get miniapp_cancel => 'Cancel';
+
+  @override
+  String get miniapp_resident => 'Resident capability';
+
+  @override
+  String get miniapp_version => 'Version';
+
+  @override
+  String get miniapp_installing => 'Installing…';
+
+  @override
+  String get miniapp_permissionDenied => 'Denied';
 }

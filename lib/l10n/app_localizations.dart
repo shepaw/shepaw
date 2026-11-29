@@ -20152,6 +20152,25 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'未知'**
   String get search_unknown;
+
+  // P1-2 本机自装
+  String get miniapp_myApps;
+  String get miniapp_myAppsSub;
+  String get miniapp_installToDevice;
+  String get miniapp_installConfirm;
+  String get miniapp_installUpgrade;
+  String get miniapp_installPermissions;
+  String get miniapp_installTrust;
+  String get miniapp_installNoShare;
+  String get miniapp_installFailed;
+  String get miniapp_installDone;
+  String get miniapp_empty;
+  String get miniapp_open;
+  String get miniapp_cancel;
+  String get miniapp_resident;
+  String get miniapp_version;
+  String get miniapp_installing;
+  String get miniapp_permissionDenied;
 }
 
 class _AppLocalizationsDelegate
