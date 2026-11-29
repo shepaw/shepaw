@@ -1355,6 +1355,8 @@ class LocalPouchSocketTransport
     }
   }
 
+  Future<void> close() => _serialized(_resetConnection);
+
   Future<Map<String, dynamic>> _callOnce(
     String op,
     PouchScope? scope, {
@@ -1414,14 +1416,14 @@ class LocalPouchSocketTransport
       try {
         decoded = jsonDecode(_lines!.current);
       } catch (_) {
-        throw StoreException(StoreError.internal, 'hub 回包不是 JSON');
+        throw const _PouchSocketProtocolError('hub 回包不是 JSON');
       }
       if (decoded is! Map) {
-        throw StoreException(StoreError.internal, 'hub 回包不是对象');
+        throw const _PouchSocketProtocolError('hub 回包不是对象');
       }
       final reply = Map<String, dynamic>.from(decoded);
       if (reply['req_id'] != reqId) {
-        throw StoreException(StoreError.internal, 'hub 回包 req_id 不匹配');
+        throw const _PouchSocketProtocolError('hub 回包 req_id 不匹配');
       }
       final responseOp = reply['op'] as String?;
       if (responseOp == PouchV4Op.result) {
@@ -1436,9 +1438,19 @@ class LocalPouchSocketTransport
         (reply['message'] as String?) ?? '',
       );
     } catch (e) {
-      await _resetConnection();
-      if (allowReconnect &&
-          (e is SocketException || e is _PouchSocketDisconnected)) {
+      if (e is StoreException) {
+        if (e.code == StoreError.masterOffline) {
+          await _resetConnection();
+        }
+        rethrow;
+      }
+      final reconnectable = e is SocketException || e is _PouchSocketDisconnected;
+      final mustReset = reconnectable ||
+          e is _PouchSocketProtocolError;
+      if (mustReset) {
+        await _resetConnection();
+      }
+      if (allowReconnect && reconnectable) {
         return _callOnce(
           op,
           scope,
@@ -1450,6 +1462,9 @@ class LocalPouchSocketTransport
       if (e is SocketException || e is _PouchSocketDisconnected) {
         throw StoreException(StoreError.masterOffline, '本机 hub 断开了连接');
       }
+      if (e is _PouchSocketProtocolError) {
+        throw StoreException(StoreError.internal, e.message);
+      }
       rethrow;
     }
   }
@@ -1457,6 +1472,11 @@ class LocalPouchSocketTransport
 
 class _PouchSocketDisconnected implements Exception {
   const _PouchSocketDisconnected();
+}
+
+class _PouchSocketProtocolError implements Exception {
+  const _PouchSocketProtocolError(this.message);
+  final String message;
 }
 
 /// 当前登录的袋子 + 主机通道；没登录返回 null。

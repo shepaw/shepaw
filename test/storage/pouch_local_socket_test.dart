@@ -202,6 +202,7 @@ void main() {
       0,
     );
     var accepts = 0;
+    var requests = 0;
     final sockets = <Socket>[];
     final sub = server.listen((socket) {
       accepts++;
@@ -212,12 +213,15 @@ void main() {
           .transform(const LineSplitter())
           .listen((line) {
         final frame = Map<String, dynamic>.from(jsonDecode(line) as Map);
+        requests++;
         socket.write('${jsonEncode(<String, dynamic>{
           'type': 'pouch',
-          'op': 'result',
+          'op': requests == 1 ? 'error' : 'result',
           'v': 4,
           'req_id': frame['req_id'],
-          'data': <String, dynamic>{'entries': <Object>[]},
+          if (requests == 1) 'code': 'not_found',
+          if (requests == 1) 'message': 'first request failed',
+          if (requests > 1) 'data': <String, dynamic>{'entries': <Object>[]},
         })}\n');
       });
     });
@@ -225,10 +229,14 @@ void main() {
       socketPath: socketPath,
       pouchId: 'p1',
     );
-    await transport.list(
-      pouchId: 'p1',
-      scope: PouchScope.files,
-      limit: 1,
+    await expectLater(
+      transport.list(
+        pouchId: 'p1',
+        scope: PouchScope.files,
+        limit: 1,
+      ),
+      throwsA(isA<StoreException>()
+          .having((e) => e.code, 'code', StoreError.notFound)),
     );
     await transport.list(
       pouchId: 'p1',

@@ -153,12 +153,17 @@ class StoreService {
   /// 换袋子后丢掉上一只的 scope 通道与只读镜像连接，下次按新的登录态再建。
   void resetScopeCache() {
     _scopeCacheGeneration++;
+    final oldStore = _cachedScopeStore;
     _cachedScopeStore = null;
     _cachedScopeKey = null;
     final mirror = _cachedMirrorDb;
     _cachedMirrorDb = null;
     if (mirror != null) {
       unawaited(mirror.close());
+    }
+    final transport = oldStore?.transport;
+    if (transport is LocalPouchSocketTransport) {
+      unawaited(transport.close());
     }
   }
 

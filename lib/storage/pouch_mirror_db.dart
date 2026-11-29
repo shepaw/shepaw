@@ -39,7 +39,7 @@ class PouchMirrorDb {
   final String pouchId;
   final String dbPath;
 
-  static const int _schemaVersion = 2;
+  static const int _schemaVersion = 3;
   static const int _unsetEpoch = -1;
   static bool _ffiReady = false;
 
@@ -82,6 +82,11 @@ class PouchMirrorDb {
               'head_seq': 0,
               'epoch': _unsetEpoch,
             }, where: 'id = 1');
+          }
+          if (oldVersion < 3) {
+            await db.execute(
+              'ALTER TABLE mirror_records ADD COLUMN hydrated INTEGER NOT NULL DEFAULT 1',
+            );
           }
         },
         onOpen: (db) async {
@@ -160,6 +165,7 @@ class PouchMirrorDb {
         created_ms INTEGER NOT NULL DEFAULT 0,
         updated_ms INTEGER NOT NULL DEFAULT 0,
         author TEXT NOT NULL DEFAULT '',
+        hydrated INTEGER NOT NULL DEFAULT 1,
         PRIMARY KEY (scope, collection, record_id)
       )
     ''');
@@ -312,6 +318,7 @@ class PouchMirrorDb {
           'created_ms': r.createdMs,
           'updated_ms': r.updatedMs,
           'author': r.author,
+          'hydrated': 1,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     });
@@ -386,13 +393,15 @@ class PouchMirrorDb {
               await txn.rawInsert(
                 '''
                 INSERT INTO mirror_records (
-                  scope, collection, record_id, version, status, title, sort_key, body_json, blob_object, created_ms, updated_ms, author
-                ) VALUES (?, ?, ?, ?, '', '', ?, '{}', ?, ?, ?, ?)
+                  scope, collection, record_id, version, status, title, sort_key, body_json,
+                  blob_object, created_ms, updated_ms, author, hydrated
+                ) VALUES (?, ?, ?, ?, '', '', ?, '{}', ?, ?, ?, ?, 0)
                 ON CONFLICT(scope, collection, record_id) DO UPDATE SET
                   version = excluded.version,
                   blob_object = excluded.blob_object,
                   updated_ms = excluded.updated_ms,
-                  author = excluded.author
+                  author = excluded.author,
+                  hydrated = 0
                 ''',
                 <Object?>[
                   row.scope,
@@ -652,7 +661,7 @@ class PouchMirrorDb {
     final rows = await _db.query(
       'mirror_records',
       columns: <String>['scope', 'collection', 'record_id'],
-      where: "status = '' AND title = '' AND body_json = '{}'",
+      where: 'hydrated = 0',
       orderBy: 'updated_ms ASC',
       limit: limit,
     );

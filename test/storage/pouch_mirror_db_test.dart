@@ -559,6 +559,46 @@ void main() {
     expect(record.uri, contains('/data/slips/sl_1?source=record'));
   });
 
+  test('已缓存记录收到新版本后会重新回源刷新正文', () async {
+    final mem = MemoryScopeTransport();
+    final store = PouchScopeStore(
+      transport: mem,
+      pouchId: 'pouch-1',
+      mirrorDb: mirror,
+    );
+    await store.recordPut(
+      PouchScope.slipApp,
+      'slips',
+      'sl_1',
+      <String, dynamic>{'text': '旧正文'},
+      title: '旧标题',
+    );
+    await store.syncMirror();
+    expect((await mirror.queryRecords('app:com.shepaw.slip', 'slips')).single.title,
+        '旧标题');
+
+    await store.recordPut(
+      PouchScope.slipApp,
+      'slips',
+      'sl_1',
+      <String, dynamic>{'text': '新正文'},
+      title: '新标题',
+      expectedVersion:
+          (await mem.recordGet(
+        pouchId: 'pouch-1',
+        scope: PouchScope.slipApp,
+        collection: 'slips',
+        recordId: 'sl_1',
+      ))!
+              .version,
+    );
+    await store.syncMirror();
+
+    final updated = (await mirror.queryRecords('app:com.shepaw.slip', 'slips')).single;
+    expect(updated.title, '新标题');
+    expect((updated.bodyJson as Map)['text'], '新正文');
+  });
+
   test('scope_del 会删除整棵子 scope，不留离线陈旧数据', () async {
     await mirror.cacheScopes(const <PouchScopeInfo>[
       PouchScopeInfo(
