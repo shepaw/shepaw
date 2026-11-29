@@ -25,6 +25,13 @@ const int kAppProtocolVersion = 1;
 const String kAppEchoOp = 'echo';
 const String kAppPreviewOpenOp = 'preview_open';
 
+/// P1-3 草稿热更新事件（RFC §6.3 / §10）。
+const String kAppEventDraftChanged = 'draft_changed';
+const String kAppEventDiagnostics = 'diagnostics';
+
+/// 开发者模式「应用存储查看」op：只读预览会话的 scratch KV。
+const String kAppDevStorageOp = 'dev.storage';
+
 /// Spec §11 里本帧族会用到的错误码。
 const String kAppErrorInputInvalid = 'E_INPUT_INVALID';
 const String kAppErrorClientUnsupported = 'E_CLIENT_UNSUPPORTED';

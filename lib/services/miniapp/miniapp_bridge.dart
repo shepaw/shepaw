@@ -16,7 +16,9 @@ class MiniAppBridge
         MiniAppHostExecutor,
         MiniAppHandlerExecutor,
         MiniAppHostExecutorLifecycle,
-        MiniAppIssueSource {
+        MiniAppIssueSource,
+        MiniAppSessionTokenSource,
+        MiniAppRenderSource {
   MiniAppBridge({
     required this.launch,
     required this.peerId,
@@ -36,6 +38,7 @@ class MiniAppBridge
   final MiniAppLaunch launch;
   final String peerId;
   String _previewSessionToken;
+  @override
   String get previewSessionToken => _previewSessionToken;
   final Duration timeout;
   final MiniAppFrameSender _send;
@@ -47,6 +50,7 @@ class MiniAppBridge
   int _seq = 0;
   MiniAppIssue? _lastIssue;
 
+  @override
   Future<Map<String, Object?>> render() async {
     final result = await _request('render', <String, Object?>{
       'page': launch.page,
@@ -190,6 +194,7 @@ class MiniAppBridge
       _pending.remove(id);
       throw AppFrameException(invalid, '本地 app 帧校验失败');
     }
+    MiniAppFrameLog.emit(frame, peerId: peerId);
     try {
       if (!await _send(frame)) {
         throw const AppFrameException('E_OFFLINE', 'app 帧发送失败');

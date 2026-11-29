@@ -1,6 +1,8 @@
 /// 预览 / 安装后打开应用的宿主壳：生命周期、错误边界、错误浮层。
 ///
 /// 页面树只在这里全屏渲染；聊天消息里只有应用卡片（D24 第 1 条）。
+/// P1-3：订阅 `app_event: draft_changed` 热替换树（保留页面状态），
+/// `diagnostics` 保留上一棵树并显示诊断；开发者模式面板挂在这里。
 library;
 
 import 'dart:async';
@@ -10,13 +12,17 @@ import 'package:flutter/services.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../peer/models/app_frames.dart';
+import '../../peer/services/peer_connection_manager.dart';
 import '../../service_locator.dart';
+import '../../services/miniapp/miniapp_dev_tools.dart';
+import '../../services/miniapp/miniapp_hot_reload.dart';
 import '../../services/miniapp/miniapp_install_models.dart';
 import '../../services/miniapp/miniapp_install_service.dart';
 import '../../services/miniapp/miniapp_launch.dart';
 import '../../services/miniapp/miniapp_runtime.dart';
 import '../../services/miniapp/miniapp_session.dart';
 import '../../services/miniapp/miniapp_session_factory.dart';
+import '../../widgets/miniapp/miniapp_dev_panel.dart';
 import '../../widgets/miniapp/miniapp_renderer.dart';
 import 'miniapp_install_confirm_screen.dart';
 
@@ -26,6 +32,8 @@ class MiniAppHostScreen extends StatefulWidget {
     required this.launch,
     this.session,
     this.sessionFactory,
+    this.devTools,
+    this.control,
   });
 
   final MiniAppLaunch launch;
@@ -33,6 +41,12 @@ class MiniAppHostScreen extends StatefulWidget {
   /// 测试注入；为空时用 DI 工厂创建。
   final MiniAppSession? session;
   final MiniAppSessionFactory? sessionFactory;
+
+  /// 测试注入；为空时按 launch 连到配对主机。
+  final MiniAppDevTools? devTools;
+
+  /// 测试注入 app_event 控制流；为空时用全局 PeerConnectionManager。
+  final Stream<PeerControlEvent>? control;
 
   @override
   State<MiniAppHostScreen> createState() => _MiniAppHostScreenState();
@@ -44,11 +58,83 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
   MiniAppIssue? _loadError;
   String? _lastToast;
   bool _installing = false;
+  late final MiniAppDevTools _devTools;
+  StreamSubscription<MiniAppHotReloadEvent>? _hotReloadSub;
+  // 加载期到达的事件 / 重连 resync 请求：等会话挂上再重放。
+  MiniAppHotReloadEvent? _pendingHotReload;
+  bool _pendingResync = false;
 
   @override
   void initState() {
     super.initState();
+    _devTools = widget.devTools ??
+        MiniAppDevTools(
+          launch: widget.launch,
+          control: widget.control,
+          tokenProvider: () => _session?.previewSessionToken,
+          onResync: () {
+            final session = _session;
+            if (session == null) {
+              _pendingResync = true;
+              return;
+            }
+            unawaited(session.resyncFromHost());
+          },
+        );
+    _devTools.addListener(_onDevToolsChanged);
+    _hotReloadSub = _devTools.events.listen(_onHotReload);
     unawaited(_loadSession());
+  }
+
+  void _onDevToolsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _onHotReload(MiniAppHotReloadEvent event) async {
+    if (!mounted) return;
+    final session = _session;
+    if (session == null) {
+      // openPreview()+render() 还没完成：先存最后一条，_attach 后重放，
+      // 不能让开发者模式先报「热更新成功」而页面还停在旧树。
+      _pendingHotReload = event;
+      return;
+    }
+    await _applyHotReload(session, event);
+  }
+
+  Future<void> _applyHotReload(
+    MiniAppSession session,
+    MiniAppHotReloadEvent event,
+  ) async {
+    if (event.isDraftChanged) {
+      // 主机标记 requires_render（大草稿 / 事件缺口）：重新拉全量树。
+      if (event.payload['requires_render'] == true) {
+        final ok = await session.resyncFromHost();
+        _devTools.reportApplied(event, success: ok);
+        _devTools.recordLocal(
+          'hot_reload',
+          detail: 'requires_render ${session.lastResyncError ?? ''}',
+          error: ok ? null : (session.lastResyncError ?? 'E_OFFLINE'),
+        );
+        return;
+      }
+      var ok = false;
+      try {
+        ok = await session.applyHotReload(event.payload);
+      } catch (_) {
+        ok = false;
+      }
+      _devTools.reportApplied(event, success: ok);
+      _devTools.recordLocal(
+        'hot_reload',
+        detail: '${event.latencyMs ?? '-'} ms · ${event.snapshotId ?? '-'}',
+        error: ok ? null : 'E_INPUT_INVALID',
+      );
+    } else {
+      // 校验失败：不替换树，只把诊断塞进已有的错误浮层。
+      session.applyDiagnostics(event.diagnostics);
+      _devTools.reportApplied(event, success: true);
+    }
   }
 
   Future<void> _loadSession() async {
@@ -88,6 +174,15 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
     });
     session.addListener(_onSessionChanged);
     scheduleMicrotask(_onSessionChanged);
+    final pending = _pendingHotReload;
+    _pendingHotReload = null;
+    if (pending != null) {
+      unawaited(_applyHotReload(session, pending));
+    }
+    if (_pendingResync) {
+      _pendingResync = false;
+      unawaited(session.resyncFromHost());
+    }
   }
 
   MiniAppIssue _loadIssue(Object error) {
@@ -222,8 +317,12 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
 
   @override
   void dispose() {
+    _hotReloadSub?.cancel();
+    _devTools.removeListener(_onDevToolsChanged);
     _session?.removeListener(_onSessionChanged);
     if (_ownsSession) _session?.dispose();
+    // 注入的 devTools 也由屏幕统一释放（dispose 内部有幂等保护）。
+    _devTools.dispose();
     super.dispose();
   }
 
@@ -273,8 +372,28 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
                   TextButton(
                     key: const Key('miniapp-install-to-device'),
                     onPressed: _installing ? null : _installToHost,
-                    child: Text(AppLocalizations.of(context).miniapp_installToDevice),
+                    child: Text(
+                        AppLocalizations.of(context).miniapp_installToDevice),
                   ),
+                if (_devTools.hotReloadCount > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: Center(
+                      child: Text(
+                        '热更新 ${_devTools.lastHotReloadLatencyMs ?? '-'} ms',
+                        key: const Key('miniapp-hot-reload-latency'),
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                  ),
+                IconButton(
+                  key: const Key('miniapp-dev-mode-toggle'),
+                  icon: Icon(_devTools.devMode
+                      ? Icons.bug_report
+                      : Icons.bug_report_outlined),
+                  tooltip: '开发者模式',
+                  onPressed: _devTools.toggleDevMode,
+                ),
               ],
             ),
             body: SafeArea(
@@ -294,6 +413,16 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
                         issue: issue,
                         onRetry: () => unawaited(session.retry()),
                         onDismiss: session.clearIssue,
+                      ),
+                    ),
+                  if (_devTools.devMode)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: MiniAppDevPanel(
+                        devTools: _devTools,
+                        session: session,
                       ),
                     ),
                 ],

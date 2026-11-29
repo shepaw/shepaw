@@ -11,6 +11,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'miniapp_hot_reload.dart';
 import 'miniapp_launch.dart';
 import 'miniapp_runtime.dart';
 
@@ -73,7 +74,12 @@ class MiniAppSession extends ChangeNotifier {
   final Duration evalDebounce;
 
   final List<MiniAppIssue> _issues = <MiniAppIssue>[];
+  // 校验失败推来的诊断：在作者修好之前不能被普通事件的 _consume 清掉。
+  List<MiniAppIssue>? _pinnedIssues;
+  // 输入控件按 node id 存的字面文本：热更新若重建 widget 也能还原。
+  final Map<String, String> _inputValues = <String, String>{};
   String? _toast;
+  String? _lastResyncError;
   int _seq = 0;
   int _evalGeneration = 0;
   Timer? _evalTimer;
@@ -87,6 +93,7 @@ class MiniAppSession extends ChangeNotifier {
   List<MiniAppIssue> get issues => List.unmodifiable(_issues);
   MiniAppIssue? get issue => _issues.isEmpty ? null : _issues.first;
   String? get toast => _toast;
+  String? get lastResyncError => _lastResyncError;
   Future<void> get ready => _ready;
 
   MiniAppRuntimeSnapshot get snapshot => runtime.snapshot;
@@ -101,6 +108,28 @@ class MiniAppSession extends ChangeNotifier {
   }
 
   String get pagePath => 'pages/${snapshot.page ?? launch.page}.json';
+
+  /// 预览会话令牌。生产 Bridge 在 `openPreview()` 里向主机换取令牌；
+  /// 开发者模式的存储查看从这里转读，而不依赖卡片 metadata。
+  /// 输入控件按 node id 存的字面文本（热更新重建 widget 时还原）。
+  String? inputValue(String nodeId) => _inputValues[nodeId];
+
+  void setInputValue(String nodeId, String text) {
+    _inputValues[nodeId] = text;
+  }
+
+  void clearInputValue(String nodeId) {
+    _inputValues.remove(nodeId);
+  }
+
+  String? get previewSessionToken {
+    final executor = runtime.executor;
+    if (executor is MiniAppSessionTokenSource) {
+      final token = (executor as MiniAppSessionTokenSource).previewSessionToken;
+      if (token.isNotEmpty) return token;
+    }
+    return launch.previewSessionToken;
+  }
 
   /// 解析节点里的 `$slot` / 路径 / local 表达式；列表项带 `item`，
   /// 事件 handler 在触发时再带 `event`。
@@ -448,6 +477,13 @@ class MiniAppSession extends ChangeNotifier {
         onEffect?.call(effect);
       }
     }
+    // 钉住的校验诊断最后恢复，但绝不能提前 return：toast / clipboard /
+    // modal / 关闭回调 / notifyListeners 都要照常走，否则预览界面会卡死。
+    if (_pinnedIssues != null) {
+      _issues
+        ..clear()
+        ..addAll(_pinnedIssues!);
+    }
     if (output.snapshot.closed) onCloseRequested?.call();
     if (!_disposed) notifyListeners();
   }
@@ -478,6 +514,122 @@ class MiniAppSession extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 草稿热更新（`app_event: draft_changed`）：事件里已经带全量树，
+  /// 直接热替换编译产物，不再发 `render` 往返；页面 state / 栈 / revision
+  /// 由 `MiniAppRuntime.replaceDefinitions` 原样保留。
+  /// 返回是否真的应用成功，供开发者模式决定是否计入热更新次数。
+  Future<bool> applyHotReload(Map<String, Object?> payload) async {
+    if (_disposed) return false;
+    final pages = parseHotReloadPages(payload['pages']);
+    if (pages.isEmpty) return false;
+    // 空 actions 是「作者删掉了所有动作」，不能当成「字段省略」而留下旧动作。
+    final actions = payload.containsKey('actions')
+        ? parseHotReloadActions(payload['actions'])
+        : null;
+    // 和 MiniAppSessionFactory 用同一个「network.allow ∩ net.request:*」
+    // 交集，热更新不能把未授权的域名放进图片白名单。
+    final hosts =
+        (payload.containsKey('network') || payload.containsKey('permissions'))
+            ? miniAppEffectiveNetworkHosts(
+                payload['network'], payload['permissions'])
+            : null;
+    // 只有主机显式声明 full_snapshot 才清空 pages 表；缺字段按增量合并，
+    // 避免未来一条局部 patch 把导航栈上其它页定义清掉。
+    final fullSnapshot = payload['full_snapshot'] == true;
+    _cancelEval();
+    // 链式排到事件队列尾部；onError 必须兜住前一个事件抛出的异常，
+    // 否则 _eventTail 永久 faulted，后续每个 applyHotReload 的 Completer
+    // 都不会完成（预览页 await 永久挂起）。
+    final result = Completer<bool>();
+    final previous = _eventTail;
+    _eventTail = previous.then((_) async {
+      if (_disposed) {
+        if (!result.isCompleted) result.complete(false);
+        return;
+      }
+      try {
+        final ok = runtime.replaceDefinitions(
+          pages: pages,
+          actions: actions,
+          fullSnapshot: fullSnapshot,
+          allowedImageHosts: hosts,
+          networkImagesAllowed: hosts?.isNotEmpty,
+        );
+        if (!ok) {
+          reportIssue(MiniAppIssue(
+            code: 'E_BINDING_INVALID',
+            message: '热更新后的列表绑定无法展开，已保留上一棵树',
+            path: pagePath,
+            line: 1,
+          ));
+          if (!result.isCompleted) result.complete(false);
+          return;
+        }
+        _pinnedIssues = null;
+        _issues.clear();
+        notifyListeners();
+        if (!result.isCompleted) result.complete(true);
+      } catch (error) {
+        reportIssue(issueFor(error));
+        if (!result.isCompleted) result.complete(false);
+      }
+    }, onError: (Object error) {
+      if (!result.isCompleted) result.complete(false);
+    });
+    // 兜底超时：即便事件队列被外部卡住，调用方也不会永久挂起。
+    return result.future.timeout(
+      const Duration(seconds: 12),
+      onTimeout: () => false,
+    );
+  }
+
+  /// 校验失败：保留上一棵可用的树，只把诊断换成错误浮层数据，并钉住它。
+  void applyDiagnostics(List<Map<String, Object?>> diagnostics) {
+    if (_disposed || diagnostics.isEmpty) return;
+    final issues =
+        diagnostics.map(_issueFromDiagnostic).toList(growable: false);
+    _pinnedIssues = issues;
+    _issues
+      ..clear()
+      ..addAll(issues);
+    notifyListeners();
+  }
+
+  /// 主机事件缺口 / 大树 requires_render：向生产 Bridge 重新拉一份完整树，
+  /// 复用 applyHotReload 的「保留页面状态」路径，不重建会话。
+  Future<bool> resyncFromHost() async {
+    if (_disposed) return false;
+    final executor = runtime.executor;
+    if (executor is! MiniAppRenderSource) return false;
+    try {
+      final rendered = await (executor as MiniAppRenderSource).render();
+      if (parseHotReloadPages(rendered['pages']).isEmpty) return false;
+      _lastResyncError = null;
+      return await applyHotReload(<String, Object?>{
+        ...rendered,
+        'full_snapshot': true,
+      });
+    } catch (error) {
+      // AppFrameException.toString() 已经带 code: message。
+      _lastResyncError = '$error';
+      return false;
+    }
+  }
+
+  MiniAppIssue _issueFromDiagnostic(Map<String, Object?> diagnostic) {
+    final path = diagnostic['path'];
+    final message = diagnostic['message'];
+    return MiniAppIssue(
+      code: diagnostic['code'] is String
+          ? diagnostic['code']! as String
+          : 'E_VALIDATION_FAILED',
+      message: message is String ? message : null,
+      path: path is String && path.isNotEmpty ? path : pagePath,
+      line: asInt(diagnostic['line']),
+      hint: diagnostic['hint'] is String ? diagnostic['hint']! as String : null,
+    );
+  }
+
   Future<void> retry() async {
     clearIssue();
     final action = _lastRetry;
@@ -485,6 +637,7 @@ class MiniAppSession extends ChangeNotifier {
   }
 
   void clearIssue() {
+    _pinnedIssues = null;
     if (_issues.isEmpty) return;
     _issues.clear();
     notifyListeners();

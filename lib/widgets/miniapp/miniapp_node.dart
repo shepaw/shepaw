@@ -179,7 +179,13 @@ class MiniAppNodeView extends StatelessWidget {
         child: out,
       );
     }
-    return out;
+    // 用稳定 node id 包一层 KeyedSubtree：热更新改了 padding/visible 等
+    // 外层包装时，Flutter 仍能按 key 认出同一棵子树，不 dispose 输入控件。
+    // 列表项模板不在这里加 key，避免同一 id 的多个条目撞 key。
+    final stableKey = scope.item == null && scope.nodeId != null
+        ? ValueKey('node:${scope.nodeId}')
+        : null;
+    return KeyedSubtree(key: stableKey, child: out);
   }
 
   static double? _dimension(MiniAppNodeScope scope, Object? raw) {
@@ -252,7 +258,10 @@ List<Widget> miniAppChildren({
   for (var i = 0; i < children.length; i++) {
     final raw = children[i];
     final flex = raw is Map ? miniAppDouble(raw['flex'])?.toInt() ?? 0 : 0;
+    final childId = raw is Map ? raw['id'] : null;
+    final childType = raw is Map ? raw['type'] : 'node';
     Widget child = MiniAppNodeView(
+      key: ValueKey('child:$i:${childId is String ? childId : childType}'),
       session: scope.session,
       node: raw,
       item: scope.item,

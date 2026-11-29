@@ -24,21 +24,41 @@ class MiniAppInputWidget extends StatefulWidget {
 
 class _MiniAppInputWidgetState extends State<MiniAppInputWidget> {
   late final TextEditingController _controller;
-  late String _lastValue;
+  // 只记「外部绑定值」上次是多少。用户输入的文本不能写进这个变量，
+  // 否则热更新重建时 next != _lastValue 会把用户已输入的内容清空。
+  late String _lastExternalValue;
 
   @override
   void initState() {
     super.initState();
-    _lastValue = _externalValue();
-    _controller = TextEditingController(text: _lastValue);
+    _lastExternalValue = _externalValue();
+    // 热更新若因结构变化重建了 widget，从会话里按稳定 key 还原文本。
+    final key = _inputKey();
+    final restored = key == null ? null : widget.scope.session.inputValue(key);
+    _controller = TextEditingController(text: restored ?? _lastExternalValue);
+  }
+
+  /// 页面 + 列表项 key + node id：列表里多行共用同一模板 id 时不能串字，
+  /// 不同页面复用同名 id 也不能串字。
+  String? _inputKey() {
+    final nodeId = widget.scope.nodeId;
+    if (nodeId == null) return null;
+    final page = widget.scope.session.snapshot.page ?? '';
+    final item = widget.scope.item;
+    final itemKey =
+        item == null ? '' : (item['key'] ?? item['id'] ?? '').toString();
+    return '$page:$itemKey:$nodeId';
   }
 
   @override
   void didUpdateWidget(covariant MiniAppInputWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     final next = _externalValue();
-    if (next != _lastValue) {
-      _lastValue = next;
+    if (next != _lastExternalValue) {
+      _lastExternalValue = next;
+      // 程序化重置（value 绑定变了）要清掉缓存的用户文本，别让旧字复活。
+      final key = _inputKey();
+      if (key != null) widget.scope.session.clearInputValue(key);
       if (next != _controller.text) {
         _controller.value = TextEditingValue(
           text: next,
@@ -66,7 +86,10 @@ class _MiniAppInputWidgetState extends State<MiniAppInputWidget> {
   }
 
   void _onChanged(String text) {
-    _lastValue = text;
+    final key = _inputKey();
+    if (key != null) {
+      widget.scope.session.setInputValue(key, text);
+    }
     final handler = widget.node['onInput'];
     if (handler != null) {
       widget.scope.dispatch(

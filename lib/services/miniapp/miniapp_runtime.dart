@@ -43,9 +43,9 @@ class _PageInstance {
   /// 编译树。`renderPatch` 可能把节点（包括根）替换成任意 JSON 值，
   /// 所以这里可写；`null` 只有在 [hasTree] 为 false 时才表示「页面没有树」。
   Object? tree;
-  final bool hasTree;
-  final Map<String, MiniAppBinding> bindings;
-  final List<MiniAppListSpec> lists;
+  bool hasTree;
+  Map<String, MiniAppBinding> bindings;
+  List<MiniAppListSpec> lists;
   int revision;
   final Set<String> stale = <String>{};
   List<String> keys = <String>[];
@@ -77,8 +77,12 @@ class MiniAppRuntime {
       appSessionId: config.appSessionId,
       rootPage: config.rootPage,
       openPages: config.openPages,
-      pages: config.pages,
-      actions: config.actions,
+      // 复制成可变 map：热更新要能原地替换定义，不能让调用方传进来的
+      // const 集合炸掉。
+      pages: Map<String, MiniAppPageDef>.from(config.pages),
+      actions: config.actions == null
+          ? null
+          : Map<String, MiniAppActionDef>.from(config.actions!),
       env: env ?? config.env,
       allowedImageHosts: List<String>.unmodifiable(config.allowedImageHosts),
       networkImagesAllowed: config.networkImagesAllowed,
@@ -93,10 +97,11 @@ class MiniAppRuntime {
   final String rootPage;
   final bool openPages;
   final Map<String, MiniAppPageDef> pages;
-  final Map<String, MiniAppActionDef>? actions;
+  Map<String, MiniAppActionDef>? actions;
   final MiniAppRuntimeEnv env;
-  final List<String> allowedImageHosts;
-  final bool networkImagesAllowed;
+  // 热更新可以改 app.json 的 network/permissions，字段跟着换树一起更新。
+  List<String> allowedImageHosts;
+  bool networkImagesAllowed;
   final MiniAppHostExecutor executor;
 
   final List<_PageInstance> _stack = <_PageInstance>[];
@@ -164,6 +169,85 @@ class MiniAppRuntime {
   /// 渲染器按节点逐项求值，事件 handler 要等到触发时再带 `event` / `item`
   /// 解析，因此不能直接用 `snapshot.tree`（它已经用页面 state 求过一遍）。
   Object? get rawTree => _stack.isEmpty ? null : _deepCopy(_stack.last.tree);
+
+  /// P1-3 草稿热更新：只换「编译产物」（树 / 绑定 / 列表规格 / 动作定义），
+  /// 页面栈、每页 state、derived、revision、幂等记录一律不动。
+  /// 这样作者改一句文案时，输入框里的草稿、列表滚动到的位置和已经跑过的
+  /// onLoad 结果都还在（§10.1「保留页面状态」）。
+  /// 返回 false 表示列表展开失败（新树引用的 state 不是合法列表），
+  /// 调用方应当把它当诊断上报，而不是静默留下半棵树。
+  bool replaceDefinitions({
+    required Map<String, MiniAppPageDef> pages,
+    Map<String, MiniAppActionDef>? actions,
+    bool fullSnapshot = true,
+    List<String>? allowedImageHosts,
+    bool? networkImagesAllowed,
+  }) {
+    if (_closed) return false;
+    // 先存旧状态：任何 _resync 失败都要整体回滚，不能留下半应用的新树
+    // 还宣称「已保留上一棵树」。
+    final oldPages = Map<String, MiniAppPageDef>.from(this.pages);
+    final oldActions = this.actions == null
+        ? null
+        : Map<String, MiniAppActionDef>.from(this.actions!);
+    final oldHosts = List<String>.from(this.allowedImageHosts);
+    final oldNetworkAllowed = this.networkImagesAllowed;
+    final saved = <Map<String, Object?>>[
+      for (final instance in _stack)
+        <String, Object?>{
+          'tree': instance.tree,
+          'hasTree': instance.hasTree,
+          'bindings': instance.bindings,
+          'lists': instance.lists,
+          'keys': instance.keys,
+          'nodeIds': instance.nodeIds,
+        },
+    ];
+    void rollback() {
+      this.pages
+        ..clear()
+        ..addAll(oldPages);
+      if (oldActions != null) this.actions = oldActions;
+      this.allowedImageHosts = oldHosts;
+      this.networkImagesAllowed = oldNetworkAllowed;
+      for (var i = 0; i < _stack.length; i++) {
+        final instance = _stack[i];
+        final snapshot = saved[i];
+        instance.tree = snapshot['tree'];
+        instance.hasTree = snapshot['hasTree']! as bool;
+        instance.bindings =
+            snapshot['bindings']! as Map<String, MiniAppBinding>;
+        instance.lists = snapshot['lists']! as List<MiniAppListSpec>;
+        instance.keys = snapshot['keys']! as List<String>;
+        instance.nodeIds = snapshot['nodeIds']! as List<String>;
+      }
+    }
+
+    if (fullSnapshot) {
+      this.pages.clear();
+    }
+    this.pages.addAll(pages);
+    if (actions != null) this.actions = actions;
+    if (allowedImageHosts != null) {
+      this.allowedImageHosts = List<String>.unmodifiable(allowedImageHosts);
+    }
+    if (networkImagesAllowed != null) {
+      this.networkImagesAllowed = networkImagesAllowed;
+    }
+    var ok = true;
+    for (final instance in _stack) {
+      final def = this.pages[instance.pageId];
+      if (def == null) continue;
+      instance.tree = def.tree == null ? null : _deepCopy(def.tree);
+      instance.hasTree = def.tree != null;
+      instance.bindings = def.bindings;
+      // 和 _mount 一样用 _pageLists 合并 `list` + `lists` 并去重。
+      instance.lists = _pageLists(def);
+      if (!_resync(instance)) ok = false;
+    }
+    if (!ok) rollback();
+    return ok;
+  }
 
   /// P0-9：按列表项 / 事件上下文解析一个节点或子树。
   Object? resolveNode(
@@ -1118,6 +1202,47 @@ bool _resync(_PageInstance instance) {
   instance.keys = keys;
   instance.nodeIds = nodeIds;
   return true;
+}
+
+/// 网络图片白名单 = manifest 声明的 network.allow ∩ 已授权的 net.request:*。
+/// 初次渲染和草稿热更新必须走同一套规则，否则热更新会悄悄放开未授权域名。
+List<String> miniAppEffectiveNetworkHosts(
+    Object? network, Object? permissions) {
+  List<String> strings(Object? value) => value is List
+      ? value.whereType<String>().toList(growable: false)
+      : const <String>[];
+  bool matches(String host, String rule) {
+    if (rule.startsWith('*.')) {
+      final suffix = rule.substring(1);
+      return host.endsWith(suffix) &&
+          host.length > suffix.length &&
+          !host.substring(0, host.length - suffix.length).contains('.');
+    }
+    return host == rule;
+  }
+
+  final manifestHosts = strings(network is Map ? network['allow'] : null)
+      .map((host) => host.toLowerCase())
+      .toSet();
+  final grantedHosts = strings(permissions)
+      .where((permission) => permission.startsWith('net.request:'))
+      .map((permission) =>
+          permission.substring('net.request:'.length).toLowerCase())
+      .where((host) => host.isNotEmpty)
+      .toSet();
+  final effective = <String>{};
+  for (final manifest in manifestHosts) {
+    for (final granted in grantedHosts) {
+      if (manifest == granted) {
+        effective.add(manifest);
+      } else if (!manifest.startsWith('*.') && matches(manifest, granted)) {
+        effective.add(manifest);
+      } else if (!granted.startsWith('*.') && matches(granted, manifest)) {
+        effective.add(granted);
+      }
+    }
+  }
+  return effective.toList(growable: false);
 }
 
 List<MiniAppListSpec> _pageLists(MiniAppPageDef page) {

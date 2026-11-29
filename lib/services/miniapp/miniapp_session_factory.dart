@@ -47,7 +47,7 @@ class MiniAppSessionFactory {
         list: rootDef.list,
         lists: rootDef.lists,
       );
-      final networkHosts = _effectiveNetworkHosts(
+      final networkHosts = miniAppEffectiveNetworkHosts(
         rendered['network'],
         rendered['permissions'],
       );
@@ -160,51 +160,6 @@ class MiniAppSessionFactory {
     return value.map<String, Object?>(
       (key, item) => MapEntry(key.toString(), item),
     );
-  }
-
-  static List<String> _strings(Object? value) {
-    if (value is! List) return const <String>[];
-    return value.whereType<String>().toList(growable: false);
-  }
-
-  static List<String> _effectiveNetworkHosts(
-    Object? network,
-    Object? permissions,
-  ) {
-    final manifestHosts = _strings(
-      network is Map ? network['allow'] : null,
-    ).map((host) => host.toLowerCase()).toSet();
-    final grantedHosts = _strings(permissions)
-        .where((permission) => permission.startsWith('net.request:'))
-        .map((permission) =>
-            permission.substring('net.request:'.length).toLowerCase())
-        .where((host) => host.isNotEmpty)
-        .toSet();
-    final effective = <String>{};
-    for (final manifest in manifestHosts) {
-      for (final granted in grantedHosts) {
-        if (manifest == granted) {
-          effective.add(manifest);
-        } else if (!manifest.startsWith('*.') &&
-            _hostMatchesRule(manifest, granted)) {
-          effective.add(manifest);
-        } else if (!granted.startsWith('*.') &&
-            _hostMatchesRule(granted, manifest)) {
-          effective.add(granted);
-        }
-      }
-    }
-    return effective.toList(growable: false);
-  }
-
-  static bool _hostMatchesRule(String host, String rule) {
-    if (rule.startsWith('*.')) {
-      final suffix = rule.substring(1);
-      return host.endsWith(suffix) &&
-          host.length > suffix.length &&
-          !host.substring(0, host.length - suffix.length).contains('.');
-    }
-    return host == rule;
   }
 
   static int? _intValue(Object? value) {

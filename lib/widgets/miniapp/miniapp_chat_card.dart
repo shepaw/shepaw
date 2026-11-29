@@ -15,6 +15,7 @@ class MiniAppCardPayload {
     this.description,
     this.draftId,
     this.page = 'home',
+    this.peerId,
   });
 
   final String appId;
@@ -22,6 +23,7 @@ class MiniAppCardPayload {
   final String? description;
   final String? draftId;
   final String page;
+  final String? peerId;
 
   MiniAppLaunch get launch => MiniAppLaunch(
         appId: appId,
@@ -29,6 +31,7 @@ class MiniAppCardPayload {
         page: page,
         preview: draftId != null,
         title: name,
+        peerId: peerId,
       );
 
   static MiniAppCardPayload? fromMetadata(Object? raw) {
@@ -40,6 +43,9 @@ class MiniAppCardPayload {
     final description = map['description'];
     final draftId = map['draft_id'] ?? map['draftId'];
     final page = map['page'];
+    final peerId = map['peer_id'] ?? map['peerId'];
+    // 不读 preview_session_token：令牌是设备绑定的、30 分钟过期，且规范
+    // 禁止落进聊天 metadata。Bridge 会用 preview_open 动态换取。
     return MiniAppCardPayload(
       appId: appId,
       name: name is String && name.isNotEmpty ? name : appId,
@@ -47,6 +53,7 @@ class MiniAppCardPayload {
           description is String && description.isNotEmpty ? description : null,
       draftId: draftId is String && draftId.isNotEmpty ? draftId : null,
       page: page is String && page.isNotEmpty ? page : 'home',
+      peerId: peerId is String && peerId.isNotEmpty ? peerId : null,
     );
   }
 }
