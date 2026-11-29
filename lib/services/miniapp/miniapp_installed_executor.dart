@@ -121,6 +121,8 @@ abstract final class MiniAppInstalledSessions {
   static Future<MiniAppSession> open({
     required MiniAppInstallService service,
     required String appId,
+    String page = 'home',
+    String? title,
     void Function(MiniAppRuntimeEffect effect)? onEffect,
     void Function()? onCloseRequested,
   }) async {
@@ -132,7 +134,11 @@ abstract final class MiniAppInstalledSessions {
       );
     }
     final entry = opened.manifest['entry'];
-    final pageId = entry is String && entry.isNotEmpty ? entry : 'home';
+    // 深链带 ?page= 时优先按目标页打开；否则用 manifest 的 entry。
+    final requested = page.trim();
+    final pageId = requested.isNotEmpty
+        ? requested
+        : (entry is String && entry.isNotEmpty ? entry : 'home');
     final rendered = await service.runtime(
       op: 'render',
       appId: appId,
@@ -148,7 +154,18 @@ abstract final class MiniAppInstalledSessions {
       );
     }
     final state = _objectMap(rendered['state']);
-    final pages = _pages(rendered['pages']);
+    final Map<String, MiniAppPageDef> pages;
+    final Map<String, MiniAppActionDef>? actions;
+    try {
+      pages = _pages(rendered['pages']);
+      actions = _actions(rendered['actions']);
+    } catch (_) {
+      // 主机返回的嵌套字段类型异常不该变成 TypeError 后被当成 E_OFFLINE。
+      throw const MiniAppInstallException(
+        'E_INPUT_INVALID',
+        '主机返回的页面/动作表格式不合法',
+      );
+    }
     // 入口页已经由主机执行过 onLoad，其 state/derived 覆盖编译结果。
     pages[pageId] = MiniAppPageDef.fromJson(<String, Object?>{
       'data': state,
@@ -162,8 +179,15 @@ abstract final class MiniAppInstalledSessions {
       appId: appId,
       page: pageId,
       sessionId: opened.sessionId,
-      title: opened.detail.name.isEmpty ? appId : opened.detail.name,
+      title: title ?? (opened.detail.name.isEmpty ? appId : opened.detail.name),
       preview: false,
+    );
+    // 有效图片域名 = manifest network.allow ∩ 用户**已授予**的
+    // net.request scope。render 里的 permissions 只是声明集合，不能用它
+    // 当授权结果，否则用户在授权页关掉 net.request 仍能拉远程图片。
+    final hosts = _networkHosts(
+      rendered['network'],
+      opened.detail.grants,
     );
     final executor = MiniAppInstalledExecutor(
       service: service,
@@ -188,20 +212,14 @@ abstract final class MiniAppInstalledSessions {
         appSessionId: opened.sessionId,
         rootPage: pageId,
         pages: pages,
-        actions: _actions(rendered['actions']),
+        actions: actions,
         rootState: state,
         rootRevision: _intValue(rendered['baseRevision']) ?? 0,
         rootEffects: effects,
         // 页面表来自主机：只允许已声明的页，避免导航到空页面得到空白屏。
         openPages: false,
-        allowedImageHosts: _networkHosts(
-          rendered['network'],
-          rendered['permissions'],
-        ),
-        networkImagesAllowed: _networkHosts(
-          rendered['network'],
-          rendered['permissions'],
-        ).isNotEmpty,
+        allowedImageHosts: hosts,
+        networkImagesAllowed: hosts.isNotEmpty,
         env: MiniAppRuntimeEnv(
           now: DateTime.now().toUtc().toIso8601String(),
           timezone: 'UTC',
@@ -220,6 +238,12 @@ abstract final class MiniAppInstalledSessions {
     );
     try {
       await session.ready;
+      // _initialize 自己吞掉了异常并转成 issue；这里把它变成可重试的失败，
+      // 避免宿主壳显示一个点了「重试」什么也不做的空白页。
+      final issue = session.issue;
+      if (issue != null) {
+        throw MiniAppInstallException(issue.code, issue.message ?? '页面初始化失败');
+      }
     } catch (_) {
       // 初始化失败（页面树不合法 / 主机帧异常）不能把一个半初始化的
       // ChangeNotifier 和它的 debounce timer 留在内存里。
@@ -272,23 +296,30 @@ Map<String, MiniAppActionDef>? _actions(Object? raw) {
 
 /// 有效图片域名 = manifest network.allow ∩ 用户授予的 net.request scope，
 /// 与 MiniAppSessionFactory 的口径一致（D4 第 6 条）。
-List<String> _networkHosts(Object? network, Object? permissions) {
+List<String> _networkHosts(Object? network, Map<String, String> grants) {
   final manifestHosts = _strings(network is Map ? network['allow'] : null)
       .map((host) => host.toLowerCase())
       .toSet();
-  final granted = _strings(permissions)
-      .where((permission) => permission.startsWith('net.request:'))
-      .map((permission) =>
-          permission.substring('net.request:'.length).toLowerCase())
+  // grants 的键是 `net.request:host`，值才是用户的决策。
+  final grantedHosts = grants.entries
+      .where((entry) =>
+          entry.key.startsWith('net.request:') && entry.value == 'allow')
+      .map((entry) =>
+          entry.key.substring('net.request:'.length).toLowerCase())
       .where((host) => host.isNotEmpty)
       .toSet();
   final effective = <String>{};
-  for (final host in manifestHosts) {
-    for (final rule in granted) {
-      if (host == rule ||
-          (!host.startsWith('*.') && _hostMatchesRule(host, rule)) ||
-          (!rule.startsWith('*.') && _hostMatchesRule(rule, host))) {
-        effective.add(host);
+  for (final manifest in manifestHosts) {
+    for (final granted in grantedHosts) {
+      if (manifest == granted) {
+        effective.add(manifest);
+      } else if (!manifest.startsWith('*.') &&
+          _hostMatchesRule(manifest, granted)) {
+        effective.add(manifest);
+      } else if (!granted.startsWith('*.') &&
+          _hostMatchesRule(granted, manifest)) {
+        // 只授权一个具体域名时，不能放宽成整张通配域名。
+        effective.add(granted);
       }
     }
   }

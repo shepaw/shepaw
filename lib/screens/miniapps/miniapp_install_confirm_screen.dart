@@ -34,6 +34,7 @@ class _MiniAppInstallConfirmScreenState
   bool _busy = false;
   /// 重新 prepare 失败时旧的确认令牌已经作废，必须阻止再次提交。
   bool _needsPrepare = false;
+  String? _prepareError;
 
   @override
   void initState() {
@@ -90,13 +91,57 @@ class _MiniAppInstallConfirmScreenState
           _prepare = fresh;
           _grants = next;
           _needsPrepare = false;
+          _prepareError = null;
         });
-      } catch (_) {
-        // 重新准备也失败时保留 _needsPrepare=true，页面提示退出重试，
-        // 不会拿已消费的 token 反复撞 E_APPROVAL_REQUIRED。
+      } catch (error) {
+        // 重新准备也失败时保留 _needsPrepare=true 并展示原因，页面提供
+        // 「重新准备」按钮，不会静默失效或拿已消费的 token 反复撞墙。
+        final code = error is MiniAppInstallException ? error.code : 'E_OFFLINE';
+        final message =
+            error is MiniAppInstallException ? error.message : '$error';
+        setState(() => _prepareError = '$code: $message');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _retryPrepare() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final fresh = await widget.service.prepare(
+        appId: widget.prepare.appId,
+        draftId: widget.prepare.draftId,
+      );
+      if (!mounted) return;
+      final previous = Map<String, bool>.from(_grants);
+      final keys = <String>{for (final item in fresh.permissions) item.permission};
+      final next = <String, bool>{
+        for (final entry in previous.entries)
+          if (keys.contains(entry.key)) entry.key: entry.value,
+      };
+      for (final item in fresh.permissions) {
+        next.putIfAbsent(item.permission, () => item.initiallyAllowed);
+      }
+      setState(() {
+        _prepare = fresh;
+        _grants = next;
+        _needsPrepare = false;
+        _prepareError = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      final code = error is MiniAppInstallException ? error.code : 'E_OFFLINE';
+      final message =
+          error is MiniAppInstallException ? error.message : '$error';
+      setState(() => _prepareError = '$code: $message');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+        });
+      }
     }
   }
 
@@ -162,14 +207,36 @@ class _MiniAppInstallConfirmScreenState
             ),
             Padding(
               padding: const EdgeInsets.all(16),
-              child: FilledButton(
-                key: const Key('miniapp-install-submit'),
-                onPressed: _busy ? null : _submit,
-                child: Text(_busy
-                    ? l10n.miniapp_installing
-                    : (_prepare.upgrade
-                        ? l10n.miniapp_installUpgrade
-                        : l10n.miniapp_installToDevice)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_prepareError != null)
+                    Padding(
+                      key: const Key('miniapp-install-prepare-error'),
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        _prepareError!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  FilledButton(
+                    key: const Key('miniapp-install-submit'),
+                    onPressed: _busy
+                        ? null
+                        : (_needsPrepare ? _retryPrepare : _submit),
+                    child: Text(_busy
+                        ? l10n.miniapp_installing
+                        : (_needsPrepare
+                            ? l10n.miniapp_installConfirm
+                            : (_prepare.upgrade
+                                ? l10n.miniapp_installUpgrade
+                                : l10n.miniapp_installToDevice))),
+                  ),
+                ],
               ),
             ),
           ],

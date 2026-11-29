@@ -534,7 +534,11 @@ class SettingsSections {
         subtitle: Text(l10n.miniapp_myAppsSub),
         trailing: const Icon(Icons.chevron_right),
         onTap: () => openPage(
-          MiniAppInstalledAppsScreen(service: getIt<MiniAppInstallService>()),
+          MiniAppInstalledAppsScreen(
+            service: getIt.isRegistered<MiniAppInstallService>()
+                ? getIt<MiniAppInstallService>()
+                : MiniAppInstallService(),
+          ),
         ),
       ),
       const Divider(),

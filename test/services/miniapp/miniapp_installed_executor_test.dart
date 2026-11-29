@@ -4,6 +4,7 @@ import 'package:shepaw/services/miniapp/miniapp_installed_executor.dart';
 import 'miniapp_install_fake_host.dart';
 
 void main() {
+  _deniedNetworkGrantDisablesRemoteImages();
   _installedConfigUsesHostPagesAndNetwork();
   late FakeInstallHost host;
 
@@ -144,5 +145,35 @@ void _installedConfigUsesHostPagesAndNetwork() {
     expect(session.runtime.actions?.keys, contains('addTodo'));
     expect(session.runtime.allowedImageHosts, <String>['cdn.example.com']);
     expect(session.runtime.networkImagesAllowed, isTrue);
+  });
+}
+
+void _deniedNetworkGrantDisablesRemoteImages() {
+  test('用户拒绝 net.request 后已装应用不能加载远程图片', () async {
+    final host = FakeInstallHost();
+    addTearDown(host.dispose);
+    host.onRequest = (op, frame) => switch (op) {
+          'open' => host.result(frame, <String, Object?>{
+                ...openBody(),
+                'grants': <String, Object?>{
+                  'net.request:cdn.example.com': 'deny',
+                },
+              }),
+          'render' => host.result(frame, <String, Object?>{
+                ...renderBody(),
+                'network': <String, Object?>{
+                  'allow': <Object?>['cdn.example.com'],
+                },
+                'permissions': <Object?>['net.request:cdn.example.com'],
+              }),
+          _ => host.result(frame, const <String, Object?>{'ok': true}),
+        };
+    final session = await MiniAppInstalledSessions.open(
+      service: host.service(),
+      appId: 'com.example.todo',
+    );
+    addTearDown(session.dispose);
+    expect(session.runtime.allowedImageHosts, isEmpty);
+    expect(session.runtime.networkImagesAllowed, isFalse);
   });
 }

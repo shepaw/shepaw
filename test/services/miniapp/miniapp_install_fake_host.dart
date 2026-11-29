@@ -181,7 +181,10 @@ Map<String, Object?> openBody() {
     ...(apps.first as Map<Object?, Object?>).map(
       (key, value) => MapEntry('$key', value),
     ),
-    'grants': <String, Object?>{'agent.chat': 'allow'},
+    'grants': <String, Object?>{
+      'agent.chat': 'allow',
+      'net.request:cdn.example.com': 'allow',
+    },
       'audit': <Object?>[],
       'key_id': 'abcdef0123456789',
       'channel_submission': false,

@@ -102,6 +102,8 @@ class MiniAppSessionFactory {
     return MiniAppInstalledSessions.open(
       service: installService,
       appId: launch.appId,
+      page: launch.page,
+      title: launch.title,
       onEffect: onEffect,
       onCloseRequested: onCloseRequested,
     );
