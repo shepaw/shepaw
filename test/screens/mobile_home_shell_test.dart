@@ -26,10 +26,12 @@ void main() {
       home: MineListPanel(
         selected: MinePage.profile,
         onSelected: (_) {},
+        onLogout: () {},
       ),
     ));
     expect(find.text('流程库'), findsNothing);
     expect(find.text('能力'), findsOneWidget);
+    expect(find.text('退出登录'), findsOneWidget);
   });
 
   testWidgets('手机「我的」能力列表不再列工作流', (tester) async {

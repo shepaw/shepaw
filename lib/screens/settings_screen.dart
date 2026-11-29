@@ -97,45 +97,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildLogoutTile(AppLocalizations l10n) {
-    return ListTile(
-      leading: const Icon(Icons.logout, color: Colors.red),
-      title: Text(
-        l10n.drawer_logout,
-        style: const TextStyle(color: Colors.red),
-      ),
-      onTap: () {
-        final screenContext = context;
-        showDialog(
-          context: screenContext,
-          builder: (dialogContext) {
-            final dialogL10n = AppLocalizations.of(dialogContext);
-            return AlertDialog(
-              title: Text(dialogL10n.logout_confirmTitle),
-              content: Text(dialogL10n.logout_confirmContent),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
-                  child: Text(dialogL10n.common_cancel),
-                ),
-                TextButton(
-                  onPressed: () async {
-                    Navigator.pop(dialogContext);
-                    await SettingsModel.logoutToGate();
-                  },
-                  child: Text(
-                    dialogL10n.drawer_logout,
-                    style: const TextStyle(color: Colors.red),
-                  ),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -173,8 +134,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const Divider(height: 32),
           _sectionHeader(l10n.settings_about),
           ...SettingsSections.about(context, entries),
-          const Divider(height: 32),
-          _buildLogoutTile(l10n),
           const SizedBox(height: 32),
         ],
       ),

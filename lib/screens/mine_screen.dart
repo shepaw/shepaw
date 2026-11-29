@@ -5,8 +5,10 @@ import '../peer/services/hub_she_mind.dart';
 import '../service_locator.dart';
 import '../services/update_service.dart';
 import '../storage/store_protocol.dart';
+import '../widgets/desktop/settings_category_panel.dart';
 import '../widgets/update_settings_badge.dart';
 import 'delegated_tasks_screen.dart';
+import 'settings/settings_model.dart';
 import 'settings/settings_sections.dart';
 import 'settings_screen.dart';
 import 'user_profile_settings_screen.dart';
@@ -16,8 +18,9 @@ import 'storage_space_manage_screen.dart';
 /// 手机底栏「我的」页。
 ///
 /// 分四层：我是谁（名片）、我有什么（文件）、我能用什么（能力）、应用怎么配
-/// （设置）。个人档案和能力项原来散在设置里，它们不是偏好设置，归到这里更
-/// 顺手；桌面端的中栏复用同一套分区（[SettingsSections.capabilities]）。
+/// （设置）。退出登录在这一页底部，不进设置。个人档案和能力项原来散在设置里，
+/// 它们不是偏好设置，归到这里更顺手；桌面端的中栏复用同一套分区
+/// （[SettingsSections.capabilities]）。
 class MineScreen extends StatelessWidget {
   const MineScreen({super.key});
 
@@ -70,6 +73,15 @@ class MineScreen extends StatelessWidget {
               _open(context, const SettingsScreen());
             },
           ),
+          const Divider(height: 24),
+          ListTile(
+            leading: const Icon(Icons.logout, color: Colors.red),
+            title: Text(
+              l10n.drawer_logout,
+              style: const TextStyle(color: Colors.red),
+            ),
+            onTap: () => _logout(context),
+          ),
           SizedBox(height: 8, child: ColoredBox(color: scheme.surface)),
         ],
       ),
@@ -81,6 +93,12 @@ class MineScreen extends StatelessWidget {
       context,
       MaterialPageRoute<void>(builder: (_) => page),
     );
+  }
+
+  static Future<void> _logout(BuildContext context) async {
+    final confirmed = await confirmLogout(context);
+    if (confirmed != true) return;
+    await SettingsModel.logoutToGate();
   }
 }
 

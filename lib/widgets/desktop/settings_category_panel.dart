@@ -5,7 +5,7 @@ import '../../screens/settings/settings_sections.dart';
 import '../../services/update_service.dart';
 import '../../widgets/update_settings_badge.dart';
 
-/// 桌面「设置」模式的中栏：分类列表 + 底部退出登录。
+/// 桌面「设置」模式的中栏：分类列表。退出登录在「我的」里。
 ///
 /// 右栏显示选中分类的几项（[SettingsCategoryPage]）。移动端没有这一层，
 /// 直接把全部分区铺成一页。
@@ -14,12 +14,10 @@ class SettingsCategoryPanel extends StatelessWidget {
     super.key,
     required this.selected,
     required this.onSelected,
-    required this.onLogout,
   });
 
   final SettingsCategory selected;
   final ValueChanged<SettingsCategory> onSelected;
-  final VoidCallback onLogout;
 
   @override
   Widget build(BuildContext context) {
@@ -34,48 +32,33 @@ class SettingsCategoryPanel extends StatelessWidget {
           SizedBox(width: 12),
         ],
       ),
-      body: Column(
+      body: ListView(
         children: [
-          Expanded(
-            child: ListView(
-              children: [
-                for (final category in SettingsCategory.values)
-                  ListTile(
-                    leading: Icon(
-                      category.icon,
-                      color: selected == category ? scheme.primary : null,
-                    ),
-                    title: Text(
-                      category.title(l10n),
-                      style: TextStyle(
-                        fontWeight: selected == category
-                            ? FontWeight.w600
-                            : FontWeight.w400,
-                        color: selected == category ? scheme.primary : null,
-                      ),
-                    ),
-                    selected: selected == category,
-                    onTap: () => onSelected(category),
-                  ),
-              ],
+          for (final category in SettingsCategory.values)
+            ListTile(
+              leading: Icon(
+                category.icon,
+                color: selected == category ? scheme.primary : null,
+              ),
+              title: Text(
+                category.title(l10n),
+                style: TextStyle(
+                  fontWeight: selected == category
+                      ? FontWeight.w600
+                      : FontWeight.w400,
+                  color: selected == category ? scheme.primary : null,
+                ),
+              ),
+              selected: selected == category,
+              onTap: () => onSelected(category),
             ),
-          ),
-          const Divider(height: 1),
-          ListTile(
-            leading: const Icon(Icons.logout, color: Colors.red),
-            title: Text(
-              l10n.drawer_logout,
-              style: const TextStyle(color: Colors.red),
-            ),
-            onTap: onLogout,
-          ),
         ],
       ),
     );
   }
 }
 
-/// 退出登录前的确认框，桌面中栏和移动端设置页共用。
+/// 退出登录前的确认框，「我的」页（手机和桌面中栏）共用。
 Future<bool?> confirmLogout(BuildContext context) {
   return showDialog<bool>(
     context: context,

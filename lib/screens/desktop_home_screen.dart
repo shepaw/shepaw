@@ -845,13 +845,13 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
                   MineListPanel(
                     selected: _slots[_LeftPanelMode.mine]!.minePage,
                     onSelected: _onMinePageSelected,
+                    onLogout: _confirmLogout,
                   ),
                   SettingsCategoryPanel(
                     selected:
                         _slots[_LeftPanelMode.settings]!.settingsCategory ??
                             SettingsCategory.general,
                     onSelected: _onSettingsCategorySelected,
-                    onLogout: _confirmLogout,
                   ),
                 ],
               ),
