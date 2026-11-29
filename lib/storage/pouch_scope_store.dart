@@ -901,6 +901,9 @@ class LocalPouchSocketTransport
   final String pouchId;
   final Duration timeout;
   final _uuid = const Uuid();
+  Socket? _socket;
+  StreamIterator<String>? _lines;
+  Future<void> _serial = Future<void>.value();
 
   static const chunkSize = HubPouchScopeTransport.chunkSize;
 
@@ -1316,74 +1319,71 @@ class LocalPouchSocketTransport
     PouchScope? scope, {
     Map<String, dynamic> fields = const <String, dynamic>{},
     Duration? timeoutOverride,
+  }) {
+    // SocketV4 支持单连接多帧；所有请求串行复用一条连接，避免每个 64 KiB
+    // 上传分片都重新 connect 并让 Hub 起一个 OS 线程。
+    return _serialized(
+      () => _callOnce(
+        op,
+        scope,
+        fields: fields,
+        timeoutOverride: timeoutOverride,
+        allowReconnect: true,
+      ),
+    );
+  }
+
+  Future<T> _serialized<T>(Future<T> Function() action) async {
+    final previous = _serial;
+    final release = Completer<void>();
+    _serial = release.future;
+    await previous;
+    try {
+      return await action();
+    } finally {
+      release.complete();
+    }
+  }
+
+  Future<void> _resetConnection() async {
+    final lines = _lines;
+    _lines = null;
+    _socket?.destroy();
+    _socket = null;
+    if (lines != null) {
+      await lines.cancel();
+    }
+  }
+
+  Future<Map<String, dynamic>> _callOnce(
+    String op,
+    PouchScope? scope, {
+    required Map<String, dynamic> fields,
+    Duration? timeoutOverride,
+    required bool allowReconnect,
   }) async {
     final effectiveTimeout = timeoutOverride ?? timeout;
     final reqId = 'l-${_uuid.v4()}';
-    final Socket socket;
     try {
-      socket = await Socket.connect(
-        InternetAddress(socketPath, type: InternetAddressType.unix),
-        0,
-        timeout: effectiveTimeout,
-      );
-    } catch (e) {
-      throw StoreException(StoreError.masterOffline, '连不上本机 hub：$e');
-    }
-    final done = Completer<Map<String, dynamic>>();
-    late final StreamSubscription<String> sub;
-    sub = socket
-        .cast<List<int>>()
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(
-      (line) {
-        if (done.isCompleted) return;
-        Object? decoded;
+      var socket = _socket;
+      if (socket == null || _lines == null) {
         try {
-          decoded = jsonDecode(line);
-        } catch (_) {
-          done.completeError(
-            StoreException(StoreError.internal, 'hub 回包不是 JSON'),
+          socket = await Socket.connect(
+            InternetAddress(socketPath, type: InternetAddressType.unix),
+            0,
+            timeout: effectiveTimeout,
           );
-          return;
+        } catch (e) {
+          throw StoreException(StoreError.masterOffline, '连不上本机 hub：$e');
         }
-        if (decoded is! Map) {
-          done.completeError(
-            StoreException(StoreError.internal, 'hub 回包不是对象'),
-          );
-          return;
-        }
-        final reply = Map<String, dynamic>.from(decoded);
-        final responseOp = reply['op'] as String?;
-        if (responseOp == PouchV4Op.result) {
-          final payload = reply['data'];
-          done.complete(payload is Map
-              ? Map<String, dynamic>.from(payload)
-              : <String, dynamic>{});
-        } else {
-          final code = (reply['code'] as String?)?.trim() ?? '';
-          done.completeError(StoreException(
-            code.isEmpty ? StoreError.internal : code,
-            (reply['message'] as String?) ?? '',
-          ));
-        }
-      },
-      onError: (Object e) {
-        if (!done.isCompleted) {
-          done.completeError(
-            StoreException(StoreError.masterOffline, '本机 hub 出错：$e'),
-          );
-        }
-      },
-      onDone: () {
-        if (!done.isCompleted) {
-          done.completeError(
-            StoreException(StoreError.masterOffline, '本机 hub 断开了连接'),
-          );
-        }
-      },
-    );
-    try {
+        _socket = socket;
+        _lines = StreamIterator<String>(
+          socket
+              .cast<List<int>>()
+              .transform(utf8.decoder)
+              .transform(const LineSplitter()),
+        );
+      }
       socket.add(utf8.encode('${jsonEncode(pouchRequestFrame(
         op: op,
         reqId: reqId,
@@ -1398,18 +1398,65 @@ class LocalPouchSocketTransport
           '$op 发送超时',
         ),
       );
-      return await done.future.timeout(
-        effectiveTimeout,
-        onTimeout: () => throw StoreException(
-          StoreError.masterOffline,
-          '$op 超时',
-        ),
+      final hasLine = await _lines!
+          .moveNext()
+          .timeout(
+            effectiveTimeout,
+            onTimeout: () => throw StoreException(
+              StoreError.masterOffline,
+              '$op 超时',
+            ),
+          );
+      if (!hasLine) {
+        throw const _PouchSocketDisconnected();
+      }
+      Object? decoded;
+      try {
+        decoded = jsonDecode(_lines!.current);
+      } catch (_) {
+        throw StoreException(StoreError.internal, 'hub 回包不是 JSON');
+      }
+      if (decoded is! Map) {
+        throw StoreException(StoreError.internal, 'hub 回包不是对象');
+      }
+      final reply = Map<String, dynamic>.from(decoded);
+      if (reply['req_id'] != reqId) {
+        throw StoreException(StoreError.internal, 'hub 回包 req_id 不匹配');
+      }
+      final responseOp = reply['op'] as String?;
+      if (responseOp == PouchV4Op.result) {
+        final payload = reply['data'];
+        return payload is Map
+            ? Map<String, dynamic>.from(payload)
+            : <String, dynamic>{};
+      }
+      final code = (reply['code'] as String?)?.trim() ?? '';
+      throw StoreException(
+        code.isEmpty ? StoreError.internal : code,
+        (reply['message'] as String?) ?? '',
       );
-    } finally {
-      await sub.cancel();
-      socket.destroy();
+    } catch (e) {
+      await _resetConnection();
+      if (allowReconnect &&
+          (e is SocketException || e is _PouchSocketDisconnected)) {
+        return _callOnce(
+          op,
+          scope,
+          fields: fields,
+          timeoutOverride: timeoutOverride,
+          allowReconnect: false,
+        );
+      }
+      if (e is SocketException || e is _PouchSocketDisconnected) {
+        throw StoreException(StoreError.masterOffline, '本机 hub 断开了连接');
+      }
+      rethrow;
     }
   }
+}
+
+class _PouchSocketDisconnected implements Exception {
+  const _PouchSocketDisconnected();
 }
 
 /// 当前登录的袋子 + 主机通道；没登录返回 null。

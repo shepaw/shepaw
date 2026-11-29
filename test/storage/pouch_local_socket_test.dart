@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shepaw/storage/local_store.dart';
 import 'package:shepaw/storage/pouch_local_socket.dart';
 import 'package:shepaw/storage/pouch_scope.dart';
 import 'package:shepaw/storage/pouch_scope_store.dart';
@@ -194,6 +193,54 @@ void main() {
     expect(hub.frames[1]['data'], base64Encode(utf8.encode('hello')));
     expect((hub.frames[2]['items'] as List).single['upload_id'], 'u1');
     await hub.stop();
+  });
+
+  test('多个请求复用同一条本机 Socket 连接', () async {
+    final socketPath = '${root.path}/reuse.sock';
+    final server = await ServerSocket.bind(
+      InternetAddress(socketPath, type: InternetAddressType.unix),
+      0,
+    );
+    var accepts = 0;
+    final sockets = <Socket>[];
+    final sub = server.listen((socket) {
+      accepts++;
+      sockets.add(socket);
+      socket
+          .cast<List<int>>()
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen((line) {
+        final frame = Map<String, dynamic>.from(jsonDecode(line) as Map);
+        socket.write('${jsonEncode(<String, dynamic>{
+          'type': 'pouch',
+          'op': 'result',
+          'v': 4,
+          'req_id': frame['req_id'],
+          'data': <String, dynamic>{'entries': <Object>[]},
+        })}\n');
+      });
+    });
+    final transport = LocalPouchSocketTransport(
+      socketPath: socketPath,
+      pouchId: 'p1',
+    );
+    await transport.list(
+      pouchId: 'p1',
+      scope: PouchScope.files,
+      limit: 1,
+    );
+    await transport.list(
+      pouchId: 'p1',
+      scope: PouchScope.files,
+      limit: 1,
+    );
+    expect(accepts, 1);
+    await sub.cancel();
+    for (final socket in sockets) {
+      socket.destroy();
+    }
+    await server.close();
   });
 
   test('本机通道：写入中途失败会补发 upload.abort 归还槽位', () async {
