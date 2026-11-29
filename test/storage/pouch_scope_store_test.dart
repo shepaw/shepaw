@@ -1,7 +1,6 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shepaw/storage/local_store.dart';
 import 'package:shepaw/storage/pouch_scope.dart';
 import 'package:shepaw/storage/pouch_scope_store.dart';
 import 'package:shepaw/storage/store_protocol.dart';
@@ -261,6 +260,31 @@ void main() {
     expect(transport.searchCalls.single['scope'], 'group:g1:session:s1');
     expect(transport.searchCalls.single['q'], 'report');
     expect(transport.searchCalls.single['limit'], 200);
+  });
+
+  test('单 scope 搜索过滤掉子 scope 命中', () async {
+    final transport = _FakeTransport()
+      ..searchResults = [
+        <String, dynamic>{
+          'path': 'files/current.md',
+          'scope': 'group:g1',
+          'size': 1,
+          'sha256': '',
+          'mtime': 2,
+        },
+        <String, dynamic>{
+          'path': 'attachments/child.md',
+          'scope': 'group:g1:session:s1',
+          'size': 1,
+          'sha256': '',
+          'mtime': 1,
+        },
+      ];
+    final store = PouchScopeStore(transport: transport, pouchId: 'p1');
+
+    final hits = await store.search(PouchScope.group('g1'), query: 'md');
+
+    expect(hits.map((entry) => entry.path).toList(), ['files/current.md']);
   });
 
   test('search 遇到老 host 的 bad_op 时回落 list 匹配', () async {
