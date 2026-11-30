@@ -146,6 +146,11 @@ class MiniAppDevTools extends ChangeNotifier {
 
   bool _devMode = false;
   int? _lastHotReloadLatencyMs;
+  // 「到可见」是 paint 完成 - sent_at_ms；paint 原始时间戳单独留档。
+  int? _lastVisibleLatencyMs;
+  int? _lastPaintedAtMs;
+  // 两个 draft_changed 挨得很近时，迟到的旧 post-frame 回调不能覆盖新值。
+  int? _lastVisibleEventReceivedAtMs;
   int? _lastGoodRevision;
   int? _lastSeenRevision;
   int _hotReloadCount = 0;
@@ -155,7 +160,17 @@ class MiniAppDevTools extends ChangeNotifier {
   String? _storageError;
 
   bool get devMode => _devMode;
+
+  /// 主机→帧解析的链路延迟，口径不变，绝不被「到可见」延迟覆盖。
   int? get lastHotReloadLatencyMs => _lastHotReloadLatencyMs;
+
+  /// 最后一次端到端可见延迟（ms，不是时间戳）：paint 完成 − `sent_at_ms`。
+  int? get lastVisibleUpdateMs => _lastVisibleLatencyMs;
+  int? get visibleLatencyMs => _lastVisibleLatencyMs;
+
+  /// 本轮成功应用的新树完成 paint 的 epoch ms；等待下一帧 paint 时为 null。
+  /// 时钟倾斜时它仍有诊断价值，但对应的 [visibleLatencyMs] 会是 null。
+  int? get lastPaintedAtMs => _lastPaintedAtMs;
   int? get lastGoodRevision => _lastGoodRevision;
   int get hotReloadCount => _hotReloadCount;
   List<Map<String, Object?>> get diagnostics => List.unmodifiable(_diagnostics);
@@ -225,7 +240,8 @@ class MiniAppDevTools extends ChangeNotifier {
         data['event'] is String ? data['event']! as String : '',
         detail: hotReload == null
             ? '已忽略（不是本应用/本草稿）'
-            : '${hotReload.latencyMs ?? '-'} ms · ${hotReload.snapshotId ?? '-'}',
+            : '解析 ${hotReload.latencyMs ?? '-'} ms · '
+                '${hotReload.snapshotId ?? '-'}',
       );
       if (hotReload != null) _acceptHotReload(hotReload);
       return;
@@ -280,9 +296,31 @@ class MiniAppDevTools extends ChangeNotifier {
     _notify();
   }
 
-  /// 预览页真正应用完事件后回报：只有成功才计入热更新次数和延迟角标。
-  void reportApplied(MiniAppHotReloadEvent event, {required bool success}) {
+  /// 预览页真正应用完事件后回报：只有成功才计入热更新次数和「解析」延迟角标。
+  /// [paintedAtMs] 是可选的 post-frame 补报，仅由成功的 `draft_changed` 触发；
+  /// 它不重复计数，也不碰 [lastHotReloadLatencyMs]。
+  ///
+  /// 测量窗口（A4）：起点 = 主机 payload 构造时的 `sent_at_ms`（**不是** WS
+  /// 真正 send 时刻，主机侧仍有这段口径差）；终点 = 应用新树并
+  /// `notifyListeners()` 后下一帧 `addPostFrameCallback` 里取到的 paint 完成
+  /// 时刻。窗口内含帧解析、树应用、`requires_render` 的额外 `render` RTT
+  /// 和一次 paint；`diagnostics` 不换树、不算「可见更新」，应用失败也不算。
+  /// 真机复测：对齐主机与手机时钟（或只比同一时基），打开开发者模式，
+  /// `app.write` 改一句后查 `hot_reload_visible` 这条日志的「到可见 X ms」；
+  /// `requires_render` 单独分档，重复多次取 p95，不要拿帧解析延迟冒充 1 秒。
+  void reportApplied(
+    MiniAppHotReloadEvent event, {
+    required bool success,
+    int? paintedAtMs,
+  }) {
     if (_disposed) return;
+    if (paintedAtMs != null) {
+      // 只有「新树成功应用 + post-frame 回调」才会走这里。
+      if (success && event.isDraftChanged) {
+        _reportVisibleUpdate(event, paintedAtMs: paintedAtMs);
+      }
+      return;
+    }
     if (!success) {
       recordLocal('hot_reload', detail: '应用失败', error: 'E_INPUT_INVALID');
       return;
@@ -290,11 +328,54 @@ class MiniAppDevTools extends ChangeNotifier {
     if (event.isDraftChanged) {
       _diagnostics = <Map<String, Object?>>[];
       _hotReloadCount += 1;
+      // 新树还没 paint：先清掉上一次「到可见」，等 post-frame 回调补报，
+      // 面板不会拿上一轮数字冒充本轮结果。
+      _lastVisibleLatencyMs = null;
+      _lastPaintedAtMs = null;
+      _markVisibleEvent(event);
     } else {
       _diagnostics = event.diagnostics;
     }
     _lastHotReloadLatencyMs = event.latencyMs ?? _lastHotReloadLatencyMs;
     _notify();
+  }
+
+  void _markVisibleEvent(MiniAppHotReloadEvent event) {
+    final seen = _lastVisibleEventReceivedAtMs;
+    if (seen == null || event.receivedAtMs > seen) {
+      _lastVisibleEventReceivedAtMs = event.receivedAtMs;
+    }
+  }
+
+  void _reportVisibleUpdate(
+    MiniAppHotReloadEvent event, {
+    int? paintedAtMs,
+  }) {
+    if (paintedAtMs == null) return;
+    final seen = _lastVisibleEventReceivedAtMs;
+    if (seen != null && event.receivedAtMs < seen) return;
+    _markVisibleEvent(event);
+    final paintedEvent = event.copyWith(paintedAtMs: paintedAtMs);
+    final visible = paintedEvent.visibleLatencyMs;
+    _lastVisibleLatencyMs = visible;
+    _lastPaintedAtMs = paintedAtMs;
+    // 缺起点 / 时钟倾斜 / >60s 一律不编造延迟，但日志仍留下可查的
+    // paint 时间戳和不可信原因。
+    final reason = visible == null
+        ? (paintedEvent.sentAtMs == null
+            ? 'sent_at_ms 缺失'
+            : '时钟倾斜或窗口 >60s')
+        : null;
+    recordLocal(
+      'hot_reload_visible',
+      detail: '到可见 ${visible ?? '-'} ms · '
+          '解析 ${paintedEvent.latencyMs ?? '-'} ms · '
+          'sent_at_ms=${paintedEvent.sentAtMs ?? '-'} · '
+          'paint_at_ms=$paintedAtMs · '
+          'revision=${paintedEvent.draftRevision ?? '-'} · '
+          '${paintedEvent.snapshotId ?? '-'}'
+          '${reason == null ? '' : ' · 无可信窗口（$reason）'}',
+    );
   }
 
   MiniAppBridgeLogEntry _logFrame(

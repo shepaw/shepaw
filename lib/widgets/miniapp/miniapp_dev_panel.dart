@@ -62,13 +62,16 @@ class _MiniAppDevPanelState extends State<MiniAppDevPanel> {
                         style: TextStyle(fontWeight: FontWeight.w600),
                       ),
                       const SizedBox(width: 12),
-                      Text(
-                        '热更新 ${tools.hotReloadCount} 次 · '
-                        '${tools.lastHotReloadLatencyMs ?? '-'} ms',
-                        key: const Key('miniapp-dev-latency'),
-                        style: TextStyle(fontSize: 11, color: scheme.outline),
+                      Expanded(
+                        child: Text(
+                          '热更新 ${tools.hotReloadCount} 次 · '
+                          '解析 ${tools.lastHotReloadLatencyMs ?? '-'} ms · '
+                          '到可见 ${tools.visibleLatencyMs ?? '-'} ms',
+                          key: const Key('miniapp-dev-latency'),
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, color: scheme.outline),
+                        ),
                       ),
-                      const Spacer(),
                       IconButton(
                         key: const Key('miniapp-dev-close'),
                         icon: const Icon(Icons.close, size: 18),

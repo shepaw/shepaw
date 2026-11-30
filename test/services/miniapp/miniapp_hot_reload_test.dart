@@ -51,6 +51,48 @@ Map<String, Object?> hotReloadPayload({
       'sent_at_ms': DateTime.now().millisecondsSinceEpoch - 120,
     };
 
+/// 造一条已通过严格过滤的事件；`sentAtMs == null` 表示主机没带时间戳。
+MiniAppHotReloadEvent _parsedHotReloadEvent({
+  Object? sentAtMs,
+  String event = kAppEventDraftChanged,
+  int revision = 3,
+}) {
+  final payload = <String, Object?>{
+    ...hotReloadPayload(),
+    'draft_revision': revision,
+    'sent_at_ms': sentAtMs,
+    if (event == kAppEventDiagnostics)
+      'diagnostics': <Object?>[
+        <String, Object?>{
+          'code': 'E_PAGE_NODE_INVALID',
+          'message': 'pages/home.json:12',
+          'path': 'pages/home.json',
+          'line': 12,
+        },
+      ],
+  };
+  if (sentAtMs == null) payload.remove('sent_at_ms');
+  final frame = buildAppEventFrame(
+    appId: 'com.example.todo',
+    event: event,
+    payload: payload,
+  );
+  return parseMiniAppHotReloadEvent(
+    frame,
+    appId: 'com.example.todo',
+    draftId: 'dft_1',
+  )!;
+}
+
+MiniAppDevTools _testTools(Stream<PeerControlEvent> control) => MiniAppDevTools(
+      launch: const MiniAppLaunch(
+        appId: 'com.example.todo',
+        draftId: 'dft_1',
+      ),
+      control: control,
+      send: (frame) async => true,
+    );
+
 /// 模拟生产 Bridge 的 render() 能力，用于测缺口补齐。
 class _FakeRenderExecutor implements MiniAppHostExecutor, MiniAppRenderSource {
   @override
@@ -627,6 +669,129 @@ void main() {
     });
     expect(session.allowedImageHosts, <String>['a.example']);
     expect(session.networkImagesAllowed, isTrue);
+  });
+
+  test('copyWith 补 paint 完成时刻，并沿用解析延迟的时钟保护', () {
+    final sentAt = DateTime.now().millisecondsSinceEpoch - 120;
+    final event = _parsedHotReloadEvent(sentAtMs: sentAt);
+    expect(event.paintedAtMs, isNull);
+    expect(event.visibleLatencyMs, isNull);
+    expect(event.latencyMs, inInclusiveRange(100, 1000));
+
+    final paintedAt = DateTime.now().millisecondsSinceEpoch;
+    final painted = event.copyWith(paintedAtMs: paintedAt);
+    expect(painted.paintedAtMs, paintedAt);
+    expect(painted.visibleLatencyMs, paintedAt - sentAt);
+    expect(painted.latencyMs, event.latencyMs);
+    expect(event.paintedAtMs, isNull, reason: 'copyWith 不改原事件');
+
+    // 负数 / >60s / 缺起点都返回 null，不编造「到可见」数字。
+    expect(event.copyWith(paintedAtMs: sentAt - 1).visibleLatencyMs, isNull);
+    expect(
+      event.copyWith(paintedAtMs: sentAt + 60001).visibleLatencyMs,
+      isNull,
+    );
+    expect(
+      _parsedHotReloadEvent(sentAtMs: null)
+          .copyWith(paintedAtMs: paintedAt)
+          .visibleLatencyMs,
+      isNull,
+    );
+  });
+
+  test('reportApplied 只在 paint 补报后记到可见延迟，并写进 Bridge 日志',
+      () async {
+    final controller = StreamController<PeerControlEvent>.broadcast();
+    final tools = _testTools(controller.stream);
+    addTearDown(() async {
+      await controller.close();
+      tools.dispose();
+    });
+    final sentAt = DateTime.now().millisecondsSinceEpoch - 120;
+    final event = _parsedHotReloadEvent(sentAtMs: sentAt);
+
+    // 旧签名 / 帧解析时刻仍然是「解析」这一档，不提前记 paint 时间戳。
+    tools.reportApplied(event, success: true);
+    final parseLatency = tools.lastHotReloadLatencyMs;
+    expect(tools.hotReloadCount, 1);
+    expect(parseLatency, isNotNull);
+    expect(tools.lastPaintedAtMs, isNull);
+    expect(tools.visibleLatencyMs, isNull);
+    expect(tools.lastVisibleUpdateMs, isNull);
+    expect(tools.log.where((entry) => entry.op == 'hot_reload_visible'),
+        isEmpty);
+
+    final paintedAt = DateTime.now().millisecondsSinceEpoch;
+    final expectedVisible = paintedAt - sentAt;
+    tools.reportApplied(event, success: true, paintedAtMs: paintedAt);
+    expect(tools.lastPaintedAtMs, paintedAt);
+    expect(tools.visibleLatencyMs, expectedVisible);
+    expect(tools.lastVisibleUpdateMs, expectedVisible);
+    expect(tools.hotReloadCount, 1, reason: 'paint 补报不能重复计数');
+    expect(tools.lastHotReloadLatencyMs, parseLatency,
+        reason: '解析延迟不能被到可见延迟覆盖');
+
+    final entry = tools.log.singleWhere(
+      (entry) => entry.op == 'hot_reload_visible',
+    );
+    expect(entry.detail, contains('到可见 $expectedVisible ms'));
+    expect(entry.detail, contains('解析 $parseLatency ms'));
+    expect(entry.detail, contains('paint_at_ms=$paintedAt'));
+  });
+
+  test('diagnostics 不换树，不算可见更新', () async {
+    final controller = StreamController<PeerControlEvent>.broadcast();
+    final tools = _testTools(controller.stream);
+    addTearDown(() async {
+      await controller.close();
+      tools.dispose();
+    });
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final event = _parsedHotReloadEvent(
+      event: kAppEventDiagnostics,
+      sentAtMs: now - 120,
+    );
+
+    tools.reportApplied(event, success: true);
+    // 即便有人误传 paint 时间戳，diagnostics 也不记可见更新。
+    tools.reportApplied(event, success: true, paintedAtMs: now);
+    expect(tools.hotReloadCount, 0);
+    expect(tools.diagnostics.single['code'], 'E_PAGE_NODE_INVALID');
+    expect(tools.lastPaintedAtMs, isNull);
+    expect(tools.visibleLatencyMs, isNull);
+    expect(tools.lastVisibleUpdateMs, isNull);
+    expect(tools.log.where((entry) => entry.op == 'hot_reload_visible'),
+        isEmpty);
+  });
+
+  test('时钟倾斜 / 缺 sent_at_ms 不产生假延迟', () async {
+    final controller = StreamController<PeerControlEvent>.broadcast();
+    final tools = _testTools(controller.stream);
+    addTearDown(() async {
+      await controller.close();
+      tools.dispose();
+    });
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final valid = _parsedHotReloadEvent(sentAtMs: now - 100);
+    tools.reportApplied(valid, success: true);
+    tools.reportApplied(valid, success: true, paintedAtMs: now);
+    expect(tools.visibleLatencyMs, 100);
+
+    for (final sentAt in <Object?>[now + 1000, now - 60001, null]) {
+      final event = _parsedHotReloadEvent(sentAtMs: sentAt);
+      final paintedAt = DateTime.now().millisecondsSinceEpoch;
+      tools.reportApplied(event, success: true);
+      tools.reportApplied(event, success: true, paintedAtMs: paintedAt);
+      expect(tools.visibleLatencyMs, isNull, reason: 'sent_at_ms=$sentAt');
+      expect(tools.lastVisibleUpdateMs, isNull);
+      expect(tools.lastPaintedAtMs, paintedAt,
+          reason: 'paint 时间戳本身仍可查，但不生成假延迟');
+      final entry = tools.log.lastWhere(
+        (entry) => entry.op == 'hot_reload_visible',
+      );
+      expect(entry.detail, contains('到可见 - ms'));
+      expect(entry.detail, contains('无可信窗口'));
+    }
   });
 
   test('resyncFromHost 用主机当前树补齐缺口并保留页面 state', () async {

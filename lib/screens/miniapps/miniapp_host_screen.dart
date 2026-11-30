@@ -108,6 +108,8 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
   ) async {
     if (event.isDraftChanged) {
       // 主机标记 requires_render（大草稿 / 事件缺口）：重新拉全量树。
+      // resyncFromHost() 内含额外一次 render RTT；post-frame 回调在它返回
+      // 之后才注册，所以这段 RTT 落在同一个「到可见」窗口内。
       if (event.payload['requires_render'] == true) {
         final ok = await session.resyncFromHost();
         _devTools.reportApplied(event, success: ok);
@@ -116,6 +118,7 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
           detail: 'requires_render ${session.lastResyncError ?? ''}',
           error: ok ? null : (session.lastResyncError ?? 'E_OFFLINE'),
         );
+        _scheduleVisibleReport(event, success: ok);
         return;
       }
       var ok = false;
@@ -127,14 +130,40 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
       _devTools.reportApplied(event, success: ok);
       _devTools.recordLocal(
         'hot_reload',
-        detail: '${event.latencyMs ?? '-'} ms · ${event.snapshotId ?? '-'}',
+        detail: '解析 ${event.latencyMs ?? '-'} ms · ${event.snapshotId ?? '-'}',
         error: ok ? null : 'E_INPUT_INVALID',
       );
+      _scheduleVisibleReport(event, success: ok);
     } else {
-      // 校验失败：不替换树，只把诊断塞进已有的错误浮层。
+      // 校验失败：不替换树，只把诊断塞进已有的错误浮层。diagnostics
+      // 不算「可见更新」，不安排 post-frame 回调、不记 paint 延迟。
       session.applyDiagnostics(event.diagnostics);
       _devTools.reportApplied(event, success: true);
     }
+  }
+
+  /// 只有 `draft_changed` 成功应用后才安排 paint 终点。
+  ///
+  /// 起点用主机 payload 构造时的 `sent_at_ms`（不是 WS 真正 send 时刻，
+  /// 主机侧仍有残留口径差）；终点在这里的 `addPostFrameCallback` 里取
+  /// `DateTime.now()`，即 session.applyHotReload / resyncFromHost 完成并
+  /// `notifyListeners()` 触发 rebuild 后的下一帧 paint 完成。窗口含帧解析、
+  /// 树应用、额外 `render` RTT 和 paint。addPostFrameCallback 不主动请求帧，
+  /// 所以显式 ensureVisualUpdate；页面已关闭时直接丢弃回调。
+  void _scheduleVisibleReport(
+    MiniAppHotReloadEvent event, {
+    bool success = false,
+  }) {
+    if (!mounted || !success || !event.isDraftChanged) return;
+    WidgetsBinding.instance.ensureVisualUpdate();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _devTools.reportApplied(
+        event,
+        success: true,
+        paintedAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+    });
   }
 
   Future<void> _loadSession() async {
@@ -380,7 +409,8 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
                     padding: const EdgeInsets.only(right: 4),
                     child: Center(
                       child: Text(
-                        '热更新 ${_devTools.lastHotReloadLatencyMs ?? '-'} ms',
+                        '解析 ${_devTools.lastHotReloadLatencyMs ?? '-'} ms · '
+                        '到可见 ${_devTools.visibleLatencyMs ?? '-'} ms',
                         key: const Key('miniapp-hot-reload-latency'),
                         style: const TextStyle(fontSize: 11),
                       ),
