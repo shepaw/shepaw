@@ -46,6 +46,35 @@ String applyResumeDelta({
   return delta.substring(skip);
 }
 
+/// 按阶段切分的续传增量去重：跳过发送 resume_req 之后已由 live chunk 收到的
+/// `receivedLength - baseLength` 个 UTF-16 码元，保留每段的 `progress` / `answer`
+/// 归类，避免「思考期断线、切正文后重连」把思考文本泄漏进回答气泡。
+List<({String kind, String text})> applyTypedResumeDeltas({
+  required List<dynamic> rawDeltas,
+  required int receivedLength,
+  required int baseLength,
+}) {
+  var skip = receivedLength - baseLength;
+  if (skip < 0) skip = 0;
+  final out = <({String kind, String text})>[];
+  for (final item in rawDeltas) {
+    if (item is! Map) continue;
+    final text = item['text'] as String? ?? '';
+    if (text.isEmpty) continue;
+    final kind = item['kind'] == 'progress' ? 'progress' : 'answer';
+    if (skip >= text.length) {
+      skip -= text.length;
+      continue;
+    }
+    final slice = skip > 0 ? text.substring(skip) : text;
+    skip = 0;
+    if (slice.isNotEmpty) {
+      out.add((kind: kind, text: slice));
+    }
+  }
+  return out;
+}
+
 /// turn 看门狗判定结果。
 enum TurnWatchdogVerdict {
   /// 一切正常，继续等待。

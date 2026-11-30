@@ -1113,6 +1113,9 @@ class ChatService {
         onStreamChunk?.call(task.agentId, task.agentName, chunk);
       };
       task.onMessageMetadata = (metadata) {
+        final merged = Map<String, dynamic>.from(task.metadata ?? {});
+        merged.addAll(metadata);
+        task.metadata = merged;
         onMessageMetadata?.call(task.agentId, task.agentName, metadata);
       };
       task.onTaskFinished = () {

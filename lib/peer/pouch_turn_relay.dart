@@ -10,6 +10,7 @@ import '../../models/attachment_data.dart';
 import '../../models/client_device_info.dart';
 import '../../models/message.dart';
 import '../../services/local_database_service.dart';
+import '../../services/logger_service.dart';
 import '../../storage/pouch_context_switcher.dart';
 import '../../storage/pouch_sqlite.dart';
 import '../../storage/pouch_role.dart';
@@ -17,7 +18,9 @@ import '../../storage/pouch_session.dart';
 import 'pouch_attachment.dart';
 import 'services/hub_group_sessions.dart';
 import 'services/peer_connection_manager.dart';
+import 'services/peer_connection.dart';
 import 'services/peer_inflight_turn.dart';
+import 'services/peer_turn_resume.dart';
 
 /// 用户从排队面板删掉了一条还没开跑的消息。
 ///
@@ -68,17 +71,105 @@ class PouchTurnRelay {
     _pendingReadAgentByChannel.clear();
     _pendingReadAllAgentIds.clear();
     for (final turn in _pending.values) {
+      turn.disposeTimers();
       if (!turn.completer.isCompleted) {
         turn.completer.completeError(StateError('换了储物袋'));
       }
     }
     _pending.clear();
+    _attachRequests.clear();
     _lanes.clear();
   }
 
   final _uuid = const Uuid();
   final _pending = <String, _PendingTurn>{};
+  /// `turn_attach_req.request_id` → 正在续流的回合 `turnId`。
+  final _attachRequests = <String, String>{};
   final _lanes = <String, Future<void>>{};
+  StreamSubscription<PeerConnectionEvent>? _connSub;
+
+  /// 单测注入发送通道，避免依赖真实 PeerConnectionManager。
+  @visibleForTesting
+  Future<bool> Function(String peerId, Map<String, dynamic> frame)?
+      debugSendControlOverride;
+
+  /// 单测可缩短投递探测延迟。
+  @visibleForTesting
+  Duration? debugDeliveryProbeDelay;
+
+  static const Duration _defaultDeliveryProbeDelay = Duration(seconds: 12);
+  static const Duration _defaultReadTimeout = Duration(seconds: 15);
+
+  void _ensureConnectionListener() {
+    _connSub ??= PeerConnectionManager.instance.events.listen((event) {
+      if (event.type == PeerConnectionEventType.connected) {
+        handlePeerReconnected(event.peerId);
+      }
+    });
+  }
+
+  /// 连接重建后，为该主机上仍在等待中的 DM/群聊回合自动发 `turn_attach_req` 续流，
+  /// 避免断线后 Hub `LiveTurns` 摘掉旧订阅者导致气泡冻死。
+  @visibleForTesting
+  void handlePeerReconnected(String peerId) {
+    if (peerId.isEmpty || _pending.isEmpty) return;
+    for (final entry in _pending.entries.toList()) {
+      final turnId = entry.key;
+      final pending = entry.value;
+      if (!pending.trackLiveTurn ||
+          pending.hostPeerId != peerId ||
+          pending.completer.isCompleted) {
+        continue;
+      }
+      unawaited(_reattachTurn(peerId, turnId, pending));
+    }
+  }
+
+  Future<bool> _sendControlFrame(
+    String peerId,
+    Map<String, dynamic> frame, {
+    Duration? waitForReconnect,
+  }) {
+    final override = debugSendControlOverride;
+    if (override != null) return override(peerId, frame);
+    return PeerConnectionManager.instance.sendControl(
+      peerId,
+      frame,
+      waitForReconnect: waitForReconnect,
+    );
+  }
+
+  Future<void> _reattachTurn(
+    String peerId,
+    String turnId,
+    _PendingTurn pending,
+  ) async {
+    if (pending.reattaching || pending.completer.isCompleted) return;
+    if (!identical(_pending[turnId], pending)) return;
+    pending.reattaching = true;
+    final attachReqId = _uuid.v4();
+    _attachRequests.removeWhere((_, id) => id == turnId);
+    _attachRequests[attachReqId] = turnId;
+    try {
+      final sent = await _sendControlFrame(
+        peerId,
+        <String, dynamic>{
+          'type': 'turn_attach_req',
+          'request_id': attachReqId,
+          'turn_id': turnId,
+          'known_content_length': pending.receivedContentLength,
+        },
+        waitForReconnect: const Duration(seconds: 6),
+      );
+      if (!sent) {
+        _attachRequests.remove(attachReqId);
+      }
+    } catch (_) {
+      _attachRequests.remove(attachReqId);
+    } finally {
+      pending.reattaching = false;
+    }
+  }
   final _pendingReadChannelIds = <String>{};
   final _pendingReadAgentByChannel = <String, String>{};
   final _pendingReadAllAgentIds = <String>{};
@@ -190,6 +281,7 @@ class PouchTurnRelay {
     final done = await _forward(
       hostPeerId: hostPeerId,
       channelId: channelId,
+      trackLiveTurn: true,
       frame: groupTurnFrame(
         channelId: channelId,
         content: content,
@@ -293,6 +385,7 @@ class PouchTurnRelay {
     final done = await _forward(
       hostPeerId: hostPeerId,
       channelId: channelId,
+      trackLiveTurn: true,
       onRequestStarted: onRequestStarted,
       frame: <String, dynamic>{
         'type': dmRequestType,
@@ -357,10 +450,12 @@ class PouchTurnRelay {
     String? beforeCreatedAt,
     String? messageId,
     bool compact = false,
+    Duration timeout = _defaultReadTimeout,
   }) async {
     final pouchId = (await PouchSessionStore.readActive())?.pouchId ?? '';
     final done = await _forward(
       hostPeerId: hostPeerId,
+      timeout: timeout,
       frame: <String, dynamic>{
         'type': readRequestType,
         if (pouchId.isNotEmpty) 'pouch_id': pouchId,
@@ -679,14 +774,34 @@ class PouchTurnRelay {
     final cardChannel = rawChannel.startsWith('psess_')
         ? rawChannel.substring('psess_'.length)
         : rawChannel;
-    await PeerConnectionManager.instance.sendControl(hostPeerId, {
+    final payloadFrame = <String, dynamic>{
       'type': interactionResponseType,
       'request_id': event['request_id'],
       'interaction_id': event['interaction_id'],
       'result': result,
       if (cardChannel.isNotEmpty && cardChannel != 'default')
         'channel_id': cardChannel,
-    });
+    };
+    var sent = await instance._sendControlFrame(
+      hostPeerId,
+      payloadFrame,
+      waitForReconnect: const Duration(seconds: 8),
+    );
+    if (!sent) {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      sent = await instance._sendControlFrame(
+        hostPeerId,
+        payloadFrame,
+        waitForReconnect: const Duration(seconds: 8),
+      );
+    }
+    if (!sent) {
+      LoggerService().warning(
+        '交互响应未能送达主机 interactionId=${event['interaction_id']} '
+        'requestId=${event['request_id']}',
+        tag: 'PouchTurnRelay',
+      );
+    }
   }
 
   bool isWatching(String turnId) => _pending.containsKey(turnId);
@@ -869,6 +984,7 @@ class PouchTurnRelay {
   }) {
     final pending = _PendingTurn(
       (_) {},
+      hostPeerId: '',
       channelId: '',
     );
     _pending[requestId] = pending;
@@ -924,13 +1040,108 @@ class PouchTurnRelay {
     // started / queued 都**不** complete：_forward 要等真正的 done。
     // 旧实现把 queued 转成 kind:'queued'，而它在 completeOn 里，会让排队
     // 消息立刻返回空 buffer、落一条空回复。
-    if (disposition == 'queued') {
-      final pending = _pending[requestId];
-      if (pending != null) {
+    final pending = _pending[requestId];
+    if (pending != null) {
+      pending.heardFromHost = true;
+      pending.deliveryProbeTimer?.cancel();
+      pending.deliveryProbeTimer = null;
+      if (disposition == 'queued') {
         pending.hostQueued = true;
+        pending.onProgress?.call();
+      } else if (disposition == 'started') {
+        pending.hostQueued = false;
         pending.onProgress?.call();
       }
     }
+  }
+
+  /// 主机对 `turn_attach_req` 回了 `agent_error (end_reason: lost)`。
+  /// 如果这轮之前从未收到主机任何确认（大概率写进半开连接），立刻补发一次或报错，
+  /// 避免在 30 分钟 watchdog 里死等；如果主机曾受理过，则收口为 host_idle 交由历史兜底。
+  void onAttachError(Map<String, dynamic> data) {
+    final attachReqId = data['request_id'] as String? ?? '';
+    final turnId = _attachRequests.remove(attachReqId);
+    if (turnId == null) return;
+    final pending = _pending[turnId];
+    if (pending == null || pending.completer.isCompleted) return;
+    if (!pending.heardFromHost &&
+        pending.resendCount == 0 &&
+        pending.outgoingFrame != null) {
+      pending.resendCount++;
+      unawaited(_resendTurn(turnId, pending));
+      return;
+    }
+    if (pending.heardFromHost) {
+      // 主机曾受理，但 LiveTurns 槽已被淘汰（回合早已结束或主机重启）：
+      // 用 host_idle 收口，交由 durable message.created / 历史对账补齐。
+      pending.done = <String, dynamic>{
+        'kind': 'done',
+        'request_id': turnId,
+        'content': '',
+        'host_idle': true,
+        'host_idle_reason': 'attach_lost',
+      };
+      pending.disposeTimers();
+      _pending.remove(turnId);
+      pending.completer.complete();
+      return;
+    }
+    pending.disposeTimers();
+    _pending.remove(turnId);
+    pending.completer.completeError(
+      StateError(data['message'] as String? ?? '消息未能送达主机，请重新发送'),
+    );
+  }
+
+  /// 主机队列满 / 限流回 `peer_busy`：对尚未被受理的回合做有限次退避重发，
+  /// 次数用尽后立即报错收口，不再静默挂死到 30 分钟超时。
+  void onPeerBusy(Map<String, dynamic> data) {
+    final requestId = data['request_id'] as String? ?? '';
+    if (requestId.isEmpty) return;
+    final pending = _pending[requestId];
+    if (pending == null || pending.completer.isCompleted || pending.heardFromHost) {
+      return;
+    }
+    final retryAfterMs = (data['retry_after_ms'] as num?)?.toInt() ?? 1000;
+    final delayMs = retryAfterMs.clamp(300, 5000);
+    if (pending.resendCount < 2 && pending.outgoingFrame != null) {
+      pending.resendCount++;
+      pending.retryTimer?.cancel();
+      pending.retryTimer = Timer(Duration(milliseconds: delayMs), () {
+        pending.retryTimer = null;
+        if (!pending.completer.isCompleted &&
+            identical(_pending[requestId], pending) &&
+            !pending.heardFromHost) {
+          unawaited(_resendTurn(requestId, pending));
+        }
+      });
+      return;
+    }
+    pending.disposeTimers();
+    _pending.remove(requestId);
+    pending.completer.completeError(
+      StateError(data['message'] as String? ?? '主机正忙，请稍后重试'),
+    );
+  }
+
+  Future<void> _resendTurn(String turnId, _PendingTurn pending) async {
+    final frame = pending.outgoingFrame;
+    if (frame == null || pending.completer.isCompleted) return;
+    final sent = await _sendControlFrame(
+      pending.hostPeerId,
+      frame,
+      waitForReconnect: const Duration(seconds: 6),
+    );
+    if (!identical(_pending[turnId], pending) || pending.completer.isCompleted) {
+      return;
+    }
+    if (!sent) {
+      pending.disposeTimers();
+      _pending.remove(turnId);
+      pending.completer.completeError(StateError('无法把回合交给储物袋主机'));
+      return;
+    }
+    _armDeliveryProbe(turnId, pending);
   }
 
   /// `session.state` 里 durable 的队列信息：session_ack 是单播直发、可能丢帧，
@@ -952,6 +1163,9 @@ class PouchTurnRelay {
     final requestId = data['request_id'] as String? ?? '';
     final pending = _pending[requestId];
     if (pending == null) return;
+    pending.heardFromHost = true;
+    pending.deliveryProbeTimer?.cancel();
+    pending.deliveryProbeTimer = null;
     final kind = data['kind'] as String? ?? '';
     // 任何回合进度帧（chunk/thinking/tool_*/start/metadata/done）都说明已经
     // 开跑，解除排队标记并重挂 watchdog；只有 error/queued 例外。
@@ -960,6 +1174,8 @@ class PouchTurnRelay {
       pending.onProgress?.call();
     }
     if (kind == 'error') {
+      pending.disposeTimers();
+      _attachRequests.removeWhere((_, id) => id == requestId);
       _pending.remove(requestId);
       final message = data['message'] as String? ?? '主机回合失败';
       if (!pending.completer.isCompleted) {
@@ -967,12 +1183,54 @@ class PouchTurnRelay {
       }
       return;
     }
-    pending.onEvent(data);
+    var dispatched = data;
+    if (kind == 'chunk') {
+      final chunk = data['chunk'] as String? ?? '';
+      final offset = data['offset'];
+      if (offset is int) {
+        final aligned = alignLiveChunk(
+          content: chunk,
+          offset: offset,
+          receivedLength: pending.receivedContentLength,
+        );
+        if (aligned.gap) {
+          unawaited(_reattachTurn(pending.hostPeerId, requestId, pending));
+          return;
+        }
+        final rest = aligned.content;
+        if (rest == null || rest.isEmpty) return;
+        pending.receivedContentLength += rest.length;
+        if (rest != chunk) {
+          dispatched = <String, dynamic>{...data, 'chunk': rest};
+        }
+      } else {
+        pending.receivedContentLength += chunk.length;
+      }
+    }
+    pending.onEvent(dispatched);
     if (pending.completeOn.contains(kind)) {
-      pending.done = data;
+      pending.done = dispatched;
+      pending.disposeTimers();
+      _attachRequests.removeWhere((_, id) => id == requestId);
       _pending.remove(requestId);
       if (!pending.completer.isCompleted) pending.completer.complete();
     }
+  }
+
+  void _armDeliveryProbe(String turnId, _PendingTurn pending) {
+    if (!pending.trackLiveTurn) return;
+    pending.deliveryProbeTimer?.cancel();
+    final delay = debugDeliveryProbeDelay ?? _defaultDeliveryProbeDelay;
+    pending.deliveryProbeTimer = Timer(delay, () {
+      pending.deliveryProbeTimer = null;
+      if (pending.completer.isCompleted ||
+          pending.heardFromHost ||
+          pending.hostQueued ||
+          !identical(_pending[turnId], pending)) {
+        return;
+      }
+      unawaited(_reattachTurn(pending.hostPeerId, turnId, pending));
+    });
   }
 
   Future<T> _lane<T>(String channelId, Future<T> Function() action) {
@@ -1000,22 +1258,28 @@ class PouchTurnRelay {
     required void Function(Map<String, dynamic> event) onEvent,
     String? requestId,
     String? channelId,
+    bool trackLiveTurn = false,
+    Duration? timeout,
     void Function(String requestId)? onRequestStarted,
     Set<String> completeOn = const {'done', 'queued', 'queue_ok'},
   }) async {
+    if (trackLiveTurn) _ensureConnectionListener();
     final id = requestId ?? _uuid.v4();
     // request id 在 relay 内部生成；必须在发帧前回填给调用方的 ActiveTask，
     // 否则主机 idle 精确认领（metadata['request_id']）永远命中不到惜宝
     // relay / forwardDm 这条主链，抽屉 typing 与前台图标会一直挂着。
     onRequestStarted?.call(id);
+    frame['request_id'] = id;
     final pending = _PendingTurn(
       onEvent,
+      hostPeerId: hostPeerId,
       channelId: channelId ?? '',
+      trackLiveTurn: trackLiveTurn,
+      outgoingFrame: Map<String, dynamic>.from(frame),
       completeOn: completeOn,
     );
     _pending[id] = pending;
-    frame['request_id'] = id;
-    final sent = await PeerConnectionManager.instance.sendControl(
+    final sent = await _sendControlFrame(
       hostPeerId,
       frame,
       // 切网后旧连接常先断开，connectivity 监听到稳定要 ~800ms 去抖 + 探活。
@@ -1023,20 +1287,25 @@ class PouchTurnRelay {
       waitForReconnect: const Duration(seconds: 6),
     );
     if (!sent) {
+      pending.disposeTimers();
       _pending.remove(id);
       throw StateError('无法把回合交给储物袋主机');
     }
+    _armDeliveryProbe(id, pending);
     // 等待 completer：错误回执（queue 满 / 引擎失败）能原样抛给调用方。
     // watchdog 用单调 Timer 收口，进度帧或 hostQueued 变化时经 onProgress
     // 重挂窗口——不用墙钟、不轮询、定时器数量与进度帧数同阶。
     Timer? watchdog;
     void armWatchdog() {
       watchdog?.cancel();
-      final limit = pending.hostQueued
-          ? const Duration(hours: 25)
-          : const Duration(minutes: 30);
+      final limit = timeout ??
+          (pending.hostQueued
+              ? const Duration(hours: 25)
+              : const Duration(minutes: 30));
       watchdog = Timer(limit, () {
         if (pending.completer.isCompleted) return;
+        pending.disposeTimers();
+        _attachRequests.removeWhere((_, turnId) => turnId == id);
         _pending.remove(id);
         pending.completer.completeError(
           TimeoutException('主机回合超时未收尾', limit),
@@ -1050,7 +1319,9 @@ class PouchTurnRelay {
       await pending.completer.future;
     } finally {
       watchdog?.cancel();
+      pending.disposeTimers();
       pending.onProgress = null;
+      _attachRequests.removeWhere((_, turnId) => turnId == id);
       _pending.remove(id);
     }
     return pending.done;
@@ -1170,12 +1441,18 @@ class PouchInteractionWait {
 class _PendingTurn {
   _PendingTurn(
     this.onEvent, {
+    required this.hostPeerId,
     required this.channelId,
+    this.trackLiveTurn = false,
+    this.outgoingFrame,
     this.completeOn = const {'done', 'queued', 'queue_ok'},
   });
 
   final void Function(Map<String, dynamic> event) onEvent;
+  final String hostPeerId;
   final String channelId;
+  final bool trackLiveTurn;
+  final Map<String, dynamic>? outgoingFrame;
   final Set<String> completeOn;
   final Completer<void> completer = Completer<void>();
   Map<String, dynamic> done = const {};
@@ -1184,6 +1461,28 @@ class _PendingTurn {
   /// 跑完），超时上限放宽到 25 小时，避免误判失败后主机又照常执行。
   bool hostQueued = false;
 
+  /// 已收到该回合的 UTF-16 正文长度，用于断线重连 `turn_attach_req` 断点续传与去重。
+  int receivedContentLength = 0;
+
+  /// 是否已收到过主机针对本回合的任意帧（`session_ack` 或 `pouch_turn_event`）。
+  bool heardFromHost = false;
+
+  /// 是否已有 `turn_attach_req` 在途，避免短时间重复发。
+  bool reattaching = false;
+
+  /// `peer_busy` / `attach_lost` 自动补发计数。
+  int resendCount = 0;
+
+  Timer? deliveryProbeTimer;
+  Timer? retryTimer;
+
   /// 收到进度帧时重挂 watchdog。由 _forward 设置。
   void Function()? onProgress;
+
+  void disposeTimers() {
+    deliveryProbeTimer?.cancel();
+    deliveryProbeTimer = null;
+    retryTimer?.cancel();
+    retryTimer = null;
+  }
 }

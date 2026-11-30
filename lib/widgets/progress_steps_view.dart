@@ -3,11 +3,11 @@ import 'package:flutter/material.dart';
 import '../l10n/app_localizations.dart';
 import '../models/progress_step.dart';
 
-/// 气泡上方的多层折叠区：摘要行 → 步骤列表 → 单步详情（思考正文）。
+/// 气泡上方的多层折叠区：摘要行 → 步骤列表 → 单步详情（思考正文 / 工具入参与执行结果）。
 ///
 /// 数据来自主机下发的 `metadata.progress_steps`。摘要行流式时显示当前动作，
-/// 结束后收成「思考 3 秒 · 5 次工具调用」；展开是逐行的步骤，带有正文的步骤
-/// （目前是思考）可以再点开。
+/// 结束后收成「思考 3 秒 · 5 次工具调用」；展开是逐行的步骤，带有思考正文或
+/// 工具入参/输出/错误的步骤可以再点开查看详情。
 class ProgressStepsView extends StatefulWidget {
   final List<ProgressStep> steps;
 
@@ -16,6 +16,10 @@ class ProgressStepsView extends StatefulWidget {
   final bool hasAnswer;
   final bool autoCollapse;
   final bool isMyMessage;
+
+  /// 稳定状态键（如 `request_id` / `message.id`），用于在流式占位 id 切换为
+  /// 落库 id 时保留用户手动展开/收起的折叠状态。
+  final String? stateKey;
 
   /// 渲染步骤正文（思考文字）。由气泡传入，沿用气泡自己的 markdown 样式。
   final Widget Function(BuildContext context, String body, bool streaming)
@@ -29,6 +33,7 @@ class ProgressStepsView extends StatefulWidget {
     required this.autoCollapse,
     required this.isMyMessage,
     required this.bodyBuilder,
+    this.stateKey,
   });
 
   /// 摘要行文案。独立成纯函数，方便单测。
@@ -55,19 +60,19 @@ class ProgressStepsView extends StatefulWidget {
           : '${running.title}: $summary';
     }
 
-    var thoughtSeconds = 0;
+    var thoughtMs = 0;
     var hasThought = false;
     var tools = 0;
     var failed = 0;
     for (final step in steps) {
       if (step.omitted > 0) {
-        tools += step.omitted;
+        tools += step.omittedTools >= 0 ? step.omittedTools : step.omitted;
         continue;
       }
       switch (step.type) {
         case ProgressStepType.thought:
           hasThought = true;
-          thoughtSeconds += step.duration?.inSeconds ?? 0;
+          thoughtMs += step.duration?.inMilliseconds ?? 0;
         case ProgressStepType.tool:
           tools++;
           if (step.status == ProgressStepStatus.failed) failed++;
@@ -75,6 +80,7 @@ class ProgressStepsView extends StatefulWidget {
           break;
       }
     }
+    final thoughtSeconds = thoughtMs >= 1000 ? (thoughtMs / 1000).round() : 0;
     final parts = <String>[
       if (hasThought)
         thoughtSeconds >= 1
@@ -123,7 +129,23 @@ class ProgressStepsView extends StatefulWidget {
   State<ProgressStepsView> createState() => _ProgressStepsViewState();
 }
 
+/// 跨占位换壳（`streaming_*` → `peerhist_*`）保留用户手动展开/收起状态的小型 LRU 缓存。
+class _SavedExpandState {
+  bool expanded;
+  bool userToggled;
+  final Map<String, bool> stepOverride;
+
+  _SavedExpandState({
+    required this.expanded,
+    required this.userToggled,
+    Map<String, bool>? stepOverride,
+  }) : stepOverride = stepOverride ?? <String, bool>{};
+}
+
 class _ProgressStepsViewState extends State<ProgressStepsView> {
+  static final Map<String, _SavedExpandState> _savedStates = {};
+  static const int _maxSavedStates = 128;
+
   late bool _expanded;
   bool _userToggled = false;
   final Map<String, bool> _stepOverride = {};
@@ -131,12 +153,48 @@ class _ProgressStepsViewState extends State<ProgressStepsView> {
   @override
   void initState() {
     super.initState();
-    _expanded = widget.isStreaming && !widget.hasAnswer;
+    final key = widget.stateKey;
+    final saved = key != null && key.isNotEmpty ? _savedStates[key] : null;
+    if (saved != null && saved.userToggled) {
+      _expanded = saved.expanded;
+      _userToggled = true;
+      _stepOverride.addAll(saved.stepOverride);
+    } else {
+      _expanded = widget.isStreaming && !widget.hasAnswer;
+    }
+  }
+
+  void _persistState() {
+    final key = widget.stateKey;
+    if (key == null || key.isEmpty) return;
+    _savedStates.remove(key);
+    _savedStates[key] = _SavedExpandState(
+      expanded: _expanded,
+      userToggled: _userToggled,
+      stepOverride: Map<String, bool>.from(_stepOverride),
+    );
+    while (_savedStates.length > _maxSavedStates) {
+      _savedStates.remove(_savedStates.keys.first);
+    }
   }
 
   @override
   void didUpdateWidget(covariant ProgressStepsView old) {
     super.didUpdateWidget(old);
+    if (old.stateKey != widget.stateKey) {
+      final key = widget.stateKey;
+      final saved = key != null && key.isNotEmpty ? _savedStates[key] : null;
+      _stepOverride.clear();
+      if (saved != null && saved.userToggled) {
+        _expanded = saved.expanded;
+        _userToggled = true;
+        _stepOverride.addAll(saved.stepOverride);
+      } else {
+        _userToggled = false;
+        _expanded = widget.isStreaming && !widget.hasAnswer;
+      }
+      return;
+    }
     if (_userToggled || !widget.autoCollapse) return;
     final answerStarted = widget.hasAnswer && !old.hasAnswer;
     final finished = old.isStreaming && !widget.isStreaming;
@@ -176,6 +234,7 @@ class _ProgressStepsViewState extends State<ProgressStepsView> {
           onTap: () => setState(() {
             _userToggled = true;
             _expanded = !_expanded;
+            _persistState();
           }),
           behavior: HitTestBehavior.opaque,
           child: Padding(
@@ -221,14 +280,16 @@ class _ProgressStepsViewState extends State<ProgressStepsView> {
                     step: step,
                     l10n: l10n,
                     color: headerColor,
+                    isMyMessage: widget.isMyMessage,
                     expanded: _stepExpanded(step),
                     streaming: widget.isStreaming && step.isRunning,
                     bodyBuilder: widget.bodyBuilder,
-                    onToggle: step.hasBody
-                        ? () => setState(
-                              () =>
-                                  _stepOverride[step.id] = !_stepExpanded(step),
-                            )
+                    onToggle: step.hasExpandableContent
+                        ? () => setState(() {
+                              _userToggled = true;
+                              _stepOverride[step.id] = !_stepExpanded(step);
+                              _persistState();
+                            })
                         : null,
                   ),
               ],
@@ -239,10 +300,72 @@ class _ProgressStepsViewState extends State<ProgressStepsView> {
   }
 }
 
+/// 交错输出（回答段 1 → 再次进入思考/工具）时在正文下方展示的紧凑实时状态条：
+/// 顶部折叠区在正文开始后已自动收起（或已滚出视口上方），这里让用户始终能
+/// 看到当前正在执行的思考或工具调用，而不是气泡底部一片静止。
+class ProgressLiveActivityPill extends StatelessWidget {
+  final List<ProgressStep> steps;
+  final bool isMyMessage;
+
+  const ProgressLiveActivityPill({
+    super.key,
+    required this.steps,
+    required this.isMyMessage,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final fg = isMyMessage ? Colors.white70 : onSurface.withValues(alpha: 0.65);
+    final bg = isMyMessage
+        ? Colors.white.withValues(alpha: 0.12)
+        : onSurface.withValues(alpha: 0.06);
+    ProgressStep? active;
+    for (final step in steps.reversed) {
+      if (step.isRunning) {
+        active = step;
+        break;
+      }
+    }
+    final label = ProgressStepsView.headerText(l10n, steps, streaming: true);
+    final icon = active != null
+        ? ProgressStepsView.iconFor(active)
+        : Icons.hourglass_top_rounded;
+
+    return Container(
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _Spinner(color: fg),
+          const SizedBox(width: 6),
+          Icon(icon, size: 13, color: fg),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: fg),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _StepRow extends StatelessWidget {
   final ProgressStep step;
   final AppLocalizations l10n;
   final Color color;
+  final bool isMyMessage;
   final bool expanded;
   final bool streaming;
   final VoidCallback? onToggle;
@@ -252,6 +375,7 @@ class _StepRow extends StatelessWidget {
     required this.step,
     required this.l10n,
     required this.color,
+    required this.isMyMessage,
     required this.expanded,
     required this.streaming,
     required this.bodyBuilder,
@@ -320,7 +444,20 @@ class _StepRow extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         onToggle == null ? row : InkWell(onTap: onToggle, child: row),
-        if (expanded && step.hasBody)
+        if (!expanded && failed && step.hasError)
+          Padding(
+            padding: const EdgeInsets.only(left: 20, bottom: 2),
+            child: Text(
+              step.error!.split('\n').first,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11,
+                color: Colors.redAccent,
+              ),
+            ),
+          ),
+        if (expanded && step.hasExpandableContent)
           Container(
             margin: const EdgeInsets.only(left: 6, bottom: 4),
             padding: const EdgeInsets.only(left: 10),
@@ -329,9 +466,184 @@ class _StepRow extends StatelessWidget {
                 left: BorderSide(color: color.withValues(alpha: 0.4), width: 2),
               ),
             ),
-            child: bodyBuilder(context, step.body!, streaming),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (step.hasBody)
+                  _BoundedThinkingBox(
+                    streaming: streaming,
+                    child: bodyBuilder(context, step.body!, streaming),
+                  ),
+                if (step.hasInput)
+                  _ToolDetailBlock(
+                    label: 'Input',
+                    text: step.input!,
+                    isError: false,
+                    isMyMessage: isMyMessage,
+                    maxHeight: 150,
+                  ),
+                if (step.hasOutput)
+                  _ToolDetailBlock(
+                    label: 'Output',
+                    text: step.output!,
+                    isError: false,
+                    isMyMessage: isMyMessage,
+                    maxHeight: 220,
+                  ),
+                if (step.hasError)
+                  _ToolDetailBlock(
+                    label: 'Error',
+                    text: step.error!,
+                    isError: true,
+                    isMyMessage: isMyMessage,
+                    maxHeight: 180,
+                  ),
+              ],
+            ),
           ),
       ],
+    );
+  }
+}
+
+/// 思考正文限高可滚容器：流式展开时限制最大高度并自动滚到底部，
+/// 避免长推理过程把聊天视口撑爆到数屏高。
+class _BoundedThinkingBox extends StatefulWidget {
+  final bool streaming;
+  final Widget child;
+
+  const _BoundedThinkingBox({
+    required this.streaming,
+    required this.child,
+  });
+
+  @override
+  State<_BoundedThinkingBox> createState() => _BoundedThinkingBoxState();
+}
+
+class _BoundedThinkingBoxState extends State<_BoundedThinkingBox> {
+  final ScrollController _controller = ScrollController();
+  bool _pinnedToBottom = true;
+
+  @override
+  void didUpdateWidget(covariant _BoundedThinkingBox oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.streaming && _pinnedToBottom) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_controller.hasClients || !_pinnedToBottom) return;
+        final max = _controller.position.maxScrollExtent;
+        if (max > 0 && _controller.offset < max) {
+          _controller.jumpTo(max);
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: widget.streaming ? 200 : 420,
+      ),
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (notification is UserScrollNotification ||
+              notification is ScrollUpdateNotification) {
+            final metrics = notification.metrics;
+            final distanceFromBottom = metrics.maxScrollExtent - metrics.pixels;
+            _pinnedToBottom = distanceFromBottom <= 24.0;
+          }
+          return false;
+        },
+        child: SingleChildScrollView(
+          controller: _controller,
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
+class _ToolDetailBlock extends StatelessWidget {
+  final String label;
+  final String text;
+  final bool isError;
+  final bool isMyMessage;
+  final double maxHeight;
+
+  const _ToolDetailBlock({
+    required this.label,
+    required this.text,
+    required this.isError,
+    required this.isMyMessage,
+    required this.maxHeight,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final bgColor = isError
+        ? Colors.redAccent.withValues(alpha: 0.08)
+        : (isMyMessage
+            ? Colors.white.withValues(alpha: 0.1)
+            : colorScheme.surface.withValues(alpha: 0.7));
+    final borderColor = isError
+        ? Colors.redAccent.withValues(alpha: 0.35)
+        : colorScheme.outline.withValues(alpha: 0.25);
+    final labelColor = isError
+        ? Colors.redAccent
+        : (isMyMessage
+            ? Colors.white70
+            : colorScheme.onSurface.withValues(alpha: 0.55));
+    final bodyColor = isError
+        ? (isMyMessage ? Colors.red[100] : Colors.red[700])
+        : (isMyMessage ? Colors.white : colorScheme.onSurface);
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 4, bottom: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: borderColor, width: 0.8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              color: labelColor,
+            ),
+          ),
+          const SizedBox(height: 2),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: SingleChildScrollView(
+              child: Text(
+                text,
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 11.5,
+                  height: 1.35,
+                  color: bodyColor,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

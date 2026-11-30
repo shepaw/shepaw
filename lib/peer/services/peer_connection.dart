@@ -664,7 +664,16 @@ class PeerConnection {
       }
       final ciphertext = await _noiseSession!.encrypt(plaintext);
       final frame = encodeFrame(Frame(t: FrameType.data, payload: ciphertext));
-      _send(frame);
+      try {
+        _send(frame);
+      } catch (_) {
+        // encrypt 已推进发送 nonce，此时底层传输已断，立刻标断开并释放旧 socket，
+        // 避免滞留到下一次心跳才触发重连。
+        _heartbeatTimer?.cancel();
+        _setState(PeerConnectionState.disconnected);
+        unawaited(_releaseSocket());
+        rethrow;
+      }
     } finally {
       completer.complete();
     }
@@ -953,6 +962,7 @@ class PeerConnection {
       if (e is NoiseTransportError) {
         _heartbeatTimer?.cancel();
         _setState(PeerConnectionState.disconnected);
+        unawaited(_releaseSocket());
       }
     } finally {
       completer.complete();
@@ -1018,8 +1028,8 @@ class PeerConnection {
     }
   }
 
-  /// 心跳发送间隔。
-  static const _heartbeatInterval = Duration(seconds: 30);
+  /// 心跳发送间隔（15s 一次，搭配 60s 活性超时更快发现静默半开链路）。
+  static const _heartbeatInterval = Duration(seconds: 15);
 
   /// 主动探活：发送 ping，等待对端任意入站帧（pong / 业务帧）刷新接收时间。
   ///
@@ -1048,7 +1058,7 @@ class PeerConnection {
 
   /// 活性超时阈值：超过该时长未收到任何帧（含对端 pong）即判定连接已死。
   /// 取 4 个心跳周期，容忍手机短暂切后台/网络抖动，又能较快发现半开连接。
-  static const _livenessTimeout = Duration(seconds: 120);
+  static const _livenessTimeout = Duration(seconds: 60);
 
   void _startHeartbeat() {
     _connectedAt = DateTime.now();
@@ -1071,8 +1081,9 @@ class PeerConnection {
           tag: _tag,
         );
         // 标记断开会触发上层 _onDisconnected → 调度重连，重建可用路径。
-        _setState(PeerConnectionState.disconnected);
         _heartbeatTimer?.cancel();
+        _setState(PeerConnectionState.disconnected);
+        unawaited(_releaseSocket());
         return;
       }
       try {
@@ -1084,8 +1095,9 @@ class PeerConnection {
           'Heartbeat send failed for ${peer.deviceName}, dropping connection: $e',
           tag: _tag,
         );
-        _setState(PeerConnectionState.disconnected);
         _heartbeatTimer?.cancel();
+        _setState(PeerConnectionState.disconnected);
+        unawaited(_releaseSocket());
       }
     });
     _lastActivity = DateTime.now();

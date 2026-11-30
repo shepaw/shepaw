@@ -28,6 +28,7 @@ import 'peer_agent_client_service.dart';
 import 'peer_connection.dart';
 import 'peer_connection_manager.dart';
 import 'peer_inflight_turn.dart';
+import 'peer_turn_resume.dart';
 import 'peer_storage_service.dart';
 import 'session_runtime_mirror.dart';
 import 'warm_ready_registry.dart';
@@ -154,6 +155,7 @@ class HubEventClient {
   final _attachRequests = <String, String>{};
 
   final _attached = <String>{};
+  final _livePeers = <String, String>{};
   final _liveBuffers = <String, String>{};
   final _liveChannels = <String, String>{};
 
@@ -484,6 +486,8 @@ class HubEventClient {
         unawaited(_catchUpIfActiveHost(event.peerId));
         // 每次连接建立都对账一次：冷启动复用凭据时不会有 pouch_login_resp。
         unawaited(requestSessionSnapshot(event.peerId));
+        // 重连后为本机正在旁观的活回合重新挂载流（断链时 Hub 已摘除旧订阅者）。
+        unawaited(reattachLiveTurnsForPeer(event.peerId));
       }
     });
     _resumeSub ??= AppLifecycleService().onResume.listen((_) {
@@ -529,6 +533,7 @@ class HubEventClient {
     _liveTurnTokens.clear();
     _settledTurns.clear();
     _attachRequests.clear();
+    _livePeers.clear();
     _catchUpQueued.clear();
     _liveDeferred.clear();
     _deferredOverflow.clear();
@@ -2013,6 +2018,7 @@ class HubEventClient {
     _reactivateSettledTurn(turnId);
     _reactivateOnNewAttempt(turnId, event.data);
     _attached.add(turnId);
+    _livePeers[turnId] = peerId;
     _liveChannels[turnId] = channelId;
     _liveBuffers[turnId] = '';
     _liveTurnTokens[turnId] = Object();
@@ -2050,6 +2056,37 @@ class HubEventClient {
     if (!sent) _attachRequests.remove(attachRequestId);
   }
 
+  /// 连接重建后，把本机已挂载但尚未结束的活回合重新 `turn_attach_req` 接上流。
+  @visibleForTesting
+  Future<void> reattachLiveTurnsForPeer(String peerId) async {
+    if (peerId.isEmpty || _attached.isEmpty) return;
+    for (final turnId in _attached.toList()) {
+      final ownerPeer = _livePeers[turnId];
+      if (ownerPeer != null && ownerPeer.isNotEmpty && ownerPeer != peerId) {
+        continue;
+      }
+      final watching = watchingTurn?.call(turnId) ??
+          PouchTurnRelay.instance.isWatching(turnId);
+      if (watching) continue;
+      await _reattachSingleTurn(peerId, turnId);
+    }
+  }
+
+  Future<void> _reattachSingleTurn(String peerId, String turnId) async {
+    if (!_attached.contains(turnId)) return;
+    final attachRequestId = _uuid.v4();
+    _attachRequests.removeWhere((_, id) => id == turnId);
+    _attachRequests[attachRequestId] = turnId;
+    final known = (_liveBuffers[turnId] ?? '').length;
+    final sent = await _send(peerId, {
+      'type': 'turn_attach_req',
+      'request_id': attachRequestId,
+      'turn_id': turnId,
+      'known_content_length': known,
+    });
+    if (!sent) _attachRequests.remove(attachRequestId);
+  }
+
   /// 清掉一个回合在本机留下的所有临时状态。占位行和卡片都要收掉，
   /// 否则回合早没了却还挂着一个 streaming 气泡。
   ///
@@ -2071,6 +2108,7 @@ class HubEventClient {
     _ensureFinalizeTimer();
     _idleSeenTurns.remove(turnId);
     _attached.remove(turnId);
+    _livePeers.remove(turnId);
     _flowPlaceholders.remove(turnId);
     _liveTurnTokens.remove(turnId);
     _attachRequests.removeWhere((_, id) => id == turnId);
@@ -2168,11 +2206,27 @@ class HubEventClient {
       return;
     }
     if (data['kind'] == 'chunk') {
-      final chunk = data['chunk'] as String? ?? '';
+      var chunk = data['chunk'] as String? ?? '';
+      final currentBuf = _liveBuffers[turnId] ?? '';
+      final offset = data['offset'];
+      if (offset is int) {
+        final aligned = alignLiveChunk(
+          content: chunk,
+          offset: offset,
+          receivedLength: currentBuf.length,
+        );
+        if (aligned.gap) {
+          unawaited(_reattachSingleTurn(peerId, turnId));
+          return;
+        }
+        final rest = aligned.content;
+        if (rest == null || rest.isEmpty) return;
+        chunk = rest;
+      }
       // A7-3 / A9-6：还在出字就把兜底 / idle 收尾窗口刷新回完整时长
       // （上面的统一刷新已经做过，这里不再重复装）。
       _suppressRebuildTurns.remove(turnId);
-      _liveBuffers[turnId] = (_liveBuffers[turnId] ?? '') + chunk;
+      _liveBuffers[turnId] = currentBuf + chunk;
       if (_liveChannels[turnId] == null ||
           !getIt.isRegistered<LocalDatabaseService>()) {
         return;

@@ -51,6 +51,21 @@ class PouchChannel {
   final PouchSession session;
   final _aes = AesGcm.with256bits();
 
+  /// 取消、审批作答、续传等高优先级控制帧：在加密外层标 `prio: true`（噪声信道内），
+  /// Hub 收到后走独立快车道，不被慢历史同步/文件读写队头阻塞。
+  static const Set<String> _priorityControlTypes = {
+    'agent_cancel',
+    'agent_approval_resp',
+    'agent_form_resp',
+    'pouch_interaction_resp',
+    'approval.resp',
+    'agent_turn_resume_req',
+    'turn_attach_req',
+    'agent_card_status_req',
+    'flow_gate_resp',
+    'flow_run_cancel_req',
+  };
+
   static void install(PouchSession session) {
     if (!session.isLoggedIn(DateTime.now().millisecondsSinceEpoch)) {
       active = null;
@@ -107,10 +122,15 @@ class PouchChannel {
       nonce: nonce ?? _aes.newNonce(),
       aad: utf8.encode(session.pouchId),
     );
+    final reqId = json['request_id'];
+    final type = json['type'];
+    final isPriorityControl = type is String && _priorityControlTypes.contains(type);
     return <String, dynamic>{
       'type': 'pouch_sealed',
       'sid': session.sessionId,
       'pouch_id': session.pouchId,
+      if (reqId is String && reqId.isNotEmpty) 'request_id': reqId,
+      if (isPriorityControl) 'prio': true,
       'n': _b64(box.nonce),
       'c': _b64(<int>[...box.cipherText, ...box.mac.bytes]),
     };

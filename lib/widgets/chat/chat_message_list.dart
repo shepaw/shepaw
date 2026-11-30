@@ -367,9 +367,11 @@ class _ChatMessageListState extends State<ChatMessageList> {
               : widget.defaultWorkspaceUris;
           // 已结束的气泡在整列重建时复用子树。流式 chunk 不重建整列，
           // 正在输出的那条另走 [_LiveMessageTile]。
+          final isLatestMessage = originalIndex == latestDisplayableIndex;
           final stamp = (
             message,
             isStreaming,
+            isLatestMessage,
             isHighlighted,
             bodyCollapsed,
             showDateSeparator,
@@ -436,7 +438,7 @@ class _ChatMessageListState extends State<ChatMessageList> {
                       // 中计算；不要再挂全局 itemPositions，避免双信号。
                       stickyViewportKey: _viewportKey,
                       bodyCollapsed: bodyCollapsed,
-                      isLatestMessage: originalIndex == latestDisplayableIndex,
+                      isLatestMessage: isLatestMessage,
                       onToggleBodyCollapse: isGroupMode && !isMyMessage
                           ? () => _collapsePreference.toggle(
                                 live.id,

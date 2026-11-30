@@ -4892,15 +4892,21 @@ class PeerAgentClientService {
           unawaited(_onDeferredCardError(event.data, peerId: event.peerId));
         } else {
           _onError(event.data);
+          if (event.data['end_reason'] == 'lost') {
+            PouchTurnRelay.instance.onAttachError(event.data);
+          }
         }
         break;
       case 'peer_busy':
-        // 主机上行队列满，这一帧没有收下（agent_chat 会走 agent_error）。
-        // 请求方各自按超时失败；留一条日志便于区分主机过载和网络问题。
+        // 主机上行队列满或触发限流：按 request_id 通知对应在途回合做退避重发
+        // 或立刻报错收口，不再静默挂死到 30 分钟超时。
         _log.warning(
-          '主机正忙，已拒收一帧：${event.data['message'] ?? ''}',
+          '主机正忙，已拒收一帧：${event.data['message'] ?? ''} '
+          '(requestId=${event.data['request_id'] ?? ''})',
           tag: _tag,
         );
+        _onPeerBusy(event.data);
+        PouchTurnRelay.instance.onPeerBusy(event.data);
         break;
       case 'agent_approval_req':
         _onApprovalReq(event.peerId, event.data);
@@ -11465,7 +11471,7 @@ class PeerAgentClientService {
     });
   }
 
-  Future<void> submitCommandApproval({
+  Future<bool> submitCommandApproval({
     required String peerId,
     required String approvalId,
     required String decision,
@@ -11474,7 +11480,7 @@ class PeerAgentClientService {
     String deviceId = '',
     String deviceName = '',
   }) async {
-    await PeerConnectionManager.instance.sendControl(peerId, {
+    final frame = <String, dynamic>{
       'type': 'approval.resp',
       'approval_id': approvalId,
       'decision': decision,
@@ -11482,7 +11488,27 @@ class PeerAgentClientService {
       'args_digest': argsDigest,
       if (deviceId.isNotEmpty) 'device_id': deviceId,
       if (deviceName.isNotEmpty) 'device_name': deviceName,
-    });
+    };
+    var sent = await PeerConnectionManager.instance.sendControl(
+      peerId,
+      frame,
+      waitForReconnect: const Duration(seconds: 8),
+    );
+    if (!sent) {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      sent = await PeerConnectionManager.instance.sendControl(
+        peerId,
+        frame,
+        waitForReconnect: const Duration(seconds: 8),
+      );
+    }
+    if (!sent) {
+      _log.warning(
+        '命令审批响应未能送达主机 approvalId=$approvalId decision=$decision',
+        tag: _tag,
+      );
+    }
+    return sent;
   }
 
   Future<void> _onCmdInvoke(String peerId, Map<String, dynamic> data) async {
@@ -11998,6 +12024,32 @@ class PeerAgentClientService {
     p.completer.completeError(
       Exception(data['message'] as String? ?? 'Peer agent error'),
     );
+  }
+
+  /// 主机队列满 / 限流回 `peer_busy`（尤其密封帧 `pouch_sealed` 场景）：
+  /// 尚未被主机受理的回合做有限次退避补发（同 request_id 幂等），超限则立刻报错收口。
+  void _onPeerBusy(Map<String, dynamic> data) {
+    final requestId = data['request_id'] as String? ?? '';
+    if (requestId.isEmpty) return;
+    final p = _pending[requestId];
+    if (p == null || p.completer.isCompleted || p.heardFromHost) return;
+    final retryAfterMs = (data['retry_after_ms'] as num?)?.toInt() ?? 1000;
+    final delayMs = retryAfterMs.clamp(300, 5000);
+    if (p.agentChatFrame != null && p.agentChatResendCount < 2) {
+      p.agentChatResendCount++;
+      Timer(Duration(milliseconds: delayMs), () {
+        if (!p.completer.isCompleted &&
+            identical(_pending[requestId], p) &&
+            !p.heardFromHost) {
+          unawaited(_resendAgentChat(p.peerId, requestId, p));
+        }
+      });
+      return;
+    }
+    _onError({
+      'request_id': requestId,
+      'message': data['message'] as String? ?? '主机正忙，请稍后重试',
+    });
   }
 
   /// H9-4 / H9-9：主机对「找不到归属 / 驱动已结束」的 deferred 节点卡回答
@@ -12582,32 +12634,59 @@ class PeerAgentClientService {
     p.resumePurpose = _ResumePurpose.none;
 
     final rawDelta = data['delta'] as String? ?? '';
+    final rawDeltas = data['deltas'];
     final base = p.resumeBaseLength ?? p.receivedLength;
-    final delta = applyResumeDelta(
-      delta: rawDelta,
-      receivedLength: p.receivedLength,
-      baseLength: base,
-    );
-    p.resumeBaseLength = null;
-
-    // 先恢复分流状态（R6：metadata 决定 splitter 对后续 chunk 的分流），
-    // 再应用 delta。
     final streamMeta = data['stream_metadata'];
-    if (streamMeta is Map) {
-      p.onMetadata?.call(Map<String, dynamic>.from(streamMeta));
+    var appliedDeltaLen = 0;
+    if (rawDeltas is List && rawDeltas.isNotEmpty) {
+      // 新主机带分阶段增量 `deltas`：先按每段的 progress/answer 归类准确分发，
+      // 避免「思考阶段断线、正文阶段重连」把思考文本泄漏进回答气泡；
+      // 最后再应用 `stream_metadata` 恢复权威 `progress_steps` 和当前分流态。
+      final typed = applyTypedResumeDeltas(
+        rawDeltas: rawDeltas,
+        receivedLength: p.receivedLength,
+        baseLength: base,
+      );
+      p.resumeBaseLength = null;
+      for (final seg in typed) {
+        p.onMetadata?.call(<String, dynamic>{
+          'collapsible': seg.kind == 'progress',
+        });
+        p.receivedLength += seg.text.length;
+        appliedDeltaLen += seg.text.length;
+        p.idleSince = DateTime.now();
+        p.onChunk?.call(seg.text);
+      }
+      if (streamMeta is Map) {
+        p.onMetadata?.call(Map<String, dynamic>.from(streamMeta));
+      }
+    } else {
+      final delta = applyResumeDelta(
+        delta: rawDelta,
+        receivedLength: p.receivedLength,
+        baseLength: base,
+      );
+      p.resumeBaseLength = null;
+      // 先恢复分流状态（R6：metadata 决定 splitter 对后续 chunk 的分流），
+      // 再应用 delta。
+      if (streamMeta is Map) {
+        p.onMetadata?.call(Map<String, dynamic>.from(streamMeta));
+      }
+      if (delta.isNotEmpty) {
+        p.receivedLength += delta.length;
+        appliedDeltaLen = delta.length;
+        p.idleSince = DateTime.now();
+        p.onChunk?.call(delta);
+      }
     }
-    if (delta.isNotEmpty) {
-      p.receivedLength += delta.length;
-      p.idleSince = DateTime.now();
-      p.onChunk?.call(delta);
-    }
+    final delta = appliedDeltaLen;
     p.suspendedSince = null;
     p.upstreamReconnectingSince = null;
 
     final status = data['status'] as String? ?? 'lost';
     _log.info(
       'turn resume resp requestId=$requestId status=$status '
-      'delta=${delta.length} (raw=${rawDelta.length})',
+      'delta=$delta (raw=${rawDelta.length})',
       tag: 'PeerApproval',
     );
     switch (status) {

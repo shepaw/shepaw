@@ -40,6 +40,8 @@ class StreamContentSplitter {
         for (final item in fullSteps)
           if (item is Map) Map<String, dynamic>.from(item),
       ];
+      // 收到权威全量步骤快照后恢复结构化视图（即使之前断线重连把 stepsBroken 置位）。
+      stepsBroken = false;
     }
     final stepUpdates = data['progress_step_updates'];
     if (stepUpdates is List && stepUpdates.isNotEmpty) {
@@ -149,6 +151,16 @@ class StreamContentSplitter {
     }
     answerContent += chunk;
     return chunk;
+  }
+
+  /// 显式写入思考片段（惜宝单聊 `kind == 'thinking'` 等独立通道）：
+  /// 无论 `divertToProgress` / `alreadySplitUpstream` 当前状态如何，
+  /// 都只追加到思考进度区，绝不污染 [answerContent]。
+  void onThinkingChunk(String chunk) {
+    if (chunk.isEmpty) return;
+    progressContent = appendProgressContent(progressContent, chunk);
+    progressTitle ??= 'Thinking';
+    _appendToCurrentStep(chunk);
   }
 
   /// Metadata patch after a progress chunk (empty if nothing to publish).

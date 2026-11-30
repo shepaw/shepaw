@@ -169,10 +169,23 @@ mixin _MessagingOps on _ChatControllerBase {
           messages,
           messageIdMap,
         );
+        final liveMeta = task.metadata;
+        if (liveMeta != null && liveMeta.isNotEmpty) {
+          final existingMsg = messageIdMap[sid];
+          if (existingMsg != null) {
+            final idx = messages.indexWhere((m) => m.id == sid);
+            final merged = ChatStreamingText.withMergedMetadata(
+              existingMsg,
+              liveMeta,
+            );
+            if (idx >= 0) messages[idx] = merged;
+            messageIdMap[sid] = merged;
+          }
+        }
         continue;
       }
 
-      final streamingMessage = ChatStreamingText.withUpdatedContent(
+      var streamingMessage = ChatStreamingText.withUpdatedContent(
         ChatStreamingText.placeholder(
           id: sid,
           from: MessageFrom(id: aid, type: 'agent', name: task.agentName),
@@ -180,6 +193,11 @@ mixin _MessagingOps on _ChatControllerBase {
         ),
         task.accumulatedContent,
       );
+      final liveMeta = task.metadata;
+      if (liveMeta != null && liveMeta.isNotEmpty) {
+        streamingMessage =
+            ChatStreamingText.withMergedMetadata(streamingMessage, liveMeta);
+      }
       messages.add(streamingMessage);
       messageIdMap[streamingMessage.id] = streamingMessage;
     }
@@ -254,7 +272,7 @@ mixin _MessagingOps on _ChatControllerBase {
       groupStreamingMessageIds.add(sid);
       respondingAgentNames.add(task.agentName);
       if (host == null && !messageIdMap.containsKey(sid)) {
-        final streamingMessage = ChatStreamingText.withUpdatedContent(
+        var streamingMessage = ChatStreamingText.withUpdatedContent(
           ChatStreamingText.placeholder(
             id: sid,
             from: MessageFrom(id: aid, type: 'agent', name: task.agentName),
@@ -262,6 +280,11 @@ mixin _MessagingOps on _ChatControllerBase {
           ),
           task.accumulatedContent,
         );
+        final liveMeta = task.metadata;
+        if (liveMeta != null && liveMeta.isNotEmpty) {
+          streamingMessage =
+              ChatStreamingText.withMergedMetadata(streamingMessage, liveMeta);
+        }
         messages.add(streamingMessage);
         messageIdMap[streamingMessage.id] = streamingMessage;
         added = true;

@@ -1964,7 +1964,7 @@ class AgentMessagingService {
           attachments: attachments,
           onMetadata: (data) => publishMetadata(splitter.onMetadata(data)),
           onThinking: (chunk) {
-            splitter.onChunk(chunk);
+            splitter.onThinkingChunk(chunk);
             final delta = splitter.progressMetadataDelta();
             if (delta != null) publishMetadata(delta);
           },

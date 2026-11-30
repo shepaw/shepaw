@@ -20,11 +20,23 @@ class ProgressStep {
   final DateTime? startedAt;
   final DateTime? endedAt;
 
-  /// 思考正文或计划条目；工具步骤目前通常为空。
+  /// 思考正文或计划条目；工具步骤一般由 [input] / [output] / [error] 承载。
   final String? body;
+
+  /// 工具调用参数（展开后可查看完整入参）。
+  final String? input;
+
+  /// 工具执行结果 / stdout / diff 摘要。
+  final String? output;
+
+  /// 工具失败时的错误信息或 stderr。
+  final String? error;
 
   /// 主机把更早的步骤并成了一条汇总时，被并掉的步骤数。
   final int omitted;
+
+  /// 被并掉的步骤中属于工具调用的条数；旧主机未发时为 -1（回退到 [omitted]）。
+  final int omittedTools;
 
   const ProgressStep({
     required this.id,
@@ -36,11 +48,19 @@ class ProgressStep {
     this.startedAt,
     this.endedAt,
     this.body,
+    this.input,
+    this.output,
+    this.error,
     this.omitted = 0,
+    this.omittedTools = -1,
   });
 
   bool get isRunning => status == ProgressStepStatus.running;
   bool get hasBody => body != null && body!.trim().isNotEmpty;
+  bool get hasInput => input != null && input!.trim().isNotEmpty;
+  bool get hasOutput => output != null && output!.trim().isNotEmpty;
+  bool get hasError => error != null && error!.trim().isNotEmpty;
+  bool get hasExpandableContent => hasBody || hasInput || hasOutput || hasError;
 
   Duration? get duration {
     final start = startedAt;
@@ -85,7 +105,13 @@ class ProgressStep {
       startedAt: ms('started_at'),
       endedAt: ms('ended_at'),
       body: str('body'),
+      input: str('input'),
+      output: str('output'),
+      error: str('error'),
       omitted: raw['omitted'] is num ? (raw['omitted'] as num).toInt() : 0,
+      omittedTools: raw['omitted_tools'] is num
+          ? (raw['omitted_tools'] as num).toInt()
+          : -1,
     );
   }
 

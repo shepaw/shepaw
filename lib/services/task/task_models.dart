@@ -217,6 +217,7 @@ class GroupActiveTask {
   final String agentName;
   final String channelId;
   String accumulatedContent = '';
+  Map<String, dynamic>? metadata;
   bool isComplete = false;
 
   /// Partial `status: streaming` row flushed for switch-away / app kill.

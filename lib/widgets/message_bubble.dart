@@ -1088,6 +1088,20 @@ class MessageBubble extends StatelessWidget {
             if (hasAnswer) {
               children.add(const SizedBox(height: 8));
               children.add(answerWidget);
+              final liveSteps =
+                  ProgressStep.parseList(message.metadata?['progress_steps']);
+              final interleavedRunning = isStreaming &&
+                  liveSteps.isNotEmpty &&
+                  (message.metadata?['collapsible'] == true ||
+                      liveSteps.any((s) => s.isRunning));
+              if (interleavedRunning) {
+                children.add(
+                  ProgressLiveActivityPill(
+                    steps: liveSteps,
+                    isMyMessage: isMyMessage,
+                  ),
+                );
+              }
             }
           } else if (hasAnswer) {
             children.add(answerWidget);
@@ -1197,7 +1211,12 @@ class MessageBubble extends StatelessWidget {
     if (steps.isNotEmpty) {
       final running = isStreaming &&
           (!hasAnswer || message.metadata?['collapsible'] == true);
+      final rawReqId = message.metadata?['request_id'];
+      final stateKey = rawReqId is String && rawReqId.isNotEmpty
+          ? rawReqId
+          : message.id;
       return ProgressStepsView(
+        stateKey: stateKey,
         steps: steps,
         isStreaming: running,
         hasAnswer: hasAnswer,
