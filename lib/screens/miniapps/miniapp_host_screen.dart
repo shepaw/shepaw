@@ -24,6 +24,7 @@ import '../../services/miniapp/miniapp_session.dart';
 import '../../services/miniapp/miniapp_session_factory.dart';
 import '../../widgets/miniapp/miniapp_dev_panel.dart';
 import '../../widgets/miniapp/miniapp_renderer.dart';
+import '../jade_slip_editor_screen.dart';
 import 'miniapp_install_confirm_screen.dart';
 
 class MiniAppHostScreen extends StatefulWidget {
@@ -251,6 +252,8 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
       if (text is String) {
         Clipboard.setData(ClipboardData(text: text));
       }
+    } else if (effect.call == 'ui.openSlip') {
+      _openSlip(effect);
     } else if (effect.call == 'ui.modal') {
       final title = effect.args['title'];
       final content = effect.args['content'];
@@ -272,6 +275,20 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
         );
       });
     }
+  }
+
+  /// 跳回原生玉简工作台：高频编辑与正式签署（接受 / 决定 / 取消）只在
+  /// Native Flutter 页面里完成，不由 MiniApp 复刻，也不暴露给能力网关。
+  void _openSlip(MiniAppRuntimeEffect effect) {
+    if (!mounted) return;
+    final raw = effect.args['slipId'];
+    final slipId = raw is String ? raw.trim() : '';
+    if (slipId.isEmpty) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => JadeSlipEditorScreen(slipId: slipId),
+      ),
+    );
   }
 
   void _requestClose() {

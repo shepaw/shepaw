@@ -1352,6 +1352,7 @@ bool _isTerminalEffect(String call) {
   return call == 'ui.toast' ||
       call == 'ui.navigate' ||
       call == 'ui.back' ||
+      call == 'ui.openSlip' ||
       call == 'clipboard.write';
 }
 

@@ -237,11 +237,13 @@ D10 已经把受限本地求值器纳入协议（`local` 槽位，路径 + 有�
 **状态：Accepted**
 **影响：RFC §2、§4、§13、§15；首页 IA；Phase 3 迁移**
 
+> 修订（Phase 5.3，2026-11-30；修订本节第 2 条 / D20）：玉简保留为 **Native Flutter 核心工作台**，`com.shepaw.slip` 不再是计划中的系统应用，也不计划用它替换原生 UI；「旧 surface 全部包装成系统应用」对玉简作废。MiniApp 改走能力集成：`slips.read` / `slips.write` 只开放 `slips.list/get/create/comment/addItem`，人工签署动作（accept / decide / confirm-acceptance / cancel / delete）不暴露；`ui.openSlip`（`{"slipId": "..."}`）跳回原生编辑器做高频编辑与正式签署。主机把 `slip.changed` 以 `app_event` 转发给声明 `slips.read` 且订阅 `slip.changed` 的应用。Phase 3 系统应用样板改为 `com.shepaw.instruction`（指令集）。本节其余条目继续有效。
+
 ### 决策
 
 1. **首页保留聊天为主 + 应用入口。** 不做纯应用网格：聊天仍是默认入口，旁边提供“我的应用 / 应用发现”入口。
 2. **旧 surface 全部做成系统应用：**
-   - 玉简 → `com.shepaw.slip`；
+   - 玉简 → `com.shepaw.slip`（Phase 5.3 修订：作废，见本节修订说明）；
    - Flow / 工作流 → `com.shepaw.flow`；
    - 文件 / 储物袋 → `com.shepaw.file`；
    - 指令集 → `com.shepaw.instruction`。
@@ -818,6 +820,8 @@ D4 只说“grant 以 `(app_id, capability, scope)` 为主键”，没有说每�
 
 **状态：Accepted**
 **影响：D1、D3、D5、D8、D13、D14、D17；RFC §3、§7.1、§11.2、§11.3、§13、§15；Spec §1.2、§7.2、§7.5、§10.2、§15；`app.schema.json`；channel**
+
+> 修订（Phase 5.3，2026-11-30；修订本节第 2–3 条）：系统应用清单删去 `com.shepaw.slip`（详见 D8 修订）；玉简仍是原生工作台，通过受限能力 + `ui.openSlip` 供 MiniApp 集成，Phase 3 系统应用样板为 `com.shepaw.instruction`。主机常开与 channel 审核责任不变。
 
 ### 问题
 

@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../screens/jade_slip_editor_screen.dart';
 import '../../services/miniapp/miniapp_install_models.dart';
 import '../../services/miniapp/miniapp_install_service.dart';
 import '../../services/miniapp/miniapp_installed_executor.dart';
@@ -99,6 +100,19 @@ class _MiniAppInstalledAppsScreenState
         final text = args['text'];
         if (text is String) Clipboard.setData(ClipboardData(text: text));
         break;
+      case 'ui.openSlip':
+        // 从「我的应用」启动的已安装应用不经过 MiniAppHostScreen 的 factory，
+        // 必须在这里自己接住跳转，否则看板点玉简会静默无反应。
+        if (!mounted) return;
+        final raw = args['slipId'];
+        final slipId = raw is String ? raw.trim() : '';
+        if (slipId.isEmpty) return;
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => JadeSlipEditorScreen(slipId: slipId),
+          ),
+        );
+        break;
       case 'ui.modal':
         final title = args['title'];
         final content = args['content'];
@@ -127,18 +141,25 @@ class _MiniAppInstalledAppsScreenState
     final l10n = AppLocalizations.of(context);
     try {
       final opener = widget.sessionOpener;
-      final session = opener != null
-          ? await opener(app.appId)
-          : await MiniAppInstalledSessions.open(
-              service: widget.service,
-              appId: app.appId,
-              onEffect: _executeEffect,
-              // 注入的会话不会经过 MiniAppHostScreen 的 factory，
-              // 必须自己接上关闭回调，否则根页 ui.back 关不掉页面。
-              onCloseRequested: () {
-                if (mounted) Navigator.of(context).maybePop();
-              },
-            );
+      late final MiniAppSession session;
+      if (opener != null) {
+        session = await opener(app.appId);
+        // 注入的会话不会经过 MiniAppHostScreen 的 factory，宿主侧要自己
+        // 接上 effect / 关闭回调，否则 ui.openSlip、ui.toast、ui.back 全丢。
+        session.onEffect = _executeEffect;
+        session.onCloseRequested = () {
+          if (mounted) Navigator.of(context).maybePop();
+        };
+      } else {
+        session = await MiniAppInstalledSessions.open(
+          service: widget.service,
+          appId: app.appId,
+          onEffect: _executeEffect,
+          onCloseRequested: () {
+            if (mounted) Navigator.of(context).maybePop();
+          },
+        );
+      }
       if (!mounted) {
         session.dispose();
         return;

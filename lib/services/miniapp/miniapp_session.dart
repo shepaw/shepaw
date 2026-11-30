@@ -3,7 +3,7 @@
 /// 运行时仍负责 state / revision / patch 顺序 / 导航栈 / request_id 幂等；
 /// 这一层只做三件事：
 /// - 把页面事件翻译成 `MiniAppRuntimeEvent`；
-/// - 把 effect 里的 toast / clipboard 交给宿主执行，并保留最后一次 toast；
+/// - 把 effect 里的 toast / clipboard / ui.openSlip 交给宿主执行，并保留最后一次 toast；
 /// - 把运行时 diagnostic / 执行器错误转成带 `path:line` 的错误浮层数据。
 library;
 
@@ -64,11 +64,13 @@ class MiniAppSession extends ChangeNotifier {
   final MiniAppRuntime runtime;
   final MiniAppLaunch launch;
 
-  /// toast / clipboard 等需要界面执行的 effect；导航由运行时自己处理。
-  final void Function(MiniAppRuntimeEffect effect)? onEffect;
+  /// toast / clipboard / ui.openSlip 等需要界面执行的 effect；导航由运行时自己处理。
+  /// 可后期绑定：从「我的应用」注入的镜像会话不经过 factory，由宿主列表页
+  /// 在拿到会话后补上，否则这些 effect 会静默丢失。
+  void Function(MiniAppRuntimeEffect effect)? onEffect;
 
-  /// 根页面 `ui.back` / 运行时关闭时请求宿主退出预览。
-  final void Function()? onCloseRequested;
+  /// 根页面 `ui.back` / 运行时关闭时请求宿主退出预览。同上可后期绑定。
+  void Function()? onCloseRequested;
 
   /// 本地 state 变化后等待 host 槽位重算的防抖窗口（§10.4）。
   final Duration evalDebounce;
@@ -472,6 +474,10 @@ class MiniAppSession extends ChangeNotifier {
         _toast = text is String ? text : null;
         onEffect?.call(effect);
       } else if (effect.call == 'clipboard.write') {
+        onEffect?.call(effect);
+      } else if (effect.call == 'ui.openSlip') {
+        // 玉简只在原生工作台里编辑 / 签署：这个 effect 必须交给宿主壳
+        // 做 Navigator 跳转，不能像 ui.navigate / ui.back 那样被运行时吞掉。
         onEffect?.call(effect);
       } else if (effect.call != 'ui.navigate' && effect.call != 'ui.back') {
         onEffect?.call(effect);

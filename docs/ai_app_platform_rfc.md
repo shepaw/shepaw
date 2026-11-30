@@ -1429,7 +1429,9 @@ Phase 2.5 做“应用中心”，不做完整市场：
 
 > 前置：系统应用已定使用 `app` scope 与标准反向域名 id（`com.shepaw.*`，D20）；`builtin` 包内部格式、旧 scope 映射和迁移动作在 Phase 3 设计文档定。不能用普通应用的 `pouch.*` 白名单硬套（决策 D17）。
 
-- 玉简 → `com.shepaw.slip`（数据仍是 pouch 内容）；
+> 修订（Phase 5.3，2026-11-30；修订 D8 / D20）：玉简仍是 **Native Flutter 核心工作台**，不再包装成 `com.shepaw.slip`，系统 MiniApp 也不计划替换原生 UI。MiniApp 通过 `slips.read` / `slips.write` 集成：只开放 `slips.list/get/create/comment/addItem`，人工签署动作（accept / decide / confirm-acceptance / cancel / delete）不暴露；`ui.openSlip`（`{"slipId": "..."}`）跳回原生编辑器做高频编辑与正式签署；`slip.changed` 以 `app_event` 转发给声明 `slips.read` 且订阅 `slip.changed` 的应用。Phase 3 系统应用样板改为 `com.shepaw.instruction`（指令集）。本阶段其余条目不变。
+
+- 玉简 → `com.shepaw.slip`（数据仍是 pouch 内容；Phase 5.3 修订：作废，玉简保持原生工作台，见上方修订说明）；
 - Flow / 工作流 → `com.shepaw.flow`；
 - 文件 / 储物袋 → `com.shepaw.file`；
 - 指令集 → `com.shepaw.instruction`；
@@ -1494,7 +1496,7 @@ Phase 2.5 做“应用中心”，不做完整市场：
 - D5：公开分发最小闭环（复用 `channel`，Phase 2.5）；
 - D6：组件范围与两层校验；
 - D7：命名与 URI 规范；
-- D8：首页保留聊天 + 应用入口，旧 surface 做成系统应用，T2 独立立项；
+- D8：首页保留聊天 + 应用入口，T2 独立立项；旧 surface 做成系统应用（Phase 5.3 修订：玉简保持原生工作台，见 §13 Phase 3）；
 - D9：能力完备优先、授权最小化，按品类补齐能力并分波次交付；
 - D10：派生值协议（`path` / `local` / `host` 槽位、`derivedPatch`、受限本地求值）；
 - D11：能力调用与系统事件契约（每个能力必须有可调用的 call 和事件）；
@@ -1506,7 +1508,7 @@ Phase 2.5 做“应用中心”，不做完整市场：
 - D17：按 capability 定义可授权 scope 白名单；
 - D18：运行时合并/版本/并发/导航/帧/缓存/迁移/求值一致性；
 - D19：发布信任链、配额、卸载、AI 维护与安全边界；
-- D20：主机常开、系统应用标准反向域名命名与 channel 审核责任；
+- D20：主机常开、系统应用标准反向域名命名与 channel 审核责任（Phase 5.3 修订：清单删去 `com.shepaw.slip`，样板为 `com.shepaw.instruction`）；
 - D21：工作区开发、`app.submit` 提交审核与更新提示；
 - D22：Phase 2.5 先做应用中心，完整市场后置；
 - D23：Agent 对全部已安装 T1 应用具备作者无关的语义操作能力，敏感动作与跨应用交接受平台确认约束；
