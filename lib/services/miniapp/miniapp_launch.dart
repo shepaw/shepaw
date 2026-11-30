@@ -55,3 +55,55 @@ abstract final class MiniAppDeepLink {
     );
   }
 }
+
+/// P2-E1-2 分享二维码 / 链接：
+/// `shepaw://app/<id>/share?source=group|link&p=<base64url(compact JSON)>`。
+/// `p` 是主机 `share.create` 产出的自包含签名载荷，二维码文本就是整条 URI。
+class MiniAppShareDeepLink {
+  const MiniAppShareDeepLink({
+    required this.raw,
+    required this.appId,
+    required this.source,
+    required this.payloadB64,
+  });
+
+  final String raw;
+  final String appId;
+  final String source;
+  final String payloadB64;
+
+  static MiniAppShareDeepLink? parse(String raw) {
+    final text = raw.trim();
+    final uri = Uri.tryParse(text);
+    if (uri == null ||
+        uri.scheme != MiniAppDeepLink.scheme ||
+        uri.host != MiniAppDeepLink.host) {
+      return null;
+    }
+    final segments = uri.pathSegments;
+    if (segments.length < 2 || segments[1] != 'share') return null;
+    final appId = segments.first;
+    final source = uri.queryParameters['source'];
+    final payloadB64 = uri.queryParameters['p'];
+    final unknownKey = uri.queryParameters.keys
+        .any((key) => key != 'source' && key != 'p');
+    final validPayload = payloadB64 != null &&
+        RegExp(r'^[A-Za-z0-9_-]+=*$').hasMatch(payloadB64);
+    if (appId.isEmpty ||
+        appId.contains('%') ||
+        source == null ||
+        (source != 'group' && source != 'link') ||
+        payloadB64 == null ||
+        payloadB64.isEmpty ||
+        !validPayload ||
+        unknownKey) {
+      return null;
+    }
+    return MiniAppShareDeepLink(
+      raw: text,
+      appId: appId,
+      source: source,
+      payloadB64: payloadB64,
+    );
+  }
+}

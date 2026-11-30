@@ -2,7 +2,8 @@
 ///
 /// 安装态来自主机的 `op: "list"`；打开应用先走 `op: "open"` 换取
 /// `install_session_token`，再由 `MiniAppInstalledSessions.open` 用
-/// `render` 结果装配镜像会话。这里不缓存授权结论，也不做分享 / 提交。
+/// `render` 结果装配镜像会话。这里不缓存授权结论；分享入口只跳到
+/// E1-1 已发布版本列表，self 本机自装条目本身不生成分享载荷。
 library;
 
 import 'dart:async';
@@ -16,7 +17,10 @@ import '../../services/miniapp/miniapp_install_service.dart';
 import '../../services/miniapp/miniapp_installed_executor.dart';
 import '../../services/miniapp/miniapp_runtime_types.dart';
 import '../../services/miniapp/miniapp_session.dart';
+import '../../services/miniapp/miniapp_share_service.dart';
 import 'miniapp_host_screen.dart';
+import 'miniapp_published_versions_screen.dart';
+import 'miniapp_share_open_screen.dart';
 
 class MiniAppInstalledAppsScreen extends StatefulWidget {
   const MiniAppInstalledAppsScreen({
@@ -231,6 +235,35 @@ class _MiniAppInstalledAppsScreenState
       appBar: AppBar(
         title: Text(l10n.miniapp_myApps),
         actions: [
+          IconButton(
+            key: const Key('miniapp-installed-published'),
+            icon: const Icon(Icons.share_outlined),
+            tooltip: '已发布版本 / 分享',
+            onPressed: () async {
+              final shareService = MiniAppShareService();
+              try {
+                await Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (_) => MiniAppPublishedVersionsScreen(
+                      service: shareService,
+                    ),
+                  ),
+                );
+              } finally {
+                shareService.dispose();
+              }
+            },
+          ),
+          IconButton(
+            key: const Key('miniapp-installed-open-share'),
+            icon: const Icon(Icons.qr_code_scanner),
+            tooltip: '扫描 / 打开分享',
+            onPressed: () => Navigator.of(context).push<void>(
+              MaterialPageRoute<void>(
+                builder: (_) => const MiniAppShareOpenScreen(),
+              ),
+            ),
+          ),
           IconButton(
             key: const Key('miniapp-installed-refresh'),
             icon: const Icon(Icons.refresh),
