@@ -14,6 +14,21 @@ import '../chat/chat_agent_scope.dart';
 
 /// 玉简：人把目标交给 Agent，Agent 再把清单项交给其他 Agent。
 /// 进度写回同一条简，不散落在各会话里。
+///
+/// **Deprecated (jade-slip redesign PR 4):** 玉简的权威实现已经搬到 Rust 主机：
+/// `shepaw slip <subcommand>`（`{"namespace":"slip","subcommand":...,"flags":...}`
+/// 控制帧）以及 MCP `slip_list` / `slip_get` / `slip_submit` / `slip_handoff` /
+/// `slip_comment` 都由主机就地裁决。App 侧这套 `slip.*` CLI 命令是主机权威层的
+/// 重复实现，不应再扩大使用面。
+///
+/// 仅为兼容现有 App 端 CLI 调用方而保留：12 个 command id、flag 名、以及
+/// `slip.delete` 的人工审批门都保持不变，运行时行为不改（仍走本机的
+/// [JadeSlipService]）。注意 [JadeSlipService] 是 App 原生工作台，不是遗留代码，
+/// 不要随本命名空间一起废弃。
+///
+/// TODO(jade-slip redesign): 等 App 内 CLI 调用方全部改走主机 `slip.*` / MCP
+/// `slip_*` 后，删除本命名空间，并同步移除 `shepaw_cli.dart` 的注册和
+/// `cli_command_allowlist.dart` 里的 `slip.delete` 审批项。
 class NotesNamespace extends CliNamespace {
   static final instance = NotesNamespace._();
   NotesNamespace._();

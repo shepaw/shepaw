@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shepaw/clis/cli_command_allowlist.dart';
 import 'package:shepaw/clis/shepaw/chat/chat_agent_scope.dart';
 import 'package:shepaw/clis/shepaw/notes/notes_namespace.dart';
 import 'package:shepaw/models/jade_slip.dart';
@@ -39,6 +40,42 @@ void main() {
 
   Future<T> asAgent<T>(String agentId, Future<T> Function() body) =>
       ChatAgentScope.runScoped(agentId: agentId, body: body);
+
+  test('retired slip namespace still exposes exactly its 12 legacy commands '
+      'and keeps slip.delete human-approved', () {
+    // PR 4：主机 `shepaw slip.*` / MCP `slip_*` 是玉简权威，App 侧
+    // NotesNamespace 已标记废弃、只作兼容层保留。命令面和人工审批门不能随
+    // 废弃一起消失，否则旧 CLI 调用方与删除确认都会回归。
+    final commands = NotesNamespace.instance.commands;
+    expect(NotesNamespace.instance.namespace, 'slip');
+    expect(commands.length, 12);
+    expect(
+      commands.keys,
+      unorderedEquals(const <String>[
+        'list',
+        'get',
+        'add',
+        'update',
+        'item',
+        'split',
+        'accept',
+        'comment',
+        'attach',
+        'detach',
+        'complete',
+        'delete',
+      ]),
+    );
+
+    // slip 整体是免审批命名空间，但 slip.delete 必须仍要求人点确认。
+    expect(cliCommandApprovalExempt('slip.list'), isTrue);
+    expect(kCliApprovalRequiredCommands, contains('slip.delete'));
+    expect(cliCommandApprovalExempt('slip.delete'), isFalse);
+    expect(
+      cliCommandApprovalExempt('slip.delete', flags: {'id': 'sl_1'}),
+      isFalse,
+    );
+  });
 
   test('create / list / complete via service', () async {
     final created = await JadeSlipService.instance.create(

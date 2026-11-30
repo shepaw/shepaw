@@ -83,6 +83,8 @@ class ShepawCLI {
     // 可复用的任务指令集（save/list/get/update/delete/run）
     'instructions': InstructionsNamespace.instance,
     // 储物袋玉简：用户待办，Agent 勾选执行
+    // 已废弃（PR 4）：主机 `shepaw slip.*` / MCP `slip_*` 才是权威；这里只是为
+    // 兼容现有 App CLI 调用方保留旧 NotesNamespace，命令与审批行为都不变。
     'slip': NotesNamespace.instance,
     // 设备端人脸识别（参考相册 + 结构化视觉档案）
     'vision': VisionNamespace.instance,

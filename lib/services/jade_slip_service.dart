@@ -352,6 +352,20 @@ class JadeSlipService {
     // 否则冲突重试时无从判断哪些字段是本次改的。
     final base = cached ?? await _readSlip(docs, '${next.id}.json');
     final changedKeys = _changedTopLevelKeys(base, next);
+    // 契约版本：goal / constraints / done_when 任一字段实质变化才 +1，
+    // 与主机 `slips.rs::update` 完全同口径；重复保存同一值不涨版。
+    // 在重试循环外算一次，避免每次重读都重复追加版本与事件。
+    final contractChanged = base == null
+        ? <String>[]
+        : <String>[
+            for (final entry in {
+              'goal': () => base.goal,
+              'constraints': () => base.constraints,
+              'done_when': () => base.doneWhen,
+            }.entries)
+              if (_contractValue(base, entry.key) != _contractValue(next, entry.key))
+                entry.key,
+          ];
     // 状态锁只看「本次相对基准有没有动清单」，必须在重试循环外算一次。
     // 若拿重读回来的权威副本再比一次，主机刚回写的终态 / 清单会被误判成
     // 「人动了清单」，从而把 flow_status 锁清掉。
@@ -364,7 +378,13 @@ class JadeSlipService {
       final effective = fresh == null
           ? next
           : _reapplyChanges(fresh, next, changedKeys, docs.deviceId);
-      final slip = _composeWrite(docs, effective, base, touchedItems);
+      final slip = _composeWrite(
+        docs,
+        effective,
+        base,
+        touchedItems,
+        contractChanged: attempt == 0 ? contractChanged : const <String>[],
+      );
       _mutationEpoch++;
       try {
         await _writeSlip(docs, slip);
@@ -415,12 +435,20 @@ class JadeSlipService {
     return JadeSlip.fromJson(merged, deviceId: deviceId);
   }
 
+  static String _contractValue(JadeSlip slip, String field) => switch (field) {
+        'goal' => slip.goal.trim(),
+        'constraints' => slip.constraints.trim(),
+        'done_when' => slip.doneWhen.trim(),
+        _ => '',
+      };
+
   JadeSlip _composeWrite(
     HostPouchDocuments docs,
     JadeSlip next,
     JadeSlip? prev,
-    bool touchedItems,
-  ) {
+    bool touchedItems, {
+    List<String> contractChanged = const <String>[],
+  }) {
     var now = DateTime.now().millisecondsSinceEpoch;
     if (prev != null && now <= prev.updatedAt) {
       now = prev.updatedAt + 1;
@@ -429,12 +457,34 @@ class JadeSlipService {
     // 交回清单派生：否则「待验收」会一直压住用户刚做的改动。
     // 只改标题、预设输入、flowRuns 时保留锁。touchedItems 由调用方在重试
     // 循环外按基准算好，重试时不能重算。
+    final bump = contractChanged.isNotEmpty;
+    final from = next.contractVersion;
+    final to = from + 1;
+    final names = <String>[
+      for (final field in contractChanged)
+        switch (field) {
+          'goal' => 'goal',
+          'constraints' => 'constraints',
+          'done_when' => 'done_when',
+          _ => field,
+        },
+    ];
     return next
         .copyWith(
           title: next.title.trim(),
           deviceId: docs.deviceId,
           updatedAt: now,
           flowStatus: touchedItems ? '' : null,
+          contractVersion: bump ? to : null,
+          events: bump
+              ? [
+                  ...next.events,
+                  _event(
+                    kind: 'contract_changed',
+                    text: '修改了 ${names.join('、')}（v$from → v$to）',
+                  ),
+                ]
+              : null,
         )
         .withDerivedStatus(updatedAt: now);
   }

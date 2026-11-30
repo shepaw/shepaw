@@ -68,6 +68,9 @@ const kCliApprovalExemptNamespaces = {
 ///
 /// `pouch.declare` creates a new space. `pouch.write --file` copies a host
 /// path into the bag — that is closer to `os.file.read` than an in-bag write.
+/// `slip.delete` stays human-approved while the deprecated App-side
+/// `NotesNamespace` is retained for backward compatibility: retiring the
+/// duplicate CLI surface must not retire the approval gate.
 const kCliApprovalRequiredCommands = {
   'pouch.declare',
   'slip.delete',
