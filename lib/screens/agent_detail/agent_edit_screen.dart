@@ -18,6 +18,7 @@ import 'agent_runtime_controller.dart';
 import 'widgets/agent_detail_widgets.dart';
 import 'widgets/agent_model_picker.dart';
 import 'widgets/agent_workspace_section.dart';
+import 'widgets/she_brain_picker.dart';
 
 /// 打开编辑页时要滚到的分区。
 enum AgentEditSection { profile, runtime, workspace, danger }
@@ -512,7 +513,41 @@ class _AgentEditScreenState extends State<AgentEditScreen> {
               title: l10n.agentDetail_runtimeSection,
             ),
             const SizedBox(height: 12),
-            AgentModelPicker(controller: _runtime, onFailure: _onModelFailure),
+            if (_runtime.kind == AgentDetailKind.she) ...[
+              SheBrainPicker(
+                controller: _runtime,
+                onError: (msg) {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(SnackBar(content: Text(msg)));
+                },
+              ),
+              const Divider(height: 24),
+            ],
+            if (_runtime.kind == AgentDetailKind.she &&
+                _runtime.sheBackend?.mode == 'engine')
+              Theme(
+                data: Theme.of(context)
+                    .copyWith(dividerColor: Colors.transparent),
+                child: ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: const EdgeInsets.only(top: 8),
+                  title: Text(
+                    Localizations.localeOf(context).languageCode == 'zh'
+                        ? '直连 API 模型目录（仅直连 API / 自动模式生效）'
+                        : 'Direct API models (used in Direct API / Auto mode)',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                  ),
+                  children: [
+                    AgentModelPicker(
+                        controller: _runtime, onFailure: _onModelFailure),
+                  ],
+                ),
+              )
+            else
+              AgentModelPicker(controller: _runtime, onFailure: _onModelFailure),
             if (_caps.showModeAndSync) ...[
               const Divider(height: 24),
               AgentModePicker(controller: _runtime, onFailure: _onModeFailure),

@@ -64,7 +64,7 @@ String hostSheTurnAgentId(RemoteAgent agent) {
   return agent.id;
 }
 
-/// 把 Hub 公布的主模型写进本机缓存。不含密钥。
+/// 把 Hub 公布的主模型与大脑状态写进本机缓存。不含密钥。
 void applyHostSheModelMetadata(
   Map<String, dynamic> metadata,
   Map<String, dynamic> hub,
@@ -74,6 +74,14 @@ void applyHostSheModelMetadata(
   metadata.remove('llm_model');
   metadata.remove('llm_api_base');
   metadata.remove('llm_api_key');
+  if (hub.containsKey('backend')) {
+    final rawBackend = hub['backend'];
+    if (rawBackend is Map) {
+      metadata['she_backend'] = Map<String, dynamic>.from(rawBackend);
+    } else {
+      metadata.remove('she_backend');
+    }
+  }
   if (hub['has_main_model'] != true) {
     metadata.remove('has_main_model');
     metadata.remove('she_model');
@@ -92,6 +100,69 @@ void applyHostSheModelMetadata(
     metadata['she_base_url'] = base;
   } else {
     metadata.remove('she_base_url');
+  }
+}
+
+/// 读取缓存的惜宝大脑信息（由主机 `agent_list_resp` 或 `she_backend_*_resp` 下发）。
+Map<String, dynamic>? sheBackendMetadata(RemoteAgent? agent) {
+  if (agent == null) return null;
+  final raw = agent.metadata['she_backend'];
+  if (raw is Map) {
+    return Map<String, dynamic>.from(raw);
+  }
+  return null;
+}
+
+/// 惜宝当前是否正在借用本机 ACP 引擎作为推理大脑。
+bool sheUsesLocalEngine(RemoteAgent? agent) {
+  final backend = sheBackendMetadata(agent);
+  return backend?['kind'] == 'engine';
+}
+
+/// 给聊天页和详情页展示的一句话大脑来源标签；无有效大脑时返回 null。
+String? sheBackendLabel(RemoteAgent? agent, {required bool isZh}) {
+  if (agent == null) return null;
+  final backend = sheBackendMetadata(agent);
+  if (backend != null) {
+    final kind = backend['kind'] as String? ?? '';
+    if (kind == 'engine') {
+      final engineId = (backend['engine_id'] as String?)?.trim() ?? '';
+      final name = _friendlyEngineName(engineId);
+      final autoSelected = backend['auto_selected'] == true;
+      if (isZh) {
+        return autoSelected ? '自动 · 本机 $name' : '本机 $name';
+      }
+      return autoSelected ? 'Auto · Local $name' : 'Local $name';
+    }
+    if (kind == 'api') {
+      final model = (backend['model'] as String?)?.trim() ??
+          (agent.metadata['she_model'] as String?)?.trim() ??
+          '';
+      if (model.isNotEmpty) {
+        return isZh ? 'API · $model' : 'API · $model';
+      }
+      return isZh ? '直连 API' : 'Direct API';
+    }
+  }
+  final model = (agent.metadata['she_model'] as String?)?.trim() ?? '';
+  if (model.isNotEmpty && sheHasMainModel(agent)) {
+    return model;
+  }
+  return null;
+}
+
+String _friendlyEngineName(String engineId) {
+  switch (engineId) {
+    case 'claude-code':
+      return 'Claude Code';
+    case 'codex':
+      return 'Codex';
+    case 'cursor':
+      return 'Cursor';
+    case 'gemini':
+      return 'Gemini CLI';
+    default:
+      return engineId.isEmpty ? 'ACP' : engineId;
   }
 }
 

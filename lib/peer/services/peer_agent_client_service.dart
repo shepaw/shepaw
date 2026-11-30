@@ -1722,6 +1722,18 @@ class PeerEngineEntry {
   /// 命令不在主机上时，主机给出的原因。可用时为空。
   final String unavailableReason;
 
+  /// 分级就绪态：`ready` | `needs_login` | `needs_runtime` | `not_installed`。
+  final String readiness;
+
+  /// 未就绪（含待登录）时的可读原因。
+  final String readinessReason;
+
+  /// 是否支持作为惜宝（She）的本机推理大脑。
+  final bool sheCapable;
+
+  /// 惜宝自动挑选本机大脑时的优先级（数字越小越优先）。
+  final int? shePriority;
+
   final List<PeerSessionMode> sessionModes;
   final String? defaultSessionMode;
 
@@ -1759,6 +1771,10 @@ class PeerEngineEntry {
     this.command = '',
     required this.available,
     this.unavailableReason = '',
+    this.readiness = '',
+    this.readinessReason = '',
+    this.sheCapable = false,
+    this.shePriority,
     this.sessionModes = const [],
     this.defaultSessionMode,
     this.avatarData = '',
@@ -1782,12 +1798,21 @@ class PeerEngineEntry {
           PeerSessionMode.fromJson(Map<String, dynamic>.from(item)),
     ].where((mode) => mode.value.isNotEmpty).toList();
     final fallback = json['default_session_mode'] as String?;
+    final available = json['available'] == true;
+    final rawReadiness = (json['readiness'] as String?)?.trim() ?? '';
+    final readiness = rawReadiness.isNotEmpty
+        ? rawReadiness
+        : (available ? 'ready' : 'not_installed');
     return PeerEngineEntry(
       id: id,
       name: name == null || name.isEmpty ? id : name,
       command: json['command'] as String? ?? '',
-      available: json['available'] == true,
+      available: available,
       unavailableReason: (json['unavailable_reason'] as String?)?.trim() ?? '',
+      readiness: readiness,
+      readinessReason: (json['readiness_reason'] as String?)?.trim() ?? '',
+      sheCapable: json['she_capable'] == true,
+      shePriority: (json['she_priority'] as num?)?.toInt(),
       sessionModes: modes,
       defaultSessionMode:
           fallback == null || fallback.trim().isEmpty ? null : fallback.trim(),
@@ -1805,6 +1830,108 @@ class PeerEngineEntry {
           if (item is Map)
             PeerEngineInstance.fromJson(Map<String, dynamic>.from(item)),
       ].where((instance) => instance.id.isNotEmpty).toList(),
+    );
+  }
+}
+
+/// 可充当惜宝推理大脑的本机引擎候选条目（来自 `she_backend_*_resp.candidates`）。
+class SheBackendCandidate {
+  final String id;
+  final String name;
+  final bool available;
+  final String readiness;
+  final String readinessReason;
+  final int priority;
+
+  const SheBackendCandidate({
+    required this.id,
+    required this.name,
+    required this.available,
+    required this.readiness,
+    this.readinessReason = '',
+    this.priority = 99,
+  });
+
+  bool get isReady => readiness == 'ready';
+  bool get needsLogin => readiness == 'needs_login';
+  bool get needsRuntime => readiness == 'needs_runtime';
+
+  factory SheBackendCandidate.fromJson(Map<String, dynamic> json) {
+    final id = (json['id'] as String?)?.trim() ?? '';
+    final name = (json['name'] as String?)?.trim() ?? '';
+    final available = json['available'] == true;
+    final rawReadiness = (json['readiness'] as String?)?.trim() ?? '';
+    return SheBackendCandidate(
+      id: id,
+      name: name.isEmpty ? id : name,
+      available: available,
+      readiness: rawReadiness.isNotEmpty
+          ? rawReadiness
+          : (available ? 'ready' : 'not_installed'),
+      readinessReason: (json['readiness_reason'] as String?)?.trim() ?? '',
+      priority: (json['she_priority'] as num?)?.toInt() ?? 99,
+    );
+  }
+}
+
+/// 主机惜宝大脑配置与生效状态（`she_backend_get_resp` / `she_backend_set_resp`）。
+class SheBackendState {
+  /// `'auto' | 'api' | 'engine'`
+  final String mode;
+  final String? engineId;
+  final String? engineModel;
+
+  /// 主机当前生效后端：`kind: 'api' | 'engine' | 'unconfigured'`。
+  final Map<String, dynamic> effective;
+  final List<SheBackendCandidate> candidates;
+
+  const SheBackendState({
+    required this.mode,
+    this.engineId,
+    this.engineModel,
+    this.effective = const {},
+    this.candidates = const [],
+  });
+
+  String get effectiveKind => (effective['kind'] as String?) ?? 'unconfigured';
+  bool get isEffectiveReady =>
+      effectiveKind == 'api' || effectiveKind == 'engine';
+  bool get isEffectiveEngine => effectiveKind == 'engine';
+  String? get effectiveEngineId =>
+      (effective['engine_id'] as String?)?.trim().isNotEmpty == true
+          ? (effective['engine_id'] as String).trim()
+          : null;
+  bool get isAutoSelectedEngine =>
+      isEffectiveEngine && effective['auto_selected'] == true;
+
+  /// 是否有本机引擎已装但待登录（可用于给首日用户温和提示）。
+  SheBackendCandidate? get firstNeedsLoginCandidate {
+    for (final c in candidates) {
+      if (c.needsLogin) return c;
+    }
+    return null;
+  }
+
+  factory SheBackendState.fromJson(Map<String, dynamic> json) {
+    final rawEff = json['effective'];
+    final effective =
+        rawEff is Map ? Map<String, dynamic>.from(rawEff) : <String, dynamic>{};
+    final candidates = <SheBackendCandidate>[
+      for (final item in (json['candidates'] as List?) ?? const [])
+        if (item is Map)
+          SheBackendCandidate.fromJson(Map<String, dynamic>.from(item)),
+    ].where((c) => c.id.isNotEmpty).toList();
+    final engineId = (json['engine_id'] as String?)?.trim();
+    final engineModel = (json['engine_model'] as String?)?.trim();
+    return SheBackendState(
+      mode: (json['mode'] as String?)?.trim().isNotEmpty == true
+          ? (json['mode'] as String).trim()
+          : 'auto',
+      engineId: engineId != null && engineId.isNotEmpty ? engineId : null,
+      engineModel:
+          engineModel != null && engineModel.isNotEmpty ? engineModel : null,
+      effective: effective,
+      candidates: candidates,
     );
   }
 }
@@ -2383,6 +2510,11 @@ class PeerAgentClientService {
 
   /// Outstanding she_model_set_req keyed by request_id.
   final Map<String, Completer<bool>> _pendingSheModel = {};
+
+  /// Outstanding she_backend_get_req / she_backend_set_req keyed by request_id.
+  final Map<String, Completer<SheBackendState?>> _pendingSheBackendGet = {};
+  final Map<String, Completer<({bool ok, String error, SheBackendState? state})>>
+      _pendingSheBackendSet = {};
 
   /// Outstanding she_catalog_put_req keyed by request_id.
   final Map<String, Completer<bool>> _pendingSheCatalog = {};
@@ -4826,6 +4958,12 @@ class PeerAgentClientService {
       case 'she_model_set_resp':
         _onSheModelSetResp(event.peerId, event.data);
         break;
+      case 'she_backend_get_resp':
+        _onSheBackendGetResp(event.data);
+        break;
+      case 'she_backend_set_resp':
+        _onSheBackendSetResp(event.peerId, event.data);
+        break;
       case 'she_catalog_put_resp':
         _onSheCatalogPutResp(event.data);
         break;
@@ -5360,6 +5498,55 @@ class PeerAgentClientService {
     });
   }
 
+  /// 查询主机惜宝的大脑配置（auto / api / engine）、当前生效后端与候选本机引擎列表。
+  Future<SheBackendState?> getSheBackend({required String peerId}) async {
+    final requestId = _uuid.v4();
+    final completer = Completer<SheBackendState?>();
+    _pendingSheBackendGet[requestId] = completer;
+    final sent = await _sendMetaControl(peerId, {
+      'type': 'she_backend_get_req',
+      'request_id': requestId,
+    });
+    if (!sent) {
+      _pendingSheBackendGet.remove(requestId);
+      return null;
+    }
+    return completer.future.timeout(const Duration(seconds: 10), onTimeout: () {
+      _pendingSheBackendGet.remove(requestId);
+      return null;
+    });
+  }
+
+  /// 切换主机惜宝的大脑模式（auto / api / engine）或指定本机引擎。
+  Future<({bool ok, String error, SheBackendState? state})> setSheBackend({
+    required String peerId,
+    required String mode,
+    String? engineId,
+    String? engineModel,
+  }) async {
+    final requestId = _uuid.v4();
+    final completer =
+        Completer<({bool ok, String error, SheBackendState? state})>();
+    _pendingSheBackendSet[requestId] = completer;
+    final sent = await _sendMetaControl(peerId, {
+      'type': 'she_backend_set_req',
+      'request_id': requestId,
+      'mode': mode,
+      if (engineId != null && engineId.trim().isNotEmpty)
+        'engine_id': engineId.trim(),
+      if (engineModel != null && engineModel.trim().isNotEmpty)
+        'engine_model': engineModel.trim(),
+    });
+    if (!sent) {
+      _pendingSheBackendSet.remove(requestId);
+      return (ok: false, error: '主机未连接', state: null);
+    }
+    return completer.future.timeout(const Duration(seconds: 15), onTimeout: () {
+      _pendingSheBackendSet.remove(requestId);
+      return (ok: false, error: '请求超时', state: null);
+    });
+  }
+
   /// 把一条模型写进储物袋名单。密钥留在主机上，响应里不带回。
   ///
   /// [apiKey] 空着时，主机保留同一条模型已有的密钥；同一地址上别的模型
@@ -5453,6 +5640,63 @@ class PeerAgentClientService {
         completer.complete(ok);
       }
     }());
+  }
+
+  void _onSheBackendGetResp(Map<String, dynamic> data) {
+    final requestId = data['request_id']?.toString() ?? '';
+    final completer = _pendingSheBackendGet.remove(requestId);
+    if (completer == null || completer.isCompleted) return;
+    if (data['ok'] != true) {
+      completer.complete(null);
+      return;
+    }
+    completer.complete(SheBackendState.fromJson(data));
+  }
+
+  void _onSheBackendSetResp(String peerId, Map<String, dynamic> data) {
+    final requestId = data['request_id']?.toString() ?? '';
+    final completer = _pendingSheBackendSet.remove(requestId);
+    final ok = data['ok'] == true;
+    final error = (data['error'] as String?)?.trim() ?? '';
+    final state = ok ? SheBackendState.fromJson(data) : null;
+    unawaited(() async {
+      if (ok && state != null) {
+        await _rememberHostSheBackend(peerId, state);
+      }
+      if (completer != null && !completer.isCompleted) {
+        completer.complete((ok: ok, error: error, state: state));
+      }
+    }());
+  }
+
+  Future<void> _rememberHostSheBackend(
+    String peerId,
+    SheBackendState state,
+  ) async {
+    final existing = await _db.getRemoteAgentByEndpoint(
+      'peer://$peerId/${SheService.sheId}',
+    );
+    if (existing == null) return;
+    final metadata = Map<String, dynamic>.from(existing.metadata);
+    final effective = state.effective;
+    final kind = effective['kind'] as String? ?? 'unconfigured';
+    final ready = kind == 'api' || kind == 'engine';
+    applyHostSheModelMetadata(metadata, {
+      'has_main_model': ready,
+      'model': kind == 'api'
+          ? effective['model']
+          : (effective['engine_model'] ?? effective['engine_id']),
+      'base_url': kind == 'api' ? effective['base_url'] : null,
+      'backend': effective,
+    });
+    await _db.updateRemoteAgent(
+      existing.copyWith(
+        metadata: metadata,
+        status: ready ? AgentStatus.online : AgentStatus.offline,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+    PeerConnectionManager.instance.notifyPeerListChanged();
   }
 
   Future<void> _rememberHostSheModel(
@@ -12705,6 +12949,7 @@ class PeerAgentClientService {
             'has_main_model': raw['has_main_model'] == true,
             'model': raw['model'],
             'base_url': raw['base_url'],
+            'backend': raw['backend'],
           });
         }
         final agent = RemoteAgent(

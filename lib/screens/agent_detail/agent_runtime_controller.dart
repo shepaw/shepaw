@@ -90,6 +90,15 @@ class AgentRuntimeController extends ChangeNotifier {
   bool get soulFetchFailed => _soulFetchFailed;
   bool get soulEditable => _soulEditable;
 
+  // ── 惜宝推理大脑（auto / engine / api）──────────────────────────────
+  SheBackendState? _sheBackend;
+  bool _sheBackendLoading = false;
+  bool _sheBackendSwitching = false;
+
+  SheBackendState? get sheBackend => _sheBackend;
+  bool get sheBackendLoading => _sheBackendLoading;
+  bool get sheBackendSwitching => _sheBackendSwitching;
+
   // ── 连接 ────────────────────────────────────────────────────────────
   bool get peerLinkUp {
     final peerId = _agent.sourcePeerId;
@@ -160,7 +169,59 @@ class AgentRuntimeController extends ChangeNotifier {
       refreshModes(),
       refreshSoul(),
       refreshSessionSync(),
+      if (kind == AgentDetailKind.she) refreshSheBackend(),
     ]);
+  }
+
+  /// 查询主机惜宝的推理大脑配置与本机候选引擎状态。
+  Future<void> refreshSheBackend() async {
+    if (kind != AgentDetailKind.she) return;
+    final peerId = _agent.sourcePeerId;
+    if (peerId == null || !peerLinkUp) return;
+    _sheBackendLoading = true;
+    notifyListeners();
+    try {
+      final state =
+          await PeerAgentClientService.instance.getSheBackend(peerId: peerId);
+      if (state != null) {
+        _sheBackend = state;
+      }
+    } finally {
+      _sheBackendLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// 切换主机惜宝的推理大脑（auto / engine / api）。成功返回 null，失败返回错误文案。
+  Future<String?> setSheBackend({
+    required String mode,
+    String? engineId,
+    String? engineModel,
+  }) async {
+    if (_sheBackendSwitching) return null;
+    final peerId = _agent.sourcePeerId;
+    if (peerId == null || !peerLinkUp) return '主机未连接';
+    _sheBackendSwitching = true;
+    notifyListeners();
+    try {
+      final res = await PeerAgentClientService.instance.setSheBackend(
+        peerId: peerId,
+        mode: mode,
+        engineId: engineId,
+        engineModel: engineModel,
+      );
+      if (res.ok) {
+        if (res.state != null) {
+          _sheBackend = res.state;
+        }
+        await refreshAgentRow();
+        return null;
+      }
+      return res.error.isNotEmpty ? res.error : '切换失败';
+    } finally {
+      _sheBackendSwitching = false;
+      notifyListeners();
+    }
   }
 
   // ── 模型 ────────────────────────────────────────────────────────────

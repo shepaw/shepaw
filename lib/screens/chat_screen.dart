@@ -77,7 +77,11 @@ import '../peer/services/peer_connection_manager.dart';
 import '../peer/services/peer_agent_client_service.dart';
 import '../peer/services/peer_turn_recovery.dart';
 import '../peer/host_she_turn.dart'
-    show hostSheTurnAgentId, relaysHostSheTurn, sheHasMainModel;
+    show
+        hostSheTurnAgentId,
+        relaysHostSheTurn,
+        sheBackendLabel,
+        sheHasMainModel;
 import '../storage/chat_storage_open.dart';
 import '../peer/services/hub_group_registry.dart';
 import '../service_locator.dart' show getIt;
@@ -145,6 +149,7 @@ class _ChatScreenState extends State<ChatScreen>
 
   /// 断连失败的 peer turn 在重连后的历史 reconcile 通知订阅。
   StreamSubscription<String>? _reconcileSubscription;
+  StreamSubscription<void>? _shePeerListSubscription;
 
   static const String _kReconnectToastOwner = 'chat-reconnect';
 
@@ -330,6 +335,7 @@ class _ChatScreenState extends State<ChatScreen>
 
   // Whether She agent needs LLM model configuration
   bool _sheNeedsConfig = false;
+  RemoteAgent? _sheAgent;
 
   // Whether the current agent's LLM supports audio/voice input
   bool _agentSupportsAudio = false;
@@ -409,6 +415,13 @@ class _ChatScreenState extends State<ChatScreen>
         PeerAgentClientService.instance.reconcileRequests.listen((key) {
       unawaited(_onPeerReconcileRequest(key));
     });
+    if (widget.agentId == SheService.sheId) {
+      _shePeerListSubscription =
+          PeerConnectionManager.instance.peerListChanged.listen((_) {
+        if (!mounted) return;
+        unawaited(_checkSheNeedsConfig());
+      });
+    }
     // 恢复票据状态：顶部瞬时提示 + 补回后刷新列表。broadcast 流不回放，
     // 所以刚进页时主动取一次当前状态（例如票据在别处判死、页面刚打开）。
     _recoverySubscription =
@@ -481,6 +494,7 @@ class _ChatScreenState extends State<ChatScreen>
 
     _eventSubscription?.cancel();
     _reconcileSubscription?.cancel();
+    _shePeerListSubscription?.cancel();
     _recoverySubscription?.cancel();
     for (final requestId in _recoveryToastRequestIds) {
       hideTopToast(owner: _recoveryToastOwner(requestId));
@@ -4318,8 +4332,17 @@ class _ChatScreenState extends State<ChatScreen>
         await _controller.localDatabaseService.getRemoteAgentById(agentId);
     if (!mounted) return;
     final needsConfig = agent != null && !sheHasMainModel(agent);
-    if (needsConfig != _sheNeedsConfig) {
-      setState(() => _sheNeedsConfig = needsConfig);
+    final nextBadge = sheBackendLabel(agent, isZh: true);
+    final prevBadge = sheBackendLabel(_sheAgent, isZh: true);
+    final nextModel = (agent?.metadata['she_model'] as String?) ?? '';
+    final prevModel = (_sheAgent?.metadata['she_model'] as String?) ?? '';
+    if (needsConfig != _sheNeedsConfig ||
+        nextBadge != prevBadge ||
+        nextModel != prevModel) {
+      setState(() {
+        _sheNeedsConfig = needsConfig;
+        _sheAgent = agent;
+      });
     }
   }
 
@@ -4806,54 +4829,156 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
+  void _sendQuickPrompt(String prompt) {
+    _messageController.text = prompt;
+    _sendMessage();
+  }
+
   Widget _buildEmptyState() {
+    final isShe = widget.agentId == SheService.sheId;
+    final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final scheme = Theme.of(context).colorScheme;
+    final badge = isShe ? sheBackendLabel(_sheAgent, isZh: isZh) : null;
+    final quickPrompts = isShe && !_sheNeedsConfig
+        ? (isZh
+            ? const [
+                '帮我做一个「每日待办」手机轻应用，支持添加和勾选',
+                '看看我这台电脑上有哪些可用的 Agent 引擎',
+                '帮我把今天的待办清单整理并存进储物袋',
+              ]
+            : const [
+                'Build a daily todo mini-app I can preview on my phone',
+                'Check which local agent engines are ready on my host',
+                'Organize my tasks for today and save them to my pouch',
+              ])
+        : const <String>[];
+
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 80,
-            height: 80,
-            decoration: BoxDecoration(
-              color: AppColors.avatarPlateFor(Theme.of(context).brightness),
-              borderRadius: BorderRadius.circular(20),
-            ),
-            alignment: Alignment.center,
-            child: _controller.agentAvatar != null &&
-                    _controller.agentAvatar!.length > 2
-                ? AvatarImage(
-                    avatar: _controller.agentAvatar!,
-                    size: 80,
-                    borderRadius: 20,
-                    fallback: Text(
-                      _controller.agentName?.isNotEmpty == true
-                          ? _controller.agentName![0]
-                          : 'A',
-                      style: const TextStyle(fontSize: 56),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 80,
+                height: 80,
+                decoration: BoxDecoration(
+                  color: AppColors.avatarPlateFor(Theme.of(context).brightness),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                alignment: Alignment.center,
+                child: _controller.agentAvatar != null &&
+                        _controller.agentAvatar!.length > 2
+                    ? AvatarImage(
+                        avatar: _controller.agentAvatar!,
+                        size: 80,
+                        borderRadius: 20,
+                        fallback: Text(
+                          _controller.agentName?.isNotEmpty == true
+                              ? _controller.agentName![0]
+                              : 'A',
+                          style: const TextStyle(fontSize: 56),
+                        ),
+                      )
+                    : Text(
+                        _controller.agentAvatar ??
+                            (_controller.agentName?.isNotEmpty == true
+                                ? _controller.agentName![0]
+                                : 'A'),
+                        style: const TextStyle(fontSize: 56),
+                      ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                _controller.agentName ??
+                    AppLocalizations.of(context).chat_agentFallbackName,
+                style:
+                    const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+              if (badge != null) ...[
+                const SizedBox(height: 8),
+                InkWell(
+                  onTap: _openSheConfig,
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer.withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(999),
                     ),
-                  )
-                : Text(
-                    _controller.agentAvatar ??
-                        (_controller.agentName?.isNotEmpty == true
-                            ? _controller.agentName![0]
-                            : 'A'),
-                    style: const TextStyle(fontSize: 56),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.auto_awesome,
+                            size: 14, color: scheme.onPrimaryContainer),
+                        const SizedBox(width: 6),
+                        Text(
+                          badge,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: scheme.onPrimaryContainer,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(Icons.tune,
+                            size: 13, color: scheme.onPrimaryContainer),
+                      ],
+                    ),
                   ),
+                ),
+              ],
+              const SizedBox(height: 8),
+              Text(
+                AppLocalizations.of(context).chat_emptyStart,
+                style: TextStyle(
+                  color: scheme.onSurfaceVariant,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              if (quickPrompts.isNotEmpty) ...[
+                const SizedBox(height: 20),
+                ...quickPrompts.map(
+                  (prompt) => Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton(
+                        onPressed: () => _sendQuickPrompt(prompt),
+                        style: OutlinedButton.styleFrom(
+                          alignment: Alignment.centerLeft,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.bolt_outlined,
+                                size: 16, color: scheme.primary),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                prompt,
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                            ),
+                            Icon(Icons.arrow_forward_ios,
+                                size: 12, color: scheme.outline),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
-          const SizedBox(height: 16),
-          Text(
-            _controller.agentName ??
-                AppLocalizations.of(context).chat_agentFallbackName,
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            AppLocalizations.of(context).chat_emptyStart,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
