@@ -43,7 +43,11 @@ class ChatMessageReconciler {
     if (CliAuditFold.read(m.metadata).isNotEmpty) return true;
     if (m.content.trim().isNotEmpty) return true;
     final progress = m.metadata?['progress_content'];
-    return progress is String && progress.trim().isNotEmpty;
+    if (progress is String && progress.trim().isNotEmpty) return true;
+    final steps = m.metadata?['progress_steps'];
+    if (steps is List && steps.isNotEmpty) return true;
+    final title = m.metadata?['collapsible_title'];
+    return title is String && title.trim().isNotEmpty;
   }
 
   /// Whether [m] is an in-flight streaming flush row (`status: streaming`).
@@ -273,6 +277,7 @@ class ChatMessageReconciler {
   static List<Message> mergeDmStreamingPlaceholders({
     required List<Message> current,
     required List<Message> dbMessages,
+    String? activeStreamingId,
   }) {
     final streamingTemps = current.where((m) => isDmStreamingId(m.id)).toList();
     if (streamingTemps.isEmpty) return dbMessages;
@@ -291,7 +296,11 @@ class ChatMessageReconciler {
     ];
 
     for (final temp in streamingTemps) {
-      if (!hasVisibleTempContent(temp)) continue;
+      final isActiveTemp =
+          activeStreamingId != null && temp.id == activeStreamingId;
+      // 当前仍在等待首 token 的活跃流式占位绝不能被提前删掉，否则后续所有
+      // onStreamChunk 找不到宿主气泡会被静默丢弃，直到回合结束才整条弹出来。
+      if (!isActiveTemp && !hasVisibleTempContent(temp)) continue;
 
       final sameSenderDb = messages
           .where((m) => m.from.isAgent && m.from.id == temp.from.id)

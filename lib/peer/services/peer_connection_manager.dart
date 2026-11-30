@@ -309,11 +309,11 @@ class PeerConnectionManager {
   Future<bool> Function(String peerId)? debugCanSendNowOverride;
 
   /// 发送前探活的超时。与 [resumeAll] 的探活保持一致。
-  static const Duration _preSendProbeTimeout = Duration(seconds: 3);
+  static const Duration _preSendProbeTimeout = Duration(seconds: 6);
 
   /// 最近这段时间收到过对端帧 → 连接已被证明是活的，不再额外探活。
   /// 流式输出 / 审批往来期间每次发送都能命中，正常对话几乎零开销。
-  static const Duration _preSendFreshWindow = Duration(seconds: 3);
+  static const Duration _preSendFreshWindow = Duration(seconds: 15);
 
   // ── 事件流 ──────────────────────────────────────────────────────────
 
@@ -2031,22 +2031,10 @@ class PeerConnectionManager {
         }
       }
 
-      if (!connected &&
-          fixedUrl != null &&
-          await _tryLocalWs(
-            conn,
-            peer,
-            url: fixedUrl,
-            token: token,
-            transport: 'local_fixed',
-          )) {
-        connected = true;
-        connectedTransport = 'local_fixed';
-      }
-
+      // 优先拨已记录的 local_stored（例如 Hub 监听在 18794），再回退默认端口 18792：
+      // 同机桌面 App 常占 18792，先拨 18792 会每次都触发 NoiseAeadFailure 拖慢重连。
       if (!connected &&
           storedLocal != null &&
-          storedLocal != fixedUrl &&
           shouldDialStoredDirect(storedLocal, onPeerLan: onPeerLan)) {
         final budget = onPeerLan || _isLoopbackEndpoint(storedLocal)
             ? _localConnectTimeout
@@ -2062,6 +2050,20 @@ class PeerConnectionManager {
           connected = true;
           connectedTransport = 'local_stored';
         }
+      }
+
+      if (!connected &&
+          fixedUrl != null &&
+          fixedUrl != storedLocal &&
+          await _tryLocalWs(
+            conn,
+            peer,
+            url: fixedUrl,
+            token: token,
+            transport: 'local_fixed',
+          )) {
+        connected = true;
+        connectedTransport = 'local_fixed';
       }
 
       if (!connected && onPeerLan && lanAddr != null) {

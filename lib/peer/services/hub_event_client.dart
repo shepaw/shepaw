@@ -2005,7 +2005,8 @@ class HubEventClient {
             : event.channelId;
     if (turnId.isEmpty || rawChannelId.isEmpty) return;
     final watching = watchingTurn?.call(turnId) ??
-        PouchTurnRelay.instance.isWatching(turnId);
+        (PouchTurnRelay.instance.isWatching(turnId) ||
+            PeerAgentClientService.instance.isWatchingTurn(turnId));
     if (watching) return;
     // 落库消息走 prepareLocalTarget，会把主机频道折到本机正在看的
     // psess_ 壳上。占位若仍写主机原频道，打开的聊天页只有用户消息，
@@ -2066,7 +2067,8 @@ class HubEventClient {
         continue;
       }
       final watching = watchingTurn?.call(turnId) ??
-          PouchTurnRelay.instance.isWatching(turnId);
+          (PouchTurnRelay.instance.isWatching(turnId) ||
+              PeerAgentClientService.instance.isWatchingTurn(turnId));
       if (watching) continue;
       await _reattachSingleTurn(peerId, turnId);
     }

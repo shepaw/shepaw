@@ -8319,10 +8319,25 @@ class PeerAgentClientService {
 
   /// 后台轻量同步该主机下所有远端 Agent 的会话摘要与已读水位（不拉聊天正文），
   /// 优先走单帧 `agent_sessions_digest_req` 快照，一次往返对齐全部 Agent。
+  /// 该 request_id 是否正在本机 `agent_chat` 在途表中等待流式结果。
+  bool isWatchingTurn(String turnId) =>
+      turnId.isNotEmpty && _pending.containsKey(turnId);
+
+  final Map<String, DateTime> _lastReadStateSyncAt = {};
+
   Future<void> syncAllPeerAgentsReadState(String peerId) async {
     final id = peerId.trim();
     if (id.isEmpty || !_peerIsConnected(id)) return;
+    final now = DateTime.now();
+    final last = _lastReadStateSyncAt[id];
+    // 活跃对话期间小批量 events_sync 很频繁，每次都扫全量 13 个 Agent 会话会
+    // 争抢 SQLite 与主线程造成明显卡顿：空闲期 25s 冷却、有在途回合时 60s 冷却。
+    final cooldown = _pending.isNotEmpty
+        ? const Duration(seconds: 60)
+        : const Duration(seconds: 25);
+    if (last != null && now.difference(last) < cooldown) return;
     if (!_syncingReadStatePeers.add(id)) return;
+    _lastReadStateSyncAt[id] = now;
     try {
       final agents = await _db.getAllRemoteAgents();
       final peerAgents = [

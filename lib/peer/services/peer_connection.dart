@@ -73,7 +73,13 @@ class PeerConnection {
   Timer? _heartbeatTimer;
   DateTime? _lastActivity;
   DateTime? _lastReceivedAt;
+  /// 底层 WebSocket/tunnel 收到任意原始帧的时刻（早于 `_recvLock` 解密与 JSON 解析）。
+  /// 后台同步 700KB 历史页阻塞 `_recvLock` 时，仍能准确证明底层连接存活，避免
+  /// 发前 3s 探活把健康连接误杀成断连重连死循环。
+  DateTime? _lastRawInboundAt;
   DateTime? _connectedAt;
+  final List<Completer<bool>> _livenessWaiters = [];
+  Future<bool>? _inFlightProbe;
   bool _closed = false;
   int? _lastCloseCode;
 
@@ -88,7 +94,33 @@ class PeerConnection {
 
   /// 最近一次收到对端任意帧（含 pong）的时间；新建连接为 null。
   /// 用于发送前判断「连接是否刚被证明是活的」。
-  DateTime? get lastReceivedAt => _lastReceivedAt;
+  DateTime? get lastReceivedAt {
+    final decoded = _lastReceivedAt;
+    final raw = _lastRawInboundAt;
+    if (decoded == null) return raw;
+    if (raw == null) return decoded;
+    return raw.isAfter(decoded) ? raw : decoded;
+  }
+
+  void _noteRawInbound() {
+    _lastRawInboundAt = DateTime.now();
+    if (_livenessWaiters.isNotEmpty) {
+      final waiters = List<Completer<bool>>.from(_livenessWaiters);
+      _livenessWaiters.clear();
+      for (final w in waiters) {
+        if (!w.isCompleted) w.complete(true);
+      }
+    }
+  }
+
+  void _failLivenessWaiters() {
+    if (_livenessWaiters.isEmpty) return;
+    final waiters = List<Completer<bool>>.from(_livenessWaiters);
+    _livenessWaiters.clear();
+    for (final w in waiters) {
+      if (!w.isCompleted) w.complete(false);
+    }
+  }
 
   /// 底层 WebSocket 已经不在 OPEN。
   ///
@@ -404,7 +436,10 @@ class PeerConnection {
     // 使用提供的 incomingStream（已被预处理过的 relay stream）
     if (incomingStream != null) {
       _incomingSub = incomingStream.listen(
-        (data) => _handleIncomingFrame(utf8.decode(data)),
+        (data) {
+          _noteRawInbound();
+          _handleIncomingFrame(utf8.decode(data));
+        },
         onDone: () {
           _log.info('Incoming stream closed for ${peer.deviceName}', tag: _tag);
           _setState(PeerConnectionState.disconnected);
@@ -437,6 +472,7 @@ class PeerConnection {
     _lastCloseCode = null;
     // 同一对象上重试时，上一轮的入站时间不能算到这次连接头上。
     _lastReceivedAt = null;
+    _lastRawInboundAt = null;
     _setState(PeerConnectionState.connecting);
 
     // 清理上一次尝试遗留的订阅 / socket / 会话。connectViaWebSocket 会在同一个
@@ -488,6 +524,7 @@ class PeerConnection {
           } else if (_noiseSession?.ready != true) {
             earlyFrames.add(frame);
           } else {
+            _noteRawInbound();
             _handleIncomingFrame(frame);
           }
         },
@@ -858,6 +895,7 @@ class PeerConnection {
   void _listenWebSocket() {
     _incomingSub = _wsChannel!.stream.listen(
       (data) {
+        _noteRawInbound();
         final frame = data is String ? data : utf8.decode(data as List<int>);
         _handleIncomingFrame(frame);
       },
@@ -875,6 +913,7 @@ class PeerConnection {
   void _listenTunnelStream(PeerTunnelStream stream) {
     _incomingSub = stream.incoming.listen(
       (data) {
+        _noteRawInbound();
         final frame = utf8.decode(data);
         _handleIncomingFrame(frame);
       },
@@ -1038,22 +1077,41 @@ class PeerConnection {
   /// 发送不能证明对端可达。
   Future<bool> probeLiveness({
     Duration timeout = const Duration(seconds: 3),
-  }) async {
+  }) {
+    if (_closed || _state != PeerConnectionState.connected) {
+      return Future<bool>.value(false);
+    }
+    final existing = _inFlightProbe;
+    if (existing != null) return existing;
+    final future = _runProbeLiveness(timeout);
+    _inFlightProbe = future;
+    future.whenComplete(() {
+      if (identical(_inFlightProbe, future)) _inFlightProbe = null;
+    });
+    return future;
+  }
+
+  Future<bool> _runProbeLiveness(Duration timeout) async {
     if (_closed || _state != PeerConnectionState.connected) return false;
     final startedAt = DateTime.now();
+    final waiter = Completer<bool>();
+    _livenessWaiters.add(waiter);
     try {
       await _sendHeartbeat();
     } catch (_) {
-      // 发送失败即传输层已断
+      _livenessWaiters.remove(waiter);
       return false;
     }
-    while (DateTime.now().difference(startedAt) < timeout) {
-      final received = _lastReceivedAt;
-      if (received != null && received.isAfter(startedAt)) return true;
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      if (_closed || _state != PeerConnectionState.connected) return false;
+    final received = lastReceivedAt;
+    if (received != null && received.isAfter(startedAt)) {
+      _livenessWaiters.remove(waiter);
+      return true;
     }
-    return false;
+    try {
+      return await waiter.future.timeout(timeout, onTimeout: () => false);
+    } finally {
+      _livenessWaiters.remove(waiter);
+    }
   }
 
   /// 活性超时阈值：超过该时长未收到任何帧（含对端 pong）即判定连接已死。
@@ -1070,7 +1128,7 @@ class PeerConnection {
       final connectedAt = _connectedAt;
       if (connectedAt != null &&
           peerInboundExpired(
-            _lastReceivedAt,
+            lastReceivedAt,
             connectedAt,
             DateTime.now(),
             _livenessTimeout,
@@ -1106,6 +1164,9 @@ class PeerConnection {
   void _setState(PeerConnectionState newState) {
     if (_state == newState) return;
     _state = newState;
+    if (newState == PeerConnectionState.disconnected) {
+      _failLivenessWaiters();
+    }
     if (!_stateController.isClosed) {
       _stateController.add(newState);
     }

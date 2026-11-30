@@ -775,10 +775,15 @@ mixin _LoadOps on _ChatControllerBase {
   }
 
   void _mergeHostIntoView(List<Message> hostMessages) {
-    messages = mergeHostAndLocalMessages(
+    final merged = mergeHostAndLocalMessages(
       List<Message>.from(messages),
       hostMessages,
     );
+    if (!isGroupMode && streaming.isActive) {
+      _mergeDmStreamingPlaceholders(merged, preserveInMemoryHistory: true);
+    } else {
+      messages = merged;
+    }
     rebuildMessageIdMap();
     streaming.repointAnchor(messages);
     final channelId = currentChannelId;

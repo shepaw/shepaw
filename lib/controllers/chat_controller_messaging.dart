@@ -795,6 +795,7 @@ mixin _MessagingOps on _ChatControllerBase {
       // 先落用户气泡，流式占位紧跟在它后面。排队回合先不建占位，
       // 免得和上一轮抢同一份 streaming / isProcessing / ActiveTask，
       // 也免得空的「...」和排队条同时出现。
+      awaitingHostHistory = false;
       outgoingUserMessageId = optimistic.user.id;
       outgoingStreamingId = optimistic.streaming.id;
       messages.add(optimistic.user);
@@ -903,7 +904,25 @@ mixin _MessagingOps on _ChatControllerBase {
         onStreamChunk: (chunk) {
           if (!activateTurnUi()) return;
           streaming.append(chunk);
-          streaming.applyContentTo(messages, messageIdMap);
+          if (streaming.applyContentTo(messages, messageIdMap) == null) {
+            // 极端竞态下流式占位被外部刷新移除：立即原地补回宿主气泡并刷新列表，
+            // 绝不静默丢弃首条消息的流式输出。
+            final sid = streaming.messageId ?? optimistic.streaming.id;
+            final revived = ChatStreamingText.withUpdatedContent(
+              ChatStreamingText.placeholder(
+                id: sid,
+                from: optimistic.streaming.from,
+                to: optimistic.streaming.to,
+                timestampMs: DateTime.now().millisecondsSinceEpoch,
+              ),
+              streaming.content,
+            );
+            streaming.messageId = sid;
+            messages.add(revived);
+            messageIdMap[sid] = revived;
+            _notify();
+            return;
+          }
           scheduleStreamingRebuild();
         },
         onActionConfirmation: (actionData) {
@@ -935,7 +954,27 @@ mixin _MessagingOps on _ChatControllerBase {
         },
         onMessageMetadata: (metadata) {
           if (!activateTurnUi()) return;
-          streaming.applyMetadataTo(messages, messageIdMap, metadata);
+          if (streaming.applyMetadataTo(messages, messageIdMap, metadata) ==
+              null) {
+            final sid = streaming.messageId ?? optimistic.streaming.id;
+            final revived = ChatStreamingText.withMergedMetadata(
+              ChatStreamingText.withUpdatedContent(
+                ChatStreamingText.placeholder(
+                  id: sid,
+                  from: optimistic.streaming.from,
+                  to: optimistic.streaming.to,
+                  timestampMs: DateTime.now().millisecondsSinceEpoch,
+                ),
+                streaming.content,
+              ),
+              metadata,
+            );
+            streaming.messageId = sid;
+            messages.add(revived);
+            messageIdMap[sid] = revived;
+            _notify();
+            return;
+          }
           scheduleStreamingRebuild();
         },
         onRequestHistory: (historyData) {

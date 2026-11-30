@@ -97,6 +97,37 @@ void main() {
       expect(merged, same(db));
     });
 
+    test('keeps active empty streaming placeholder before first token arrives', () {
+      final emptyTemp = _agent(
+        'streaming_first',
+        agentId: 'agent',
+        content: '',
+        ts: 20,
+      );
+      final db = [_user('u1', ts: 10)];
+      final merged = ChatMessageReconciler.mergeDmStreamingPlaceholders(
+        current: [...db, emptyTemp],
+        dbMessages: db,
+        activeStreamingId: 'streaming_first',
+      );
+      expect(merged.map((m) => m.id), ['u1', 'streaming_first']);
+    });
+
+    test('treats progress_steps-only streaming temp as visible', () {
+      final stepsTemp = _agent(
+        'streaming_steps',
+        agentId: 'agent',
+        content: '',
+        ts: 20,
+        metadata: {
+          'progress_steps': [
+            {'id': 'th-1', 'type': 'thought', 'title': 'Thinking', 'status': 'running'},
+          ],
+        },
+      );
+      expect(ChatMessageReconciler.hasVisibleTempContent(stepsTemp), isTrue);
+    });
+
     test('keeps visible streaming temp when DB has no agent row', () {
       final temp = _agent(
         'streaming_1',

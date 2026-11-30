@@ -45,7 +45,7 @@ import '../peer/services/peer_storage_service.dart';
 import '../peer/services/peer_connection_manager.dart';
 import '../peer/services/session_runtime_mirror.dart';
 import '../storage/store_uri_reader.dart';
-import '../peer/services/peer_connection.dart' show PeerConnectionEvent;
+import '../peer/services/peer_connection.dart' show PeerConnectionEvent, PeerConnectionEventType;
 import '../peer/peer_approval_selection.dart';
 import '../peer/peer_agent_channel.dart' show isPeerAgentChannel;
 import '../peer/peer_approval_payload.dart';
@@ -608,8 +608,14 @@ abstract class _ChatControllerBase extends ChangeNotifier
       refreshAgentStatus();
     });
     // peer agent 的在线状态需实时跟随来源设备上/下线，不能只靠 10s 轮询。
+    // 主动丢弃半开连接后的瞬态重建（stale: true）不把标题栏闪成离线再闪回在线。
     _peerConnSub = PeerConnectionManager.instance.events.listen((event) {
       if (_agentSourcePeerId != null && event.peerId == _agentSourcePeerId) {
+        if (event.type == PeerConnectionEventType.disconnected &&
+            event.data is Map &&
+            event.data['stale'] == true) {
+          return;
+        }
         refreshAgentStatus();
       }
     });
@@ -2208,9 +2214,16 @@ abstract class _ChatControllerBase extends ChangeNotifier
     final combinedDb = existingPersisted.isEmpty
         ? dbMessages
         : mergeHostAndLocalMessages(dbMessages, existingPersisted);
+    final activeId = (streaming.isActive &&
+            (cid != null &&
+                (_hasLiveDmTurn(cid) ||
+                    streaming.activeWithin(const Duration(seconds: 15)))))
+        ? streaming.messageId
+        : null;
     messages = ChatMessageReconciler.mergeDmStreamingPlaceholders(
       current: messages,
       dbMessages: combinedDb,
+      activeStreamingId: activeId,
     );
   }
 
