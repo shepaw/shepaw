@@ -67,7 +67,16 @@ class SlipScopeDocuments implements HostPouchDocuments {
           continue;
         }
         final encoded = Uint8List.fromList(utf8.encode(jsonEncode(rec.bodyJson)));
-        _remember(rel, encoded);
+        // record.query 为了保持列表轻量，超大玉简只回 `_overflow` 小桩；
+        // 桩不能进读缓存，否则 JadeSlipService.list() 随后的 _readSlip 会把
+        // 桩当成完整玉简，下一次写就把 blob 里的真实正文覆盖掉。
+        // record.get 才是权威：主机会展开 blob 返回完整 body_json。
+        // 清掉可能由上一次 list()/read() 留下的桩缓存，让 read() 落到 record.get。
+        if (rec.bodyMap?['_overflow'] == true) {
+          invalidate(rel);
+        } else {
+          _remember(rel, encoded);
+        }
         out.add(StoreEntry(
           path: rel,
           size: encoded.length,
@@ -120,6 +129,11 @@ class SlipScopeDocuments implements HostPouchDocuments {
     _cache.remove(path.replaceFirst(RegExp(r'^/+'), '').trim());
   }
 
+  /// 写玉简记录：App 一律把完整的 body_json 交给主机。
+  ///
+  /// 超过 64 KiB 时主机 `record.put` 会自己把大字段溢出成 blob，并留一份
+  /// `_overflow` 小桩；`record.get` 读的时候会展开 blob 返回完整 JSON。
+  /// 所以这里不能自己截断 body、也不能自己构造 `_overflow` 桩。
   @override
   Future<void> writeBytes(String space, String path, Uint8List bytes) async {
     final target = _target(space, path);

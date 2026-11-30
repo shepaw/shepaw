@@ -18,6 +18,20 @@ enum JadeSlipExecutorKind {
       (raw ?? '').trim() == 'flow' ? flow : agent;
 }
 
+/// 审计字段 `acted_by_role` 的已知取值。模型里仍存字符串：主机以后加新取值时
+/// App 不该把它改写成默认值或丢掉。
+class JadeSlipActedByRole {
+  const JadeSlipActedByRole._();
+
+  static const String human = 'human';
+  static const String sheProxy = 'she_proxy';
+  static const String agent = 'agent';
+}
+
+/// 「She 代记（待确认）」：代记且人还没确认。
+bool jadeSlipNeedsHumanConfirmation(String actedByRole, bool? humanConfirmed) =>
+    actedByRole == JadeSlipActedByRole.sheProxy && humanConfirmed == false;
+
 /// 玉简绑定的工作流模板。`revision == null` 表示开跑时取最新版。
 class JadeSlipFlowBinding {
   const JadeSlipFlowBinding({
@@ -27,6 +41,7 @@ class JadeSlipFlowBinding {
     this.inputs = const {},
     this.bindings = const {},
     this.inputFrom = const {},
+    this.extra = const {},
   });
 
   /// `lib` 或 `group:<gid>`。
@@ -43,6 +58,9 @@ class JadeSlipFlowBinding {
   /// 某个 input 的值来源：`manual`（用户填）或 `slip`（玉简字段自动映射）。
   final Map<String, String> inputFrom;
 
+  /// 主机写入、本机还不认识的字段，读写之间原样保留。
+  final Map<String, dynamic> extra;
+
   bool get isEmpty => name.trim().isEmpty;
 
   JadeSlipFlowBinding copyWith({
@@ -53,6 +71,8 @@ class JadeSlipFlowBinding {
     Map<String, String>? inputs,
     Map<String, String>? bindings,
     Map<String, String>? inputFrom,
+    Map<String, dynamic>? extra,
+    bool clearExtra = false,
   }) =>
       JadeSlipFlowBinding(
         scope: scope ?? this.scope,
@@ -61,16 +81,21 @@ class JadeSlipFlowBinding {
         inputs: inputs ?? this.inputs,
         bindings: bindings ?? this.bindings,
         inputFrom: inputFrom ?? this.inputFrom,
+        extra: _copyExtra(extra, clearExtra, this.extra),
       );
 
-  Map<String, dynamic> toJson() => {
-        'scope': scope,
-        'name': name,
-        if (revision != null) 'revision': revision,
-        if (inputs.isNotEmpty) 'inputs': inputs,
-        if (bindings.isNotEmpty) 'bindings': bindings,
-        if (inputFrom.isNotEmpty) 'input_from': inputFrom,
-      };
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          'scope': scope,
+          'name': name,
+          if (revision != null) 'revision': revision,
+          if (inputs.isNotEmpty) 'inputs': inputs,
+          if (bindings.isNotEmpty) 'bindings': bindings,
+          if (inputFrom.isNotEmpty) 'input_from': inputFrom,
+        },
+        extra,
+        _flowBindingKeys,
+      );
 
   factory JadeSlipFlowBinding.fromJson(Map<String, dynamic> json) =>
       JadeSlipFlowBinding(
@@ -82,6 +107,7 @@ class JadeSlipFlowBinding {
         inputs: _stringMap(json['inputs']),
         bindings: _stringMap(json['bindings']),
         inputFrom: _stringMap(json['input_from']),
+        extra: _rawFrom(json, _flowBindingKeys),
       );
 }
 
@@ -92,6 +118,7 @@ class JadeSlipFlowRun {
     this.startedAt = 0,
     this.status = '',
     this.hostId = '',
+    this.extra = const {},
   });
 
   final String runId;
@@ -100,6 +127,7 @@ class JadeSlipFlowRun {
   /// running / succeeded / failed / cancelled。
   final String status;
   final String hostId;
+  final Map<String, dynamic> extra;
 
   bool get isTerminal =>
       status == 'succeeded' || status == 'failed' || status == 'cancelled';
@@ -109,20 +137,27 @@ class JadeSlipFlowRun {
     int? startedAt,
     String? status,
     String? hostId,
+    Map<String, dynamic>? extra,
+    bool clearExtra = false,
   }) =>
       JadeSlipFlowRun(
         runId: runId ?? this.runId,
         startedAt: startedAt ?? this.startedAt,
         status: status ?? this.status,
         hostId: hostId ?? this.hostId,
+        extra: _copyExtra(extra, clearExtra, this.extra),
       );
 
-  Map<String, dynamic> toJson() => {
-        'run_id': runId,
-        if (startedAt != 0) 'started_at': startedAt,
-        if (status.isNotEmpty) 'status': status,
-        if (hostId.isNotEmpty) 'host_id': hostId,
-      };
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          'run_id': runId,
+          if (startedAt != 0) 'started_at': startedAt,
+          if (status.isNotEmpty) 'status': status,
+          if (hostId.isNotEmpty) 'host_id': hostId,
+        },
+        extra,
+        _flowRunKeys,
+      );
 
   factory JadeSlipFlowRun.fromJson(Map<String, dynamic> json) =>
       JadeSlipFlowRun(
@@ -130,6 +165,252 @@ class JadeSlipFlowRun {
         startedAt: (json['started_at'] as num?)?.toInt() ?? 0,
         status: (json['status'] as String? ?? '').trim(),
         hostId: (json['host_id'] as String? ?? '').trim(),
+        extra: _rawFrom(json, _flowRunKeys),
+      );
+}
+
+/// `deliverables[].kind` 的已知取值；未知取值原样保留，不强行归一。
+class JadeSlipDeliverableKind {
+  const JadeSlipDeliverableKind._();
+
+  static const String doc = 'doc';
+  static const String code = 'code';
+  static const String artifact = 'artifact';
+}
+
+/// `handoffs[].wake_status` 的已知取值；未知取值原样保留。
+class JadeSlipWakeStatus {
+  const JadeSlipWakeStatus._();
+
+  static const String pending = 'pending';
+  static const String sent = 'sent';
+  static const String failed = 'failed';
+  static const String skipped = 'skipped';
+}
+
+/// 上游产物引用：交给下游执行者的输入（玉简的 `inputs`，交接单的 `inputs`）。
+///
+/// 旧记录 / 未来主机也可能写裸 URI 字符串而不是对象；[legacyRaw] 把这种值
+/// 原样带回 `toJson`，不把它改写成对象。
+class JadeSlipInput {
+  const JadeSlipInput({
+    this.name = '',
+    this.uri = '',
+    this.version,
+    this.fromSlipId,
+    this.legacyRaw,
+    this.extra = const {},
+  });
+
+  final String name;
+  final String uri;
+  final int? version;
+  final String? fromSlipId;
+
+  /// 非对象形态的原始值（例如裸 URI 字符串）。非空时 [toJson] 直接返回它。
+  final Object? legacyRaw;
+
+  /// 本机还不认识的主机字段，读写之间原样保留。
+  final Map<String, dynamic> extra;
+
+  bool get isLegacy => legacyRaw != null;
+
+  JadeSlipInput copyWith({
+    String? name,
+    String? uri,
+    int? version,
+    bool clearVersion = false,
+    String? fromSlipId,
+    bool clearFromSlipId = false,
+    Object? legacyRaw,
+    bool clearLegacyRaw = false,
+    Map<String, dynamic>? extra,
+    bool clearExtra = false,
+  }) =>
+      JadeSlipInput(
+        name: name ?? this.name,
+        uri: uri ?? this.uri,
+        version: clearVersion ? null : (version ?? this.version),
+        fromSlipId:
+            clearFromSlipId ? null : (fromSlipId ?? this.fromSlipId),
+        legacyRaw: clearLegacyRaw ? null : (legacyRaw ?? this.legacyRaw),
+        extra: _copyExtra(extra, clearExtra, this.extra),
+      );
+
+  Object toJson() {
+    if (legacyRaw != null) return legacyRaw!;
+    return _withRaw(
+      {
+        if (name.isNotEmpty) 'name': name,
+        if (uri.isNotEmpty) 'uri': uri,
+        if (version != null) 'version': version,
+        if (fromSlipId != null && fromSlipId!.isNotEmpty)
+          'from_slip_id': fromSlipId,
+      },
+      extra,
+      _inputKeys,
+    );
+  }
+
+  factory JadeSlipInput.fromJson(Map<String, dynamic> json) => JadeSlipInput(
+        name: (json['name'] as String? ?? '').trim(),
+        uri: (json['uri'] as String? ?? '').trim(),
+        version: _intOrNull(json['version']),
+        fromSlipId: json['from_slip_id'] is String
+            ? (json['from_slip_id'] as String).trim()
+            : null,
+        extra: _rawFrom(json, _inputKeys),
+      );
+
+  static JadeSlipInput? fromRaw(Object? raw) {
+    if (raw is Map) return JadeSlipInput.fromJson(raw.cast<String, dynamic>());
+    if (raw == null) return null;
+    return JadeSlipInput(legacyRaw: raw);
+  }
+}
+
+/// 交付物约定：`{name, kind, required}`。空字段不写回，免得凭空造值。
+class JadeSlipDeliverable {
+  const JadeSlipDeliverable({
+    this.name = '',
+    this.kind,
+    this.isRequired,
+    this.extra = const {},
+  });
+
+  final String name;
+
+  /// doc / code / artifact，见 [JadeSlipDeliverableKind]。
+  final String? kind;
+
+  /// wire 键是 `required`；`null` 表示主机没写，读成「必需」但写回时不补键。
+  final bool? isRequired;
+  final Map<String, dynamic> extra;
+
+  bool get requiredByDefault => isRequired ?? true;
+
+  JadeSlipDeliverable copyWith({
+    String? name,
+    String? kind,
+    bool clearKind = false,
+    bool? isRequired,
+    bool clearRequired = false,
+    Map<String, dynamic>? extra,
+    bool clearExtra = false,
+  }) =>
+      JadeSlipDeliverable(
+        name: name ?? this.name,
+        kind: clearKind ? null : (kind ?? this.kind),
+        isRequired:
+            clearRequired ? null : (isRequired ?? this.isRequired),
+        extra: _copyExtra(extra, clearExtra, this.extra),
+      );
+
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          if (name.isNotEmpty) 'name': name,
+          if (kind != null) 'kind': kind,
+          if (isRequired != null) 'required': isRequired,
+        },
+        extra,
+        _deliverableKeys,
+      );
+
+  factory JadeSlipDeliverable.fromJson(Map<String, dynamic> json) =>
+      JadeSlipDeliverable(
+        name: (json['name'] as String? ?? '').trim(),
+        kind: json['kind'] is String ? (json['kind'] as String).trim() : null,
+        isRequired: _boolOrNull(json['required']),
+        extra: _rawFrom(json, _deliverableKeys),
+      );
+}
+
+/// 一次交接：哪个 Agent 把哪些输入交给哪个 Agent，以及唤醒下游的结果。
+class JadeSlipHandoff {
+  const JadeSlipHandoff({
+    this.id = '',
+    this.itemId = '',
+    this.fromAgent = '',
+    this.toAgent = '',
+    this.note = '',
+    this.inputs = const [],
+    this.createdAt = 0,
+    this.wakeStatus = '',
+    this.wakeChannelId = '',
+    this.extra = const {},
+  });
+
+  final String id;
+  final String itemId;
+  final String fromAgent;
+  final String toAgent;
+  final String note;
+
+  /// 本次交接带过去的输入，形状同 [JadeSlipInput]（也可能是裸字符串）。
+  final List<JadeSlipInput> inputs;
+  final int createdAt;
+
+  /// pending / sent / failed / skipped，见 [JadeSlipWakeStatus]。
+  final String wakeStatus;
+  final String wakeChannelId;
+  final Map<String, dynamic> extra;
+
+  JadeSlipHandoff copyWith({
+    String? id,
+    String? itemId,
+    String? fromAgent,
+    String? toAgent,
+    String? note,
+    List<JadeSlipInput>? inputs,
+    bool clearInputs = false,
+    int? createdAt,
+    String? wakeStatus,
+    String? wakeChannelId,
+    Map<String, dynamic>? extra,
+    bool clearExtra = false,
+  }) =>
+      JadeSlipHandoff(
+        id: id ?? this.id,
+        itemId: itemId ?? this.itemId,
+        fromAgent: fromAgent ?? this.fromAgent,
+        toAgent: toAgent ?? this.toAgent,
+        note: note ?? this.note,
+        inputs: clearInputs ? const [] : (inputs ?? this.inputs),
+        createdAt: createdAt ?? this.createdAt,
+        wakeStatus: wakeStatus ?? this.wakeStatus,
+        wakeChannelId: wakeChannelId ?? this.wakeChannelId,
+        extra: _copyExtra(extra, clearExtra, this.extra),
+      );
+
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          if (id.isNotEmpty) 'id': id,
+          if (itemId.isNotEmpty) 'item_id': itemId,
+          if (fromAgent.isNotEmpty) 'from_agent': fromAgent,
+          if (toAgent.isNotEmpty) 'to_agent': toAgent,
+          if (note.isNotEmpty) 'note': note,
+          if (inputs.isNotEmpty)
+            'inputs': [for (final input in inputs) input.toJson()],
+          if (createdAt != 0) 'created_at': createdAt,
+          if (wakeStatus.isNotEmpty) 'wake_status': wakeStatus,
+          if (wakeChannelId.isNotEmpty) 'wake_channel_id': wakeChannelId,
+        },
+        extra,
+        _handoffKeys,
+      );
+
+  factory JadeSlipHandoff.fromJson(Map<String, dynamic> json) =>
+      JadeSlipHandoff(
+        id: (json['id'] as String? ?? '').trim(),
+        itemId: (json['item_id'] as String? ?? '').trim(),
+        fromAgent: (json['from_agent'] as String? ?? '').trim(),
+        toAgent: (json['to_agent'] as String? ?? '').trim(),
+        note: json['note'] as String? ?? '',
+        inputs: _inputsFrom(json['inputs']),
+        createdAt: (json['created_at'] as num?)?.toInt() ?? 0,
+        wakeStatus: (json['wake_status'] as String? ?? '').trim(),
+        wakeChannelId: (json['wake_channel_id'] as String? ?? '').trim(),
+        extra: _rawFrom(json, _handoffKeys),
       );
 }
 
@@ -158,6 +439,7 @@ class JadeSlip {
     this.parentId = '',
     this.sourceItemId = '',
     this.blockedBySlipId = '',
+    this.blockedBySlipIds = const [],
     this.sourceInstructionId = '',
     this.sourceChannelId = '',
     this.events = const [],
@@ -170,6 +452,10 @@ class JadeSlip {
     this.flowRuns = const [],
     this.flowStatus = '',
     this.createdBy = '',
+    this.inputs = const [],
+    this.deliverables = const [],
+    this.handoffs = const [],
+    this.extra = const {},
     required this.deviceId,
     required this.createdAt,
     required this.updatedAt,
@@ -207,8 +493,17 @@ class JadeSlip {
   /// 父简上被拆出来的那一项。
   final String sourceItemId;
 
-  /// 被哪一条玉简堵住。空表示没有依赖。
+  /// 被哪一条玉简堵住。空表示没有依赖（旧记录的单字符串形态）。
   final String blockedBySlipId;
+
+  /// 主机也允许 `blocked_by` 是字符串数组。非空时按数组写回，避免把多个
+  /// 依赖压成一个字符串；[blockedBySlipId] 同时保留数组首项给旧 UI 兜底。
+  final List<String> blockedBySlipIds;
+
+  /// 所有依赖 id（两种 wire 形态统一后的视图）。
+  List<String> get allBlockedBySlipIds => blockedBySlipIds.isNotEmpty
+      ? blockedBySlipIds
+      : (blockedBySlipId.isEmpty ? const [] : <String>[blockedBySlipId]);
 
   /// 这条简来自哪条指令集。空表示人手建的。
   final String sourceInstructionId;
@@ -250,6 +545,21 @@ class JadeSlip {
   /// 创建这条玉简的 Agent。空表示用户或旧数据。
   /// App 写回时必须保留，否则主机会丢掉「创建者可改、可删」。
   final String createdBy;
+
+  /// 上游产物：交给下游执行者的输入（主机可选字段，空时不写）。
+  final List<JadeSlipInput> inputs;
+
+  /// 交付物约定（doc / code / artifact），主机可选字段，空时不写。
+  final List<JadeSlipDeliverable> deliverables;
+
+  /// Agent 之间的交接记录，含唤醒状态，主机可选字段，空时不写。
+  final List<JadeSlipHandoff> handoffs;
+
+  /// 本机还不认识的主机字段（含未来新增字段）原始值。
+  ///
+  /// `fromJson` 把未知键收进来，`toJson` 只在没有同名建模字段时写回去，
+  /// 于是 App 的一次「读 → 编辑 → 写」不会把主机数据悄悄抹掉。
+  final Map<String, dynamic> extra;
 
   bool get isFlowExecutor =>
       executorKind == JadeSlipExecutorKind.flow && flowBinding != null;
@@ -342,6 +652,7 @@ class JadeSlip {
     if (parentId.trim().isNotEmpty) return false;
     if (sourceItemId.trim().isNotEmpty) return false;
     if (blockedBySlipId.trim().isNotEmpty) return false;
+    if (blockedBySlipIds.isNotEmpty) return false;
     if (sourceInstructionId.trim().isNotEmpty) return false;
     if (sourceChannelId.trim().isNotEmpty) return false;
     if (events.isNotEmpty) return false;
@@ -354,6 +665,10 @@ class JadeSlip {
     if (contractVersion != 1) return false;
     if (priority != JadeSlipPriority.none) return false;
     if (status != JadeSlipStatus.open) return false;
+    if (inputs.isNotEmpty) return false;
+    if (deliverables.isNotEmpty) return false;
+    if (handoffs.isNotEmpty) return false;
+    if (extra.isNotEmpty) return false;
     return true;
   }
 
@@ -391,6 +706,8 @@ class JadeSlip {
     String? parentId,
     String? sourceItemId,
     String? blockedBySlipId,
+    List<String>? blockedBySlipIds,
+    bool clearBlockedBySlipIds = false,
     String? sourceInstructionId,
     String? sourceChannelId,
     List<JadeSlipEvent>? events,
@@ -407,6 +724,11 @@ class JadeSlip {
     String? createdBy,
     String? deviceId,
     int? updatedAt,
+    List<JadeSlipInput>? inputs,
+    List<JadeSlipDeliverable>? deliverables,
+    List<JadeSlipHandoff>? handoffs,
+    Map<String, dynamic>? extra,
+    bool clearExtra = false,
   }) {
     return JadeSlip(
       id: id,
@@ -427,6 +749,13 @@ class JadeSlip {
       parentId: parentId ?? this.parentId,
       sourceItemId: sourceItemId ?? this.sourceItemId,
       blockedBySlipId: blockedBySlipId ?? this.blockedBySlipId,
+      // 人/旧 UI 显式改单值依赖时，旧的数组不该继续盖住新值。
+      blockedBySlipIds: clearBlockedBySlipIds
+          ? const []
+          : (blockedBySlipIds ??
+              (blockedBySlipId != null
+                  ? const []
+                  : this.blockedBySlipIds)),
       sourceInstructionId: sourceInstructionId ?? this.sourceInstructionId,
       sourceChannelId: sourceChannelId ?? this.sourceChannelId,
       events: events ?? this.events,
@@ -441,6 +770,10 @@ class JadeSlip {
       flowRuns: flowRuns ?? this.flowRuns,
       flowStatus: flowStatus ?? this.flowStatus,
       createdBy: createdBy ?? this.createdBy,
+      inputs: inputs ?? this.inputs,
+      deliverables: deliverables ?? this.deliverables,
+      handoffs: handoffs ?? this.handoffs,
+      extra: _copyExtra(extra, clearExtra, this.extra),
       deviceId: deviceId ?? this.deviceId,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -572,50 +905,63 @@ class JadeSlip {
         .withDerivedStatus(updatedAt: newer.updatedAt);
   }
 
-  Map<String, dynamic> toJson() => {
-        'kind': 'jade_slip',
-        'id': id,
-        'title': title,
-        'body': body,
-        if (goal.isNotEmpty) 'goal': goal,
-        if (constraints.isNotEmpty) 'constraints': constraints,
-        if (doneWhen.isNotEmpty) 'done_when': doneWhen,
-        'status': status.wire,
-        'priority': priority.wire,
-        'items': [for (final item in items) item.toJson()],
-        if (comments.isNotEmpty)
-          'comments': [for (final c in comments) c.toJson()],
-        if (attachments.isNotEmpty)
-          'attachments': [for (final a in attachments) a.toJson()],
-        if (assigneeAgentId.isNotEmpty) 'assignee_agent_id': assigneeAgentId,
-        if (assigneeAgentName.isNotEmpty)
-          'assignee_agent_name': assigneeAgentName,
-        if (dueAtMs != null) 'due_at': dueAtMs,
-        if (tags.isNotEmpty) 'tags': tags,
-        if (parentId.isNotEmpty) 'parent_id': parentId,
-        if (sourceItemId.isNotEmpty) 'source_item_id': sourceItemId,
-        if (blockedBySlipId.isNotEmpty) 'blocked_by': blockedBySlipId,
-        if (sourceInstructionId.isNotEmpty)
-          'source_instruction_id': sourceInstructionId,
-        if (sourceChannelId.isNotEmpty) 'source_channel_id': sourceChannelId,
-        if (events.isNotEmpty) 'events': [for (final e in events) e.toJson()],
-        if (removedItemIds.isNotEmpty) 'removed_items': removedItemIds,
-        if (contractVersion != 1) 'contract_version': contractVersion,
-        if (decisions.isNotEmpty)
-          'decisions': [for (final d in decisions) d.toJson()],
-        if (currentConclusion != null)
-          'current_conclusion': currentConclusion!.toJson(),
-        if (executorKind != JadeSlipExecutorKind.agent)
-          'executor_kind': executorKind.wire,
-        if (flowBinding != null) 'flow_binding': flowBinding!.toJson(),
-        if (flowRuns.isNotEmpty)
-          'flow_runs': [for (final r in flowRuns) r.toJson()],
-        if (flowStatus.isNotEmpty) 'flow_status': flowStatus,
-        if (createdBy.isNotEmpty) 'created_by': createdBy,
-        'device_id': deviceId,
-        'created_at': createdAt,
-        'updated_at': updatedAt,
-      };
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          'kind': 'jade_slip',
+          'id': id,
+          'title': title,
+          'body': body,
+          if (goal.isNotEmpty) 'goal': goal,
+          if (constraints.isNotEmpty) 'constraints': constraints,
+          if (doneWhen.isNotEmpty) 'done_when': doneWhen,
+          'status': status.wire,
+          'priority': priority.wire,
+          'items': [for (final item in items) item.toJson()],
+          if (comments.isNotEmpty)
+            'comments': [for (final c in comments) c.toJson()],
+          if (attachments.isNotEmpty)
+            'attachments': [for (final a in attachments) a.toJson()],
+          if (assigneeAgentId.isNotEmpty) 'assignee_agent_id': assigneeAgentId,
+          if (assigneeAgentName.isNotEmpty)
+            'assignee_agent_name': assigneeAgentName,
+          if (dueAtMs != null) 'due_at': dueAtMs,
+          if (tags.isNotEmpty) 'tags': tags,
+          if (parentId.isNotEmpty) 'parent_id': parentId,
+          if (sourceItemId.isNotEmpty) 'source_item_id': sourceItemId,
+          if (blockedBySlipIds.isNotEmpty)
+            'blocked_by': blockedBySlipIds
+          else if (blockedBySlipId.isNotEmpty)
+            'blocked_by': blockedBySlipId,
+          if (sourceInstructionId.isNotEmpty)
+            'source_instruction_id': sourceInstructionId,
+          if (sourceChannelId.isNotEmpty) 'source_channel_id': sourceChannelId,
+          if (events.isNotEmpty) 'events': [for (final e in events) e.toJson()],
+          if (removedItemIds.isNotEmpty) 'removed_items': removedItemIds,
+          if (contractVersion != 1) 'contract_version': contractVersion,
+          if (decisions.isNotEmpty)
+            'decisions': [for (final d in decisions) d.toJson()],
+          if (currentConclusion != null)
+            'current_conclusion': currentConclusion!.toJson(),
+          if (executorKind != JadeSlipExecutorKind.agent)
+            'executor_kind': executorKind.wire,
+          if (flowBinding != null) 'flow_binding': flowBinding!.toJson(),
+          if (flowRuns.isNotEmpty)
+            'flow_runs': [for (final r in flowRuns) r.toJson()],
+          if (flowStatus.isNotEmpty) 'flow_status': flowStatus,
+          if (createdBy.isNotEmpty) 'created_by': createdBy,
+          if (inputs.isNotEmpty)
+            'inputs': [for (final input in inputs) input.toJson()],
+          if (deliverables.isNotEmpty)
+            'deliverables': [for (final d in deliverables) d.toJson()],
+          if (handoffs.isNotEmpty)
+            'handoffs': [for (final h in handoffs) h.toJson()],
+          'device_id': deviceId,
+          'created_at': createdAt,
+          'updated_at': updatedAt,
+        },
+        extra,
+        _jadeSlipKeys,
+      );
 
   factory JadeSlip.fromJson(Map<String, dynamic> json, {String? deviceId}) {
     final rawItems = json['items'];
@@ -655,6 +1001,9 @@ class JadeSlip {
         }
       }
     }
+    // 主机允许 blocked_by 是单个字符串，也允许字符串数组；两种都要原样写回。
+    final rawBlockedBy = json['blocked_by'];
+    final blockedBySlipIds = _stringList(rawBlockedBy is List ? rawBlockedBy : null);
     return JadeSlip(
       id: (json['id'] as String? ?? '').trim(),
       title: (json['title'] as String? ?? '').trim(),
@@ -673,7 +1022,10 @@ class JadeSlip {
       tags: tags,
       parentId: (json['parent_id'] as String? ?? '').trim(),
       sourceItemId: (json['source_item_id'] as String? ?? '').trim(),
-      blockedBySlipId: (json['blocked_by'] as String? ?? '').trim(),
+      blockedBySlipId: rawBlockedBy is String
+          ? rawBlockedBy.trim()
+          : (blockedBySlipIds.isNotEmpty ? blockedBySlipIds.first : ''),
+      blockedBySlipIds: blockedBySlipIds,
       sourceInstructionId:
           (json['source_instruction_id'] as String? ?? '').trim(),
       sourceChannelId: (json['source_channel_id'] as String? ?? '').trim(),
@@ -707,6 +1059,10 @@ class JadeSlip {
           ? (json['flow_status'] as String).trim()
           : '',
       createdBy: (json['created_by'] as String? ?? '').trim(),
+      inputs: _inputsFrom(json['inputs']),
+      deliverables: _deliverablesFrom(json['deliverables']),
+      handoffs: _handoffsFrom(json['handoffs']),
+      extra: _rawFrom(json, _jadeSlipKeys),
       deviceId: (json['device_id'] as String?)?.trim().isNotEmpty == true
           ? (json['device_id'] as String).trim()
           : (deviceId ?? ''),
@@ -895,7 +1251,11 @@ class JadeSlipItem {
     this.gaps = const [],
     this.acceptance,
     this.submission,
+    this.submissions = const [],
     this.updatedAt = 0,
+    this.actedByRole = '',
+    this.humanConfirmed,
+    this.extra = const {},
   });
 
   final String id;
@@ -925,8 +1285,30 @@ class JadeSlipItem {
   final List<JadeSlipEvidence> evidence;
   final List<JadeSlipGap> gaps;
   final JadeSlipAcceptance? acceptance;
+
+  /// 最新一次提交快照，服务层与 UI 一直按这个字段读。
   final JadeSlipSubmission? submission;
+
+  /// 历史提交快照（主机保留最近 20 条）。[submission] 仍指向最新那条。
+  final List<JadeSlipSubmission> submissions;
+
   final int updatedAt;
+
+  /// 谁实际动的手：human / she_proxy / agent。
+  final String actedByRole;
+
+  /// 人是否已确认。`null` 表示主机没写；`false` + she_proxy 是「She 代记」。
+  final bool? humanConfirmed;
+
+  /// 本机还不认识的主机字段，读写之间原样保留。
+  final Map<String, dynamic> extra;
+
+  bool get needsHumanConfirmation =>
+      jadeSlipNeedsHumanConfirmation(actedByRole, humanConfirmed);
+
+  /// 最新快照：优先用 [submission]，旧记录只有历史时退回最后一条。
+  JadeSlipSubmission? get latestSubmission =>
+      submission ?? (submissions.isEmpty ? null : submissions.last);
 
   String get assigneeSuffix {
     if (assigneeAgentId.isEmpty && assigneeAgentName.isEmpty) return '';
@@ -953,7 +1335,14 @@ class JadeSlipItem {
     bool clearAcceptance = false,
     JadeSlipSubmission? submission,
     bool clearSubmission = false,
+    List<JadeSlipSubmission>? submissions,
+    bool clearSubmissions = false,
     int? updatedAt,
+    String? actedByRole,
+    bool? humanConfirmed,
+    bool clearHumanConfirmed = false,
+    Map<String, dynamic>? extra,
+    bool clearExtra = false,
   }) =>
       JadeSlipItem(
         id: id,
@@ -974,31 +1363,47 @@ class JadeSlipItem {
         gaps: gaps ?? this.gaps,
         acceptance: clearAcceptance ? null : (acceptance ?? this.acceptance),
         submission: clearSubmission ? null : (submission ?? this.submission),
+        submissions: clearSubmissions
+            ? const []
+            : (submissions ?? this.submissions),
         updatedAt: updatedAt ?? this.updatedAt,
+        actedByRole: actedByRole ?? this.actedByRole,
+        humanConfirmed: clearHumanConfirmed
+            ? null
+            : (humanConfirmed ?? this.humanConfirmed),
+        extra: _copyExtra(extra, clearExtra, this.extra),
       );
 
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'text': text,
-        'state': state.wire,
-        'done': done,
-        if (assigneeAgentId.isNotEmpty) 'assignee_agent_id': assigneeAgentId,
-        if (assigneeAgentName.isNotEmpty)
-          'assignee_agent_name': assigneeAgentName,
-        if (actorId.isNotEmpty) 'actor_id': actorId,
-        if (actorName.isNotEmpty) 'actor_name': actorName,
-        if (sessionId.isNotEmpty) 'session_id': sessionId,
-        if (childSlipId.isNotEmpty) 'child_slip_id': childSlipId,
-        if (blockedReason.isNotEmpty) 'blocked_reason': blockedReason,
-        if (returnReason.isNotEmpty) 'return_reason': returnReason,
-        if (cancelledReason.isNotEmpty) 'cancelled_reason': cancelledReason,
-        if (evidence.isNotEmpty)
-          'evidence': [for (final e in evidence) e.toJson()],
-        if (gaps.isNotEmpty) 'gaps': [for (final g in gaps) g.toJson()],
-        if (acceptance != null) 'acceptance': acceptance!.toJson(),
-        if (submission != null) 'submission': submission!.toJson(),
-        if (updatedAt > 0) 'updated_at': updatedAt,
-      };
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          'id': id,
+          'text': text,
+          'state': state.wire,
+          'done': done,
+          if (assigneeAgentId.isNotEmpty) 'assignee_agent_id': assigneeAgentId,
+          if (assigneeAgentName.isNotEmpty)
+            'assignee_agent_name': assigneeAgentName,
+          if (actorId.isNotEmpty) 'actor_id': actorId,
+          if (actorName.isNotEmpty) 'actor_name': actorName,
+          if (sessionId.isNotEmpty) 'session_id': sessionId,
+          if (childSlipId.isNotEmpty) 'child_slip_id': childSlipId,
+          if (blockedReason.isNotEmpty) 'blocked_reason': blockedReason,
+          if (returnReason.isNotEmpty) 'return_reason': returnReason,
+          if (cancelledReason.isNotEmpty) 'cancelled_reason': cancelledReason,
+          if (evidence.isNotEmpty)
+            'evidence': [for (final e in evidence) e.toJson()],
+          if (gaps.isNotEmpty) 'gaps': [for (final g in gaps) g.toJson()],
+          if (acceptance != null) 'acceptance': acceptance!.toJson(),
+          if (submission != null) 'submission': submission!.toJson(),
+          if (submissions.isNotEmpty)
+            'submissions': [for (final s in submissions) s.toJson()],
+          if (updatedAt > 0) 'updated_at': updatedAt,
+          if (actedByRole.isNotEmpty) 'acted_by_role': actedByRole,
+          if (humanConfirmed != null) 'human_confirmed': humanConfirmed,
+        },
+        extra,
+        _itemKeys,
+      );
 
   factory JadeSlipItem.fromJson(Map<String, dynamic> json) {
     final rawEvidence = json['evidence'];
@@ -1046,7 +1451,11 @@ class JadeSlipItem {
           ? JadeSlipSubmission.fromJson(
               (json['submission'] as Map).cast<String, dynamic>())
           : null,
+      submissions: _submissionsFrom(json['submissions']),
       updatedAt: (json['updated_at'] as num?)?.toInt() ?? 0,
+      actedByRole: (json['acted_by_role'] as String? ?? '').trim(),
+      humanConfirmed: _boolOrNull(json['human_confirmed']),
+      extra: _rawFrom(json, _itemKeys),
     );
   }
 
@@ -1101,6 +1510,9 @@ class JadeSlipComment {
     this.supersedes = '',
     required this.text,
     required this.createdAt,
+    this.actedByRole = '',
+    this.humanConfirmed,
+    this.extra = const {},
   });
 
   final String id;
@@ -1121,6 +1533,14 @@ class JadeSlipComment {
   final String text;
   final int createdAt;
 
+  /// 主机审计字段：She 代记的评论也要能显示「待确认」。
+  final String actedByRole;
+  final bool? humanConfirmed;
+  final Map<String, dynamic> extra;
+
+  bool get needsHumanConfirmation =>
+      jadeSlipNeedsHumanConfirmation(actedByRole, humanConfirmed);
+
   String get displayName {
     if (authorName.isNotEmpty) return authorName;
     if (authorId.length >= 16 && !authorId.contains(' ')) {
@@ -1134,6 +1554,11 @@ class JadeSlipComment {
     List<String>? itemIds,
     String? kind,
     String? supersedes,
+    String? actedByRole,
+    bool? humanConfirmed,
+    bool clearHumanConfirmed = false,
+    Map<String, dynamic>? extra,
+    bool clearExtra = false,
   }) =>
       JadeSlipComment(
         id: id,
@@ -1145,21 +1570,32 @@ class JadeSlipComment {
         supersedes: supersedes ?? this.supersedes,
         text: text ?? this.text,
         createdAt: createdAt,
+        actedByRole: actedByRole ?? this.actedByRole,
+        humanConfirmed: clearHumanConfirmed
+            ? null
+            : (humanConfirmed ?? this.humanConfirmed),
+        extra: _copyExtra(extra, clearExtra, this.extra),
       );
 
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'author_id': authorId,
-        'author_name': authorName,
-        if (itemIds.length > 1)
-          'item_ids': itemIds
-        else if (itemId.isNotEmpty)
-          'item_id': itemId,
-        if (kind != 'progress') 'kind': kind,
-        if (supersedes.isNotEmpty) 'supersedes': supersedes,
-        'text': text,
-        'created_at': createdAt,
-      };
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          'id': id,
+          'author_id': authorId,
+          'author_name': authorName,
+          if (itemIds.length > 1)
+            'item_ids': itemIds
+          else if (itemId.isNotEmpty)
+            'item_id': itemId,
+          if (kind != 'progress') 'kind': kind,
+          if (supersedes.isNotEmpty) 'supersedes': supersedes,
+          'text': text,
+          'created_at': createdAt,
+          if (actedByRole.isNotEmpty) 'acted_by_role': actedByRole,
+          if (humanConfirmed != null) 'human_confirmed': humanConfirmed,
+        },
+        extra,
+        _commentKeys,
+      );
 
   factory JadeSlipComment.fromJson(Map<String, dynamic> json) {
     final ids = <String>[];
@@ -1181,6 +1617,9 @@ class JadeSlipComment {
       supersedes: (json['supersedes'] as String? ?? '').trim(),
       text: json['text'] as String? ?? '',
       createdAt: (json['created_at'] as num?)?.toInt() ?? 0,
+      actedByRole: (json['acted_by_role'] as String? ?? '').trim(),
+      humanConfirmed: _boolOrNull(json['human_confirmed']),
+      extra: _rawFrom(json, _commentKeys),
     );
   }
 
@@ -1197,6 +1636,9 @@ class JadeSlipEvent {
     this.itemId = '',
     required this.text,
     required this.createdAt,
+    this.actedByRole = '',
+    this.humanConfirmed,
+    this.extra = const {},
   });
 
   final String id;
@@ -1209,6 +1651,14 @@ class JadeSlipEvent {
   final String text;
   final int createdAt;
 
+  /// 主机审计字段：谁实际动的手、人是否已确认。
+  final String actedByRole;
+  final bool? humanConfirmed;
+  final Map<String, dynamic> extra;
+
+  bool get needsHumanConfirmation =>
+      jadeSlipNeedsHumanConfirmation(actedByRole, humanConfirmed);
+
   String get displayName {
     if (actorName.isNotEmpty) return actorName;
     if (actorId.length >= 16 && !actorId.contains(' ')) {
@@ -1217,15 +1667,49 @@ class JadeSlipEvent {
     return actorId;
   }
 
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'kind': kind,
-        if (actorId.isNotEmpty) 'actor_id': actorId,
-        if (actorName.isNotEmpty) 'actor_name': actorName,
-        if (itemId.isNotEmpty) 'item_id': itemId,
-        'text': text,
-        'created_at': createdAt,
-      };
+  JadeSlipEvent copyWith({
+    String? kind,
+    String? actorId,
+    String? actorName,
+    String? itemId,
+    String? text,
+    int? createdAt,
+    String? actedByRole,
+    bool? humanConfirmed,
+    bool clearHumanConfirmed = false,
+    Map<String, dynamic>? extra,
+    bool clearExtra = false,
+  }) =>
+      JadeSlipEvent(
+        id: id,
+        kind: kind ?? this.kind,
+        actorId: actorId ?? this.actorId,
+        actorName: actorName ?? this.actorName,
+        itemId: itemId ?? this.itemId,
+        text: text ?? this.text,
+        createdAt: createdAt ?? this.createdAt,
+        actedByRole: actedByRole ?? this.actedByRole,
+        humanConfirmed: clearHumanConfirmed
+            ? null
+            : (humanConfirmed ?? this.humanConfirmed),
+        extra: _copyExtra(extra, clearExtra, this.extra),
+      );
+
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          'id': id,
+          'kind': kind,
+          if (actorId.isNotEmpty) 'actor_id': actorId,
+          if (actorName.isNotEmpty) 'actor_name': actorName,
+          if (itemId.isNotEmpty) 'item_id': itemId,
+          'text': text,
+          'created_at': createdAt,
+          if (actedByRole.isNotEmpty) 'acted_by_role': actedByRole,
+          if (humanConfirmed != null) 'human_confirmed': humanConfirmed,
+        },
+        extra,
+        _eventKeys,
+      );
 
   factory JadeSlipEvent.fromJson(Map<String, dynamic> json) => JadeSlipEvent(
         id: (json['id'] as String? ?? '').trim(),
@@ -1235,6 +1719,9 @@ class JadeSlipEvent {
         itemId: (json['item_id'] as String? ?? '').trim(),
         text: json['text'] as String? ?? '',
         createdAt: (json['created_at'] as num?)?.toInt() ?? 0,
+        actedByRole: (json['acted_by_role'] as String? ?? '').trim(),
+        humanConfirmed: _boolOrNull(json['human_confirmed']),
+        extra: _rawFrom(json, _eventKeys),
       );
 
   static String newId() => JadeSlipItem.newId();
@@ -1246,6 +1733,7 @@ class JadeSlipAttachment {
     required this.name,
     required this.path,
     this.sizeBytes = 0,
+    this.extra = const {},
   });
 
   final String id;
@@ -1254,16 +1742,21 @@ class JadeSlipAttachment {
   /// `slips` 分区内相对路径，如 `<id>/files/<attId>-name.pdf`。
   final String path;
   final int sizeBytes;
+  final Map<String, dynamic> extra;
 
   /// 地址不带设备段（docs/pouch_uri_no_device_decision.md）。
   String get uri => storeUriWithRef(StoreSpace.slips, path);
 
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'path': path,
-        if (sizeBytes > 0) 'size': sizeBytes,
-      };
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          'id': id,
+          'name': name,
+          'path': path,
+          if (sizeBytes > 0) 'size': sizeBytes,
+        },
+        extra,
+        _attachmentKeys,
+      );
 
   factory JadeSlipAttachment.fromJson(Map<String, dynamic> json) =>
       JadeSlipAttachment(
@@ -1271,6 +1764,7 @@ class JadeSlipAttachment {
         name: (json['name'] as String? ?? '').trim(),
         path: (json['path'] as String? ?? '').trim(),
         sizeBytes: (json['size'] as num?)?.toInt() ?? 0,
+        extra: _rawFrom(json, _attachmentKeys),
       );
 
   static String newId() => JadeSlipItem.newId();
@@ -1352,6 +1846,8 @@ class JadeSlipEvidence {
     this.mtimeMs,
     this.label,
     this.attachedAt,
+    this.fromObject = false,
+    this.extra = const {},
   });
 
   final String uri;
@@ -1361,6 +1857,12 @@ class JadeSlipEvidence {
   final int? mtimeMs;
   final String? label;
   final int? attachedAt;
+
+  /// 这条证据在 wire 上是对象（哪怕没有 version）；写回时保持对象形态。
+  final bool fromObject;
+
+  /// 证据对象里本机还不认识的字段，读写之间原样保留。
+  final Map<String, dynamic> extra;
 
   bool get isLegacy => version == null;
   String get key => '$uri#${version ?? 0}';
@@ -1376,18 +1878,30 @@ class JadeSlipEvidence {
 
   String get versionLabel => version == null ? '' : ' · v$version';
 
-  /// legacy 记录原样输出字符串，不把它改写成对象。
+  /// legacy 裸 URI 记录原样输出字符串，不把它改写成对象；对象证据连未知字段
+  /// 一起带回，子对象（item / submission）上的结构化证据才不会丢信息。
   Object toJson() {
-    if (isLegacy) return uri;
-    return {
-      'uri': uri,
-      if (version != null) 'version': version,
-      if (hash != null) 'hash': hash,
-      if (size != null) 'size': size,
-      if (mtimeMs != null) 'mtime_ms': mtimeMs,
-      if (label != null) 'label': label,
-      if (attachedAt != null) 'attached_at': attachedAt,
-    };
+    final structured = fromObject ||
+        extra.isNotEmpty ||
+        hash != null ||
+        size != null ||
+        mtimeMs != null ||
+        label != null ||
+        attachedAt != null;
+    if (!structured) return uri;
+    return _withRaw(
+      {
+        'uri': uri,
+        if (version != null) 'version': version,
+        if (hash != null) 'hash': hash,
+        if (size != null) 'size': size,
+        if (mtimeMs != null) 'mtime_ms': mtimeMs,
+        if (label != null) 'label': label,
+        if (attachedAt != null) 'attached_at': attachedAt,
+      },
+      extra,
+      _evidenceKeys,
+    );
   }
 
   static JadeSlipEvidence? fromRaw(Object? raw) {
@@ -1401,12 +1915,14 @@ class JadeSlipEvidence {
       if (uri.isEmpty) return null;
       return JadeSlipEvidence(
         uri: uri,
-        version: (json['version'] as num?)?.toInt(),
+        version: _intOrNull(json['version']),
         hash: json['hash'] as String?,
-        size: (json['size'] as num?)?.toInt(),
-        mtimeMs: (json['mtime_ms'] as num?)?.toInt(),
+        size: _intOrNull(json['size']),
+        mtimeMs: _intOrNull(json['mtime_ms']),
         label: json['label'] as String?,
-        attachedAt: (json['attached_at'] as num?)?.toInt(),
+        attachedAt: _intOrNull(json['attached_at']),
+        fromObject: true,
+        extra: _rawFrom(json, _evidenceKeys),
       );
     }
     return null;
@@ -1419,34 +1935,58 @@ class JadeSlipAcceptance {
     this.verify = const [],
     this.confirmedBy = '',
     this.confirmedAt = 0,
+    this.actedByRole = '',
+    this.humanConfirmed,
+    this.extra = const {},
   });
 
   final List<String> criteria;
   final List<String> verify;
   final String confirmedBy;
   final int confirmedAt;
+  final String actedByRole;
+  final bool? humanConfirmed;
+  final Map<String, dynamic> extra;
 
   bool get isConfirmed => confirmedBy.isNotEmpty;
+  bool get needsHumanConfirmation =>
+      jadeSlipNeedsHumanConfirmation(actedByRole, humanConfirmed);
 
   JadeSlipAcceptance copyWith({
     List<String>? criteria,
     List<String>? verify,
     String? confirmedBy,
     int? confirmedAt,
+    String? actedByRole,
+    bool? humanConfirmed,
+    bool clearHumanConfirmed = false,
+    Map<String, dynamic>? extra,
+    bool clearExtra = false,
   }) =>
       JadeSlipAcceptance(
         criteria: criteria ?? this.criteria,
         verify: verify ?? this.verify,
         confirmedBy: confirmedBy ?? this.confirmedBy,
         confirmedAt: confirmedAt ?? this.confirmedAt,
+        actedByRole: actedByRole ?? this.actedByRole,
+        humanConfirmed: clearHumanConfirmed
+            ? null
+            : (humanConfirmed ?? this.humanConfirmed),
+        extra: _copyExtra(extra, clearExtra, this.extra),
       );
 
-  Map<String, dynamic> toJson() => {
-        'criteria': criteria,
-        'verify': verify,
-        if (confirmedBy.isNotEmpty) 'confirmed_by': confirmedBy,
-        if (confirmedAt > 0) 'confirmed_at': confirmedAt,
-      };
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          'criteria': criteria,
+          'verify': verify,
+          if (confirmedBy.isNotEmpty) 'confirmed_by': confirmedBy,
+          if (confirmedAt > 0) 'confirmed_at': confirmedAt,
+          if (actedByRole.isNotEmpty) 'acted_by_role': actedByRole,
+          if (humanConfirmed != null) 'human_confirmed': humanConfirmed,
+        },
+        extra,
+        _acceptanceKeys,
+      );
 
   factory JadeSlipAcceptance.fromJson(Map<String, dynamic> json) =>
       JadeSlipAcceptance(
@@ -1454,6 +1994,9 @@ class JadeSlipAcceptance {
         verify: _stringList(json['verify']),
         confirmedBy: json['confirmed_by'] as String? ?? '',
         confirmedAt: (json['confirmed_at'] as num?)?.toInt() ?? 0,
+        actedByRole: (json['acted_by_role'] as String? ?? '').trim(),
+        humanConfirmed: _boolOrNull(json['human_confirmed']),
+        extra: _rawFrom(json, _acceptanceKeys),
       );
 }
 
@@ -1470,6 +2013,8 @@ class JadeSlipSubmission {
     this.sessionId = '',
     this.submittedAt = 0,
     this.supersedesRev,
+    this.contractVersion,
+    this.extra = const {},
   });
 
   final int rev;
@@ -1484,20 +2029,67 @@ class JadeSlipSubmission {
   final int submittedAt;
   final int? supersedesRev;
 
-  Map<String, dynamic> toJson() => {
-        'rev': rev,
-        'summary': summary,
-        'changed': changed,
-        'verify': verify,
-        'gaps': gaps,
-        'code_refs': codeRefs,
-        if (evidence.isNotEmpty)
-          'evidence': [for (final e in evidence) e.toJson()],
-        if (submittedBy.isNotEmpty) 'submitted_by': submittedBy,
-        if (sessionId.isNotEmpty) 'session_id': sessionId,
-        if (submittedAt > 0) 'submitted_at': submittedAt,
-        if (supersedesRev != null) 'supersedes_rev': supersedesRev,
-      };
+  /// 提交时锁定的玉简契约版本（主机写 int）。
+  final int? contractVersion;
+  final Map<String, dynamic> extra;
+
+  JadeSlipSubmission copyWith({
+    int? rev,
+    String? summary,
+    List<String>? changed,
+    List<String>? verify,
+    List<String>? gaps,
+    List<String>? codeRefs,
+    List<JadeSlipEvidence>? evidence,
+    String? submittedBy,
+    String? sessionId,
+    int? submittedAt,
+    int? supersedesRev,
+    bool clearSupersedesRev = false,
+    int? contractVersion,
+    bool clearContractVersion = false,
+    Map<String, dynamic>? extra,
+    bool clearExtra = false,
+  }) =>
+      JadeSlipSubmission(
+        rev: rev ?? this.rev,
+        summary: summary ?? this.summary,
+        changed: changed ?? this.changed,
+        verify: verify ?? this.verify,
+        gaps: gaps ?? this.gaps,
+        codeRefs: codeRefs ?? this.codeRefs,
+        evidence: evidence ?? this.evidence,
+        submittedBy: submittedBy ?? this.submittedBy,
+        sessionId: sessionId ?? this.sessionId,
+        submittedAt: submittedAt ?? this.submittedAt,
+        supersedesRev: clearSupersedesRev
+            ? null
+            : (supersedesRev ?? this.supersedesRev),
+        contractVersion: clearContractVersion
+            ? null
+            : (contractVersion ?? this.contractVersion),
+        extra: _copyExtra(extra, clearExtra, this.extra),
+      );
+
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          'rev': rev,
+          'summary': summary,
+          'changed': changed,
+          'verify': verify,
+          'gaps': gaps,
+          'code_refs': codeRefs,
+          if (evidence.isNotEmpty)
+            'evidence': [for (final e in evidence) e.toJson()],
+          if (submittedBy.isNotEmpty) 'submitted_by': submittedBy,
+          if (sessionId.isNotEmpty) 'session_id': sessionId,
+          if (submittedAt > 0) 'submitted_at': submittedAt,
+          if (supersedesRev != null) 'supersedes_rev': supersedesRev,
+          if (contractVersion != null) 'contract_version': contractVersion,
+        },
+        extra,
+        _submissionKeys,
+      );
 
   factory JadeSlipSubmission.fromJson(Map<String, dynamic> json) =>
       JadeSlipSubmission(
@@ -1507,15 +2099,13 @@ class JadeSlipSubmission {
         verify: _stringList(json['verify']),
         gaps: _stringList(json['gaps']),
         codeRefs: _stringList(json['code_refs']),
-        evidence: [
-          for (final raw in (json['evidence'] as List? ?? const []))
-            if (JadeSlipEvidence.fromRaw(raw) != null)
-              JadeSlipEvidence.fromRaw(raw)!,
-        ],
+        evidence: _evidenceListFrom(json['evidence']),
         submittedBy: json['submitted_by'] as String? ?? '',
         sessionId: json['session_id'] as String? ?? '',
         submittedAt: (json['submitted_at'] as num?)?.toInt() ?? 0,
-        supersedesRev: (json['supersedes_rev'] as num?)?.toInt(),
+        supersedesRev: _intOrNull(json['supersedes_rev']),
+        contractVersion: _intOrNull(json['contract_version']),
+        extra: _rawFrom(json, _submissionKeys),
       );
 }
 
@@ -1524,22 +2114,29 @@ class JadeSlipGap {
     required this.id,
     required this.text,
     this.childSlipId = '',
+    this.extra = const {},
   });
 
   final String id;
   final String text;
   final String childSlipId;
+  final Map<String, dynamic> extra;
 
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'text': text,
-        if (childSlipId.isNotEmpty) 'child_slip_id': childSlipId,
-      };
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          'id': id,
+          'text': text,
+          if (childSlipId.isNotEmpty) 'child_slip_id': childSlipId,
+        },
+        extra,
+        _gapKeys,
+      );
 
   factory JadeSlipGap.fromJson(Map<String, dynamic> json) => JadeSlipGap(
         id: (json['id'] as String? ?? '').trim(),
         text: json['text'] as String? ?? '',
         childSlipId: (json['child_slip_id'] as String? ?? '').trim(),
+        extra: _rawFrom(json, _gapKeys),
       );
 }
 
@@ -1552,6 +2149,9 @@ class JadeSlipDecision {
     this.sourceChannelId = '',
     this.itemIds = const [],
     this.supersedes = '',
+    this.actedByRole = '',
+    this.humanConfirmed,
+    this.extra = const {},
   });
 
   final String id;
@@ -1561,16 +2161,56 @@ class JadeSlipDecision {
   final String sourceChannelId;
   final List<String> itemIds;
   final String supersedes;
+  final String actedByRole;
+  final bool? humanConfirmed;
+  final Map<String, dynamic> extra;
 
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'text': text,
-        if (decidedBy.isNotEmpty) 'decided_by': decidedBy,
-        if (decidedAt > 0) 'decided_at': decidedAt,
-        if (sourceChannelId.isNotEmpty) 'source_channel_id': sourceChannelId,
-        if (itemIds.isNotEmpty) 'item_ids': itemIds,
-        if (supersedes.isNotEmpty) 'supersedes': supersedes,
-      };
+  bool get needsHumanConfirmation =>
+      jadeSlipNeedsHumanConfirmation(actedByRole, humanConfirmed);
+
+  JadeSlipDecision copyWith({
+    String? text,
+    String? decidedBy,
+    int? decidedAt,
+    String? sourceChannelId,
+    List<String>? itemIds,
+    String? supersedes,
+    String? actedByRole,
+    bool? humanConfirmed,
+    bool clearHumanConfirmed = false,
+    Map<String, dynamic>? extra,
+    bool clearExtra = false,
+  }) =>
+      JadeSlipDecision(
+        id: id,
+        text: text ?? this.text,
+        decidedBy: decidedBy ?? this.decidedBy,
+        decidedAt: decidedAt ?? this.decidedAt,
+        sourceChannelId: sourceChannelId ?? this.sourceChannelId,
+        itemIds: itemIds ?? this.itemIds,
+        supersedes: supersedes ?? this.supersedes,
+        actedByRole: actedByRole ?? this.actedByRole,
+        humanConfirmed: clearHumanConfirmed
+            ? null
+            : (humanConfirmed ?? this.humanConfirmed),
+        extra: _copyExtra(extra, clearExtra, this.extra),
+      );
+
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          'id': id,
+          'text': text,
+          if (decidedBy.isNotEmpty) 'decided_by': decidedBy,
+          if (decidedAt > 0) 'decided_at': decidedAt,
+          if (sourceChannelId.isNotEmpty) 'source_channel_id': sourceChannelId,
+          if (itemIds.isNotEmpty) 'item_ids': itemIds,
+          if (supersedes.isNotEmpty) 'supersedes': supersedes,
+          if (actedByRole.isNotEmpty) 'acted_by_role': actedByRole,
+          if (humanConfirmed != null) 'human_confirmed': humanConfirmed,
+        },
+        extra,
+        _decisionKeys,
+      );
 
   factory JadeSlipDecision.fromJson(Map<String, dynamic> json) =>
       JadeSlipDecision(
@@ -1581,6 +2221,9 @@ class JadeSlipDecision {
         sourceChannelId: json['source_channel_id'] as String? ?? '',
         itemIds: _stringList(json['item_ids']),
         supersedes: (json['supersedes'] as String? ?? '').trim(),
+        actedByRole: (json['acted_by_role'] as String? ?? '').trim(),
+        humanConfirmed: _boolOrNull(json['human_confirmed']),
+        extra: _rawFrom(json, _decisionKeys),
       );
 }
 
@@ -1591,6 +2234,9 @@ class JadeSlipConclusion {
     this.at = 0,
     this.evidence = const [],
     this.submissionRev,
+    this.actedByRole = '',
+    this.humanConfirmed,
+    this.extra = const {},
   });
 
   final String text;
@@ -1598,14 +2244,54 @@ class JadeSlipConclusion {
   final int at;
   final List<String> evidence;
   final int? submissionRev;
+  final String actedByRole;
+  final bool? humanConfirmed;
+  final Map<String, dynamic> extra;
 
-  Map<String, dynamic> toJson() => {
-        'text': text,
-        if (by.isNotEmpty) 'by': by,
-        if (at > 0) 'at': at,
-        if (evidence.isNotEmpty) 'evidence': evidence,
-        if (submissionRev != null) 'submission_rev': submissionRev,
-      };
+  bool get needsHumanConfirmation =>
+      jadeSlipNeedsHumanConfirmation(actedByRole, humanConfirmed);
+
+  JadeSlipConclusion copyWith({
+    String? text,
+    String? by,
+    int? at,
+    List<String>? evidence,
+    int? submissionRev,
+    bool clearSubmissionRev = false,
+    String? actedByRole,
+    bool? humanConfirmed,
+    bool clearHumanConfirmed = false,
+    Map<String, dynamic>? extra,
+    bool clearExtra = false,
+  }) =>
+      JadeSlipConclusion(
+        text: text ?? this.text,
+        by: by ?? this.by,
+        at: at ?? this.at,
+        evidence: evidence ?? this.evidence,
+        submissionRev: clearSubmissionRev
+            ? null
+            : (submissionRev ?? this.submissionRev),
+        actedByRole: actedByRole ?? this.actedByRole,
+        humanConfirmed: clearHumanConfirmed
+            ? null
+            : (humanConfirmed ?? this.humanConfirmed),
+        extra: _copyExtra(extra, clearExtra, this.extra),
+      );
+
+  Map<String, dynamic> toJson() => _withRaw(
+        {
+          'text': text,
+          if (by.isNotEmpty) 'by': by,
+          if (at > 0) 'at': at,
+          if (evidence.isNotEmpty) 'evidence': evidence,
+          if (submissionRev != null) 'submission_rev': submissionRev,
+          if (actedByRole.isNotEmpty) 'acted_by_role': actedByRole,
+          if (humanConfirmed != null) 'human_confirmed': humanConfirmed,
+        },
+        extra,
+        _conclusionKeys,
+      );
 
   factory JadeSlipConclusion.fromJson(Map<String, dynamic> json) =>
       JadeSlipConclusion(
@@ -1613,7 +2299,10 @@ class JadeSlipConclusion {
         by: json['by'] as String? ?? '',
         at: (json['at'] as num?)?.toInt() ?? 0,
         evidence: _stringList(json['evidence']),
-        submissionRev: (json['submission_rev'] as num?)?.toInt(),
+        submissionRev: _intOrNull(json['submission_rev']),
+        actedByRole: (json['acted_by_role'] as String? ?? '').trim(),
+        humanConfirmed: _boolOrNull(json['human_confirmed']),
+        extra: _rawFrom(json, _conclusionKeys),
       );
 }
 
@@ -1641,6 +2330,189 @@ List<JadeSlipFlowRun> _flowRunsFrom(Object? raw) {
     if (item is! Map) continue;
     final run = JadeSlipFlowRun.fromJson(item.cast<String, dynamic>());
     if (run.runId.isNotEmpty) out.add(run);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 未知字段保留
+//
+// 主机是玉简的权威副本，会先于 App 写入新字段。App 只要「读 → 编辑 → 写」，
+// 白名单式的 fromJson/toJson 就会把不认识的键抹掉。下面这套规则让每个模型
+// 都把未识别的键原样带过一次读写：建模字段永远优先，未知键永不覆盖它们。
+
+const Set<String> _jadeSlipKeys = <String>{
+  'kind', 'id', 'title', 'body', 'goal', 'constraints', 'done_when',
+  'status', 'priority', 'items', 'comments', 'attachments',
+  'assignee_agent_id', 'assignee_agent_name', 'due_at', 'tags', 'parent_id',
+  'source_item_id', 'blocked_by', 'source_instruction_id', 'source_channel_id',
+  'events', 'removed_items', 'contract_version', 'decisions',
+  'current_conclusion', 'executor_kind', 'flow_binding', 'flow_runs',
+  'flow_status', 'created_by', 'inputs', 'deliverables', 'handoffs',
+  'device_id', 'created_at', 'updated_at',
+};
+
+const Set<String> _flowBindingKeys = <String>{
+  'scope', 'name', 'revision', 'inputs', 'bindings', 'input_from',
+};
+
+const Set<String> _flowRunKeys = <String>{
+  'run_id', 'started_at', 'status', 'host_id',
+};
+
+const Set<String> _inputKeys = <String>{
+  'name', 'uri', 'version', 'from_slip_id',
+};
+
+const Set<String> _deliverableKeys = <String>{
+  'name', 'kind', 'required',
+};
+
+const Set<String> _handoffKeys = <String>{
+  'id', 'item_id', 'from_agent', 'to_agent', 'note', 'inputs',
+  'created_at', 'wake_status', 'wake_channel_id',
+};
+
+const Set<String> _itemKeys = <String>{
+  'id', 'text', 'state', 'done', 'assignee_agent_id', 'assignee_agent_name',
+  'actor_id', 'actor_name', 'session_id', 'child_slip_id', 'blocked_reason',
+  'return_reason', 'cancelled_reason', 'evidence', 'gaps', 'acceptance',
+  'submission', 'submissions', 'updated_at', 'acted_by_role',
+  'human_confirmed',
+};
+
+const Set<String> _commentKeys = <String>{
+  'id', 'author_id', 'author_name', 'item_id', 'item_ids', 'kind',
+  'supersedes', 'text', 'created_at', 'acted_by_role', 'human_confirmed',
+};
+
+const Set<String> _eventKeys = <String>{
+  'id', 'kind', 'actor_id', 'actor_name', 'item_id', 'text', 'created_at',
+  'acted_by_role', 'human_confirmed',
+};
+
+const Set<String> _attachmentKeys = <String>{
+  'id', 'name', 'path', 'size',
+};
+
+const Set<String> _evidenceKeys = <String>{
+  'uri', 'version', 'hash', 'size', 'mtime_ms', 'label', 'attached_at',
+};
+
+const Set<String> _acceptanceKeys = <String>{
+  'criteria', 'verify', 'confirmed_by', 'confirmed_at', 'acted_by_role',
+  'human_confirmed',
+};
+
+const Set<String> _submissionKeys = <String>{
+  'rev', 'summary', 'changed', 'verify', 'gaps', 'code_refs', 'evidence',
+  'submitted_by', 'session_id', 'submitted_at', 'supersedes_rev',
+  'contract_version',
+};
+
+const Set<String> _gapKeys = <String>{
+  'id', 'text', 'child_slip_id',
+};
+
+const Set<String> _decisionKeys = <String>{
+  'id', 'text', 'decided_by', 'decided_at', 'source_channel_id', 'item_ids',
+  'supersedes', 'acted_by_role', 'human_confirmed',
+};
+
+const Set<String> _conclusionKeys = <String>{
+  'text', 'by', 'at', 'evidence', 'submission_rev', 'acted_by_role',
+  'human_confirmed',
+};
+
+/// 把 [json] 里所有非建模键收进 raw map，值保持原样（含嵌套 Map / List）。
+Map<String, dynamic> _rawFrom(
+  Map<String, dynamic> json,
+  Set<String> modelledKeys,
+) =>
+    <String, dynamic>{
+      for (final entry in json.entries)
+        if (!modelledKeys.contains(entry.key)) entry.key: entry.value,
+    };
+
+/// [modelled] 是显式建模字段的输出，永远赢过 raw 里的陈旧同名字段。
+/// raw 为空时直接返回 [modelled]，不会凭空多出一个占位键。
+Map<String, dynamic> _withRaw(
+  Map<String, dynamic> modelled,
+  Map<String, dynamic> raw,
+  Set<String> modelledKeys,
+) {
+  if (raw.isEmpty) return modelled;
+  final kept = <String, dynamic>{
+    for (final entry in raw.entries)
+      if (!modelledKeys.contains(entry.key) &&
+          !modelled.containsKey(entry.key))
+        entry.key: entry.value,
+  };
+  if (kept.isEmpty) return modelled;
+  return <String, dynamic>{...modelled, ...kept};
+}
+
+/// copyWith 里传递 raw map：不显式替换时原样带走，替换时做一份浅拷贝。
+Map<String, dynamic> _copyExtra(
+  Map<String, dynamic>? replacement,
+  bool clear,
+  Map<String, dynamic> current,
+) {
+  if (clear) return const <String, dynamic>{};
+  return Map<String, dynamic>.from(replacement ?? current);
+}
+
+int? _intOrNull(Object? raw) {
+  if (raw is num) return raw.toInt();
+  final text = raw?.toString().trim() ?? '';
+  return text.isEmpty ? null : int.tryParse(text);
+}
+
+/// `false` 必须和「主机没写」区分开；非 bool 的旧记录做宽容解析。
+bool? _boolOrNull(Object? raw) {
+  if (raw is bool) return raw;
+  if (raw is num) return raw != 0;
+  switch (raw?.toString().trim().toLowerCase()) {
+    case 'true':
+      return true;
+    case 'false':
+      return false;
+    default:
+      return null;
+  }
+}
+
+List<Map<String, dynamic>> _objectList(Object? raw) => [
+      for (final entry in (raw as List? ?? const []))
+        if (entry is Map) entry.cast<String, dynamic>(),
+    ];
+
+List<JadeSlipInput> _inputsFrom(Object? raw) {
+  final out = <JadeSlipInput>[];
+  for (final entry in (raw as List? ?? const [])) {
+    final input = JadeSlipInput.fromRaw(entry);
+    if (input != null) out.add(input);
+  }
+  return out;
+}
+
+List<JadeSlipDeliverable> _deliverablesFrom(Object? raw) => [
+      for (final json in _objectList(raw)) JadeSlipDeliverable.fromJson(json),
+    ];
+
+List<JadeSlipHandoff> _handoffsFrom(Object? raw) => [
+      for (final json in _objectList(raw)) JadeSlipHandoff.fromJson(json),
+    ];
+
+List<JadeSlipSubmission> _submissionsFrom(Object? raw) => [
+      for (final json in _objectList(raw)) JadeSlipSubmission.fromJson(json),
+    ];
+
+List<JadeSlipEvidence> _evidenceListFrom(Object? raw) {
+  final out = <JadeSlipEvidence>[];
+  for (final entry in (raw as List? ?? const [])) {
+    final parsed = JadeSlipEvidence.fromRaw(entry);
+    if (parsed != null) out.add(parsed);
   }
   return out;
 }

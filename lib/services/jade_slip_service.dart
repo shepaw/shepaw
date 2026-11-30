@@ -1538,34 +1538,83 @@ class JadeSlipService {
         ),
       );
 
-  /// gaps 一键转子简：复用 splitItem，再把 childSlipId 回填到 gap 上。
+  /// gaps 一键转子简：每条 gap 独占一条子简（标题就是 gap 文本）。
+  ///
+  /// 不复用 `splitItem`：后者会把子简记到 `item.childSlipId` 上，那是清单项
+  /// 自己拆简的位置，多个 gap 会互相覆盖。同文本的 gap 已挂子简就直接返回
+  /// 父简，避免重复建简；已有同文本但还没挂子简的 gap（例如提交时生成的）
+  /// 则复用那条，不新增重复项。
   Future<JadeSlip> splitGap({
     required String id,
     required String itemId,
     required String title,
-  }) async {
-    final child = await splitItem(id: id, itemId: itemId);
-    return _mapItem(
-      id,
-      itemId,
-      (item) => item.copyWith(
-        gaps: [
-          ...item.gaps,
-          JadeSlipGap(
+  }) =>
+      _serializeBySlip(id, () async {
+        final slip = await getById(id);
+        if (slip == null) throw StateError('jade slip not found: $id');
+        JadeSlipItem? item;
+        for (final candidate in slip.items) {
+          if (candidate.id == itemId) item = candidate;
+        }
+        if (item == null) {
+          throw StateError('jade slip item not found: $itemId');
+        }
+        final text = title.trim();
+        var reuseIndex = -1;
+        for (var i = 0; i < item.gaps.length; i++) {
+          final gap = item.gaps[i];
+          if (gap.text.trim() != text) continue;
+          if (gap.childSlipId.isNotEmpty) return slip;
+          if (reuseIndex < 0) reuseIndex = i;
+        }
+        final child = await create(
+          title: text,
+          parentId: slip.id,
+          sourceItemId: item.id,
+        );
+        final gaps = <JadeSlipGap>[
+          for (var i = 0; i < item.gaps.length; i++)
+            if (i == reuseIndex)
+              JadeSlipGap(
+                id: item.gaps[i].id,
+                text: item.gaps[i].text,
+                childSlipId: child.id,
+              )
+            else
+              item.gaps[i],
+        ];
+        if (reuseIndex < 0) {
+          gaps.add(JadeSlipGap(
             id: JadeSlipItem.newId(),
-            text: title.trim(),
+            text: text,
             childSlipId: child.id,
+          ));
+        }
+        final docs = await _docs();
+        return _writeAndNotify(
+          docs,
+          slip.copyWith(
+            items: [
+              for (final candidate in slip.items)
+                if (candidate.id == itemId)
+                  candidate.copyWith(
+                    gaps: gaps,
+                    updatedAt: DateTime.now().millisecondsSinceEpoch,
+                  )
+                else
+                  candidate,
+            ],
+            events: [
+              ...slip.events,
+              _event(
+                kind: 'gap_split',
+                text: '未做项「$text」拆成子简',
+                itemId: itemId,
+              ),
+            ],
           ),
-        ],
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
-      ),
-      event: _event(
-        kind: 'gap_split',
-        text: '未做项「${title.trim()}」拆成子简',
-        itemId: itemId,
-      ),
-    );
-  }
+        );
+      });
 
   /// 这条玉简记录的地址：v3 是 `pouch://<pouch_id>/slip:<id>/slip.json`，
   /// 过渡期（没有 active_pouch）仍是 v2 的 `pouch://slips/<id>.json`。
