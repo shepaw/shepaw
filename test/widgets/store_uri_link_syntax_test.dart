@@ -5,6 +5,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:shepaw/widgets/store_uri_link_syntax.dart';
 
 /// 聊天正文里裸 `pouch://` URI 的自动链接化。
+/// v4 三段式是 `pouch://<pouch_id>/<scope>/<path>`；旧两段式仍兼容。
 void main() {
   const uri = 'pouch://workspaces/group_x/snake-game.html';
 
@@ -20,11 +21,9 @@ void main() {
         if (node.tag == 'a') {
           links.add((
             href: node.attributes['href'] ?? '',
-            text: node.children
-                    ?.whereType<md.Text>()
-                    .map((e) => e.text)
-                    .join() ??
-                '',
+            text:
+                node.children?.whereType<md.Text>().map((e) => e.text).join() ??
+                    '',
           ));
         }
         for (final child in node.children ?? const <md.Node>[]) {
@@ -80,21 +79,22 @@ void main() {
       expect(links.single.text, 'notes');
     });
 
-    test('v3 地址（袋子 id 开头是数字）也能链接化', () {
-      const v3 = 'pouch://1fc2a95b-4d50-45d2-83e1-8e40954d1239'
-          '/group:g1:shared/tasks/t1/requirement.md';
-      final links = parseLinks('见 $v3');
+    test('v4 scoped 地址（袋子 id 开头是数字）也能链接化', () {
+      const v4 = 'pouch://1fc2a95b-4d50-45d2-83e1-8e40954d1239'
+          '/app:com.shepaw.slip/data/slips/sl_legacy1/files/requirement.md';
+      final links = parseLinks('见 $v4');
       expect(links, hasLength(1));
-      expect(links.single.href, v3);
+      expect(links.single.href, v4);
       expect(links.single.text, 'requirement.md');
     });
 
-    test('v3 scope 根（没有文件段）显示整条地址', () {
-      const v3 = 'pouch://a95b5782-4d50-45d2-83e1-8e40954d1239/group:g1:shared';
-      final links = parseLinks(v3);
+    test('v4 scope 根（没有文件段）显示整条地址', () {
+      const v4 =
+          'pouch://a95b5782-4d50-45d2-83e1-8e40954d1239/app:com.shepaw.slip';
+      final links = parseLinks(v4);
       expect(links, hasLength(1));
-      expect(links.single.href, v3);
-      expect(links.single.text, v3);
+      expect(links.single.href, v4);
+      expect(links.single.text, v4);
     });
   });
 
@@ -127,7 +127,7 @@ void main() {
       expect(parseLinks('pouch://<space>/<device>/<path>'), isEmpty);
     });
 
-    test('缺路径不链接（地址不带设备段后没有 device 可校验）', () {
+    test('缺路径不链接（地址不带 scope 段）', () {
       expect(parseLinks('pouch://files'), isEmpty);
     });
 

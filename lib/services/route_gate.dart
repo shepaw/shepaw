@@ -41,6 +41,9 @@ const appNamedRoutes = <String>{
   '/remote-connect',
   '/phone-login',
   '/home',
+  // main.dart 的 routes 里已注册（miniapp 深链预览入口），表必须同步，
+  // 否则 named_routes_test 的「路由表 ↔ pushNamed 字面量」闸门会红。
+  '/miniapp-preview',
 };
 
 /// 具名门页之外（聊天、主页等）不算门页。无名路由默认按登录后处理。

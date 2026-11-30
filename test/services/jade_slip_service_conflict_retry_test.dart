@@ -3,7 +3,6 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/services/jade_slip_service.dart';
-import 'package:shepaw/storage/local_store.dart';
 import 'package:shepaw/storage/pouch_scope.dart';
 import 'package:shepaw/storage/pouch_scope_store.dart';
 import 'package:shepaw/storage/slip_scope_documents.dart';
@@ -12,99 +11,64 @@ import 'package:shepaw/storage/store_protocol.dart';
 import '../storage/memory_scope_transport.dart';
 import '../storage/test_harness.dart';
 
-/// 在 `meta` 和 `commit` 之间模拟主机抢先写了一版：把另一版字节塞进底层
-/// 袋子，然后抛 `version_conflict`。用来验证服务层不会拿旧快照整份覆盖。
-class _ConflictOnceTransport implements PouchScopeTransport {
-  final MemoryScopeTransport inner = MemoryScopeTransport();
+/// 在 v4 `recordGet` 和 `recordPut` 之间模拟主机抢先写了一版：把另一版记录
+/// 塞进 `app:com.shepaw.slip` 的 records(slips)，然后抛 `version_conflict`。
+/// 用来验证服务层不会拿旧快照整份覆盖。
+class _ConflictOnceTransport extends MemoryScopeTransport {
   bool armed = false;
   bool fired = false;
 
-  String _key(PouchScope scope, String path) =>
-      MemoryScopeTransport.keyOf(scope, path);
-
   @override
-  Future<PouchListPage> list({
+  Future<int> recordPut({
     required String pouchId,
     required PouchScope scope,
-    String? prefix,
-    int limit = 1000,
-    String? cursor,
-  }) =>
-      inner.list(
-        pouchId: pouchId,
-        scope: scope,
-        prefix: prefix,
-        limit: limit,
-        cursor: cursor,
-      );
-
-  @override
-  Future<Uint8List?> read({
-    required String pouchId,
-    required PouchScope scope,
-    required String path,
-  }) =>
-      inner.read(pouchId: pouchId, scope: scope, path: path);
-
-  @override
-  Future<List<String>> scopes({
-    required String pouchId,
-    required String prefix,
-  }) =>
-      inner.scopes(pouchId: pouchId, prefix: prefix);
-
-  @override
-  Future<PouchFileMeta?> meta({
-    required String pouchId,
-    required PouchScope scope,
-    required String path,
-  }) =>
-      inner.meta(pouchId: pouchId, scope: scope, path: path);
-
-  @override
-  Future<void> delete({
-    required String pouchId,
-    required PouchScope scope,
-    required String path,
-  }) =>
-      inner.delete(pouchId: pouchId, scope: scope, path: path);
-
-  @override
-  Future<void> write({
-    required String pouchId,
-    required PouchScope scope,
-    required String path,
-    required Uint8List bytes,
+    required String collection,
+    required String recordId,
+    required Object bodyJson,
     int? expectedVersion,
+    String status = '',
+    String title = '',
+    int? sortKey,
+    bool retainTrash = true,
+    bool keepExistingBlob = false,
+    Uint8List? blobBytes,
+    List<PouchRecordField> indexedFields = const <PouchRecordField>[],
   }) async {
-    if (armed && !fired) {
-      fired = true;
-      final doc = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
-      doc['goal'] = 'from-host';
-      doc['flow_status'] = 'needs_review';
-      // 主机顺手改了清单：重试时若拿权威副本重算 touchedItems，会把
-      // 「主机回写」误判成「人动了清单」，从而清掉上面的状态锁。
-      final hostItems = <dynamic>[
-        ...(doc['items'] as List? ?? const <dynamic>[]),
-        <String, dynamic>{
-          'id': 'host-item',
-          'text': '主机并发加的一项',
-          'state': 'open',
-        },
-      ];
-      doc['items'] = hostItems;
-      doc['updated_at'] = (doc['updated_at'] as num) + 10;
-      inner.files[_key(scope, path)] =
-          Uint8List.fromList(utf8.encode(jsonEncode(doc)));
-      throw StoreException(StoreError.versionConflict, 'simulated');
-    }
-    await inner.write(
-      pouchId: pouchId,
-      scope: scope,
-      path: path,
-      bytes: bytes,
-      expectedVersion: expectedVersion,
-    );
+    Future<int> put(Object body) => super.recordPut(
+          pouchId: pouchId,
+          scope: scope,
+          collection: collection,
+          recordId: recordId,
+          bodyJson: body,
+          expectedVersion: expectedVersion,
+          status: status,
+          title: title,
+          sortKey: sortKey,
+          retainTrash: retainTrash,
+          keepExistingBlob: keepExistingBlob,
+          blobBytes: blobBytes,
+          indexedFields: indexedFields,
+        );
+    if (!armed || fired) return put(bodyJson);
+
+    fired = true;
+    final doc = Map<String, dynamic>.from(bodyJson as Map);
+    doc['goal'] = 'from-host';
+    doc['flow_status'] = 'needs_review';
+    // 主机顺手改了清单：重试时若拿权威副本重算 touchedItems，会把
+    // 「主机回写」误判成「人动了清单」，从而清掉上面的状态锁。
+    final hostItems = <dynamic>[
+      ...(doc['items'] as List? ?? const <dynamic>[]),
+      <String, dynamic>{
+        'id': 'host-item',
+        'text': '主机并发加的一项',
+        'state': 'open',
+      },
+    ];
+    doc['items'] = hostItems;
+    doc['updated_at'] = (doc['updated_at'] as num) + 10;
+    await put(doc);
+    throw StoreException(StoreError.versionConflict, 'simulated');
   }
 }
 
@@ -137,12 +101,18 @@ void main() {
     expect(saved.items.length, 1, reason: '主机并发加的清单项要保住');
     expect(saved.items.single.text, '主机并发加的一项');
 
-    final raw = transport.inner.files['slip:${created.id}/slip.json'];
+    final raw = transport.records[MemoryScopeTransport.recordKeyOf(
+      PouchScope.slipApp,
+      SlipScopeDocuments.collection,
+      created.id,
+    )];
     expect(raw, isNotNull);
-    final onDisk = jsonDecode(utf8.decode(raw!)) as Map<String, dynamic>;
+    final onDisk =
+        jsonDecode(jsonEncode(raw!.bodyJson)) as Map<String, dynamic>;
     expect(onDisk['title'], 'B');
     expect(onDisk['goal'], 'from-host');
     expect(onDisk['flow_status'], 'needs_review');
+    expect((onDisk['items'] as List).single['text'], '主机并发加的一项');
   });
 
   test('delete removes the slip from the following list', () async {

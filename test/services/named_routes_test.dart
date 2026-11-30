@@ -15,6 +15,7 @@ void main() {
     expect(loginGateRoutes.difference(appNamedRoutes), {'/'});
     expect(appNamedRoutes.contains('/hosts'), isFalse);
     expect(appNamedRoutes.contains('/welcome'), isTrue);
+    expect(appNamedRoutes.contains('/miniapp-preview'), isTrue);
 
     final missing = <String>[];
     final navCall = RegExp(

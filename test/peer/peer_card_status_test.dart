@@ -7,24 +7,39 @@ import '../storage/test_harness.dart';
 
 /// 卡片有效性查询与提交回执：这两条是「打开会话查一次 / 15 秒复查」
 /// 以及「主机拒收时不标已答」的协议底座。
+///
+/// 同一 isolate 内共用 `PeerAgentClientService.instance`：用例结束要清在途回合
+/// 和卡片账簿，并发提交用例也不再用墙钟定时器跟 `pumpEventQueue()` 赛跑。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(StorageTestHarness.init);
 
+  const channelId = 'dm_remote-agent_user_1';
   final svc = PeerAgentClientService.instance;
+  final touchedApprovals = <String>{};
 
-  tearDown(() {
+  tearDown(() async {
     svc.debugSendControlOverride = null;
     svc.debugExpectCardAck = false;
     svc.debugExpectCardStatus = false;
     svc.debugCardStatusTimeout = const Duration(seconds: 5);
+    for (final approvalId in touchedApprovals) {
+      svc.debugInjectControlForTest(
+        'agent_interaction_closed',
+        {'approval_id': approvalId, 'reason': 'timeout'},
+        peerId: 'peer-1',
+      );
+    }
+    touchedApprovals.clear();
+    svc.debugClearPendingForTest();
+    await pumpEventQueue();
   });
 
   Map<String, dynamic> formFrame(String requestId, String approvalId) => {
         'request_id': requestId,
         'approval_id': approvalId,
         'agent_id': 'remote-agent',
-        'channel_id': 'dm_remote-agent_user_1',
+        'channel_id': channelId,
         'title': '选一个',
         'fields': [
           {
@@ -62,14 +77,14 @@ void main() {
 
     final entries = await svc.checkCardStatus(
       peerId: 'peer-1',
-      channelId: 'dm_remote-agent_user_1',
+      channelId: channelId,
       cardIds: const ['c-alive', 'c-answered', 'c-gone'],
       interactionIds: const ['ix-1'],
     );
 
     expect(sent, hasLength(1));
     expect(sent.single['type'], 'agent_card_status_req');
-    expect(sent.single['channel_id'], 'dm_remote-agent_user_1');
+    expect(sent.single['channel_id'], channelId);
     expect(sent.single['card_ids'], ['c-alive', 'c-answered', 'c-gone']);
     expect(entries, hasLength(4));
     expect(entries[0].isAlive, isTrue);
@@ -84,23 +99,28 @@ void main() {
     svc.debugSendControlOverride = (_, __) async => true;
     final entries = await svc.checkCardStatus(
       peerId: 'peer-1',
-      channelId: 'dm_remote-agent_user_1',
+      channelId: channelId,
       cardIds: const ['c-1'],
     );
     expect(entries, isEmpty);
   });
 
-  test('主机回 ok=false 时 submitForm 抛错，卡片不会被标成已答', () async {    final turn = svc.debugSeedPendingTurn(
-      requestId: 'req-card-ack',
+  test('主机回 ok=false 时 submitForm 抛错，卡片不会被标成已答', () async {
+    const requestId = 'req-card-ack';
+    const approvalId = 'ack-rejected';
+    touchedApprovals.add(approvalId);
+    final turn = svc.debugSeedPendingTurn(
+      requestId: requestId,
       peerId: 'peer-1',
-      channelId: 'ch-card-ack',
+      channelId: channelId,
     );
     turn.then((_) {}, onError: (_) {});
-    addTearDown(() => svc.cancelInflightTurnsForChannel('ch-card-ack'));
+    svc.attachPendingHandlers(requestId, onForm: (_) {});
+    addTearDown(() => svc.cancelInflightTurnsForChannel(channelId));
 
     svc.debugInjectControlForTest(
       'agent_form_req',
-      formFrame('req-card-ack', 'ack-rejected'),
+      formFrame(requestId, approvalId),
       peerId: 'peer-1',
     );
     await pumpEventQueue();
@@ -108,7 +128,7 @@ void main() {
     svc.debugExpectCardAck = true;
     svc.debugSendControlOverride = (peerId, json) async {
       if (json['type'] == 'agent_form_resp') {
-        expect(json['channel_id'], isNotNull);
+        expect(json['channel_id'], channelId);
         svc.debugInjectControlForTest(
           'agent_card_resp_ack',
           {
@@ -126,9 +146,9 @@ void main() {
     await expectLater(
       svc.submitForm(
         peerId: 'peer-1',
-        approvalId: 'ack-rejected',
+        approvalId: approvalId,
         values: const {'question_0': '选 A'},
-        hostChannelId: 'dm_remote-agent_user_1',
+        hostChannelId: channelId,
       ),
       throwsA(isA<PeerCardRejectedException>()),
     );
@@ -162,43 +182,46 @@ void main() {
     );
   });
 
-  test('同一张卡并发提交时两个等待位都收到回执，不会互相清掉', () async {
-    final turn = svc.debugSeedPendingTurn(
-      requestId: 'req-card-ack-double',
-      peerId: 'peer-1',
-      channelId: 'ch-card-ack-double',
-    );
-    turn.then((_) {}, onError: (_) {});
-    addTearDown(() => svc.cancelInflightTurnsForChannel('ch-card-ack-double'));
+  test('同一张卡并发提交时两个等待位都收到同一条回执', () async {
+    const requestId = 'req-card-ack-double';
+    const approvalId = 'ack-double';
+    touchedApprovals.add(approvalId);
 
+    // 不造在途回合，改走孤儿卡路径：避免 pending / frame 频道不一致，
+    // 也避免 unawaited 的孤儿卡发布在单例里留下跨用例状态。
     svc.debugInjectControlForTest(
       'agent_form_req',
-      formFrame('req-card-ack-double', 'ack-double'),
+      formFrame(requestId, approvalId),
       peerId: 'peer-1',
     );
     await pumpEventQueue();
+    expect(
+      svc.debugIsOrphanFormBuffered(approvalId),
+      isTrue,
+      reason: '两次 submitForm 都必须认得这张卡',
+    );
 
     svc.debugExpectCardAck = true;
     var responses = 0;
+    var ackSent = false;
     svc.debugSendControlOverride = (peerId, json) async {
       if (json['type'] == 'agent_form_resp') {
         responses++;
-        if (responses == 1) {
-          // 延迟到两次 submitForm 都登记了等待位之后才回。用非终态的
-          // session_mismatch：终态账本不会兜底，只有 Set<Completer> 能让
-          // 一个回执完成两个等待位（旧 Map<String, Completer> 会互相覆盖）。
-          Future<void>.delayed(const Duration(milliseconds: 20), () {
-            svc.debugInjectControlForTest(
-              'agent_card_resp_ack',
-              {
-                'type': 'agent_card_resp_ack',
-                'approval_id': json['approval_id'],
-                'ok': false,
-                'reason': 'session_mismatch',
-              },
-              peerId: peerId,
-            );
-          });
+        expect(json['approval_id'], approvalId);
+        expect(json['channel_id'], channelId);
+        if (responses == 2 && !ackSent) {
+          // 第二条发帧证明两个 ack 等待位都已登记，同步放行一条回执。
+          // 不用 Future.delayed：异常处理器必须在任何 await 之前就挂好。
+          ackSent = true;
+          svc.debugInjectControlForTest(
+            'agent_card_resp_ack',
+            {
+              'approval_id': approvalId,
+              'ok': false,
+              'reason': 'session_mismatch',
+            },
+            peerId: peerId,
+          );
         }
       }
       return true;
@@ -206,19 +229,26 @@ void main() {
 
     final first = svc.submitForm(
       peerId: 'peer-1',
-      approvalId: 'ack-double',
+      approvalId: approvalId,
       values: const {'question_0': '选 A'},
-      hostChannelId: 'dm_remote-agent_user_1',
+      hostChannelId: channelId,
     );
     final second = svc.submitForm(
       peerId: 'peer-1',
-      approvalId: 'ack-double',
+      approvalId: approvalId,
       values: const {'question_0': '选 B'},
-      hostChannelId: 'dm_remote-agent_user_1',
+      hostChannelId: channelId,
     );
-    // 让两个 _registerCardRespAck 都跑完再放行 ack。
-    await pumpEventQueue();
-    await expectLater(first, throwsA(isA<PeerCardRejectedException>()));
-    await expectLater(second, throwsA(isA<PeerCardRejectedException>()));
+    final rejected = throwsA(
+      isA<PeerCardRejectedException>()
+          .having((e) => e.reason, 'reason', 'session_mismatch'),
+    );
+    final firstCheck = expectLater(first, rejected);
+    final secondCheck = expectLater(second, rejected);
+
+    await firstCheck;
+    await secondCheck;
+    expect(responses, 2, reason: '两次提交都要真的走到发帧');
+    expect(ackSent, isTrue, reason: '一条回执要解掉两个等待位');
   });
 }
