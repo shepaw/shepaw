@@ -11205,4 +11205,276 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get miniapp_permissionDenied => '已拒绝';
+
+  @override
+  String jadeSlip_contractSummary(
+      int version, int decisions, int handoffs, int deliverables) {
+    return '契约 v$version · $decisions 条决定 · $handoffs 次交接 · $deliverables 份产物';
+  }
+
+  @override
+  String get jadeSlip_contractDetails => '契约与审计详情';
+
+  @override
+  String get jadeSlip_decisions => '决定';
+
+  @override
+  String get jadeSlip_addDecision => '+ 添加决定';
+
+  @override
+  String get jadeSlip_decisionTitle => '添加决定';
+
+  @override
+  String get jadeSlip_decisionHint => '写下这条决定…';
+
+  @override
+  String get jadeSlip_noDecisions => '暂无决定';
+
+  @override
+  String jadeSlip_decisionItems(int count) {
+    return '$count 项';
+  }
+
+  @override
+  String get jadeSlip_inputs => '输入';
+
+  @override
+  String get jadeSlip_noInputs => '暂无输入';
+
+  @override
+  String jadeSlip_inputVersion(int version) {
+    return 'v$version';
+  }
+
+  @override
+  String jadeSlip_inputFrom(String id) {
+    return '来自 $id';
+  }
+
+  @override
+  String get jadeSlip_deliverables => '产物约定';
+
+  @override
+  String get jadeSlip_noDeliverables => '暂无产物约定';
+
+  @override
+  String get jadeSlip_deliverableDoc => '文档';
+
+  @override
+  String get jadeSlip_deliverableCode => '代码';
+
+  @override
+  String get jadeSlip_deliverableArtifact => '产物';
+
+  @override
+  String get jadeSlip_deliverableOther => '其他';
+
+  @override
+  String get jadeSlip_deliverableRequired => '必交';
+
+  @override
+  String get jadeSlip_handoffs => '交接';
+
+  @override
+  String jadeSlip_handoffCount(int count) {
+    return '$count 次交接';
+  }
+
+  @override
+  String get jadeSlip_noHandoffs => '暂无交接';
+
+  @override
+  String get jadeSlip_wakePending => '待唤醒';
+
+  @override
+  String get jadeSlip_wakeSent => '已唤醒';
+
+  @override
+  String get jadeSlip_wakeFailed => '唤醒失败';
+
+  @override
+  String get jadeSlip_wakeSkipped => '跳过唤醒';
+
+  @override
+  String get jadeSlip_wakeNone => '未记录';
+
+  @override
+  String get jadeSlip_unknownActor => '未知执行者';
+
+  @override
+  String jadeSlip_handoffNote(String note) {
+    return '备注：$note';
+  }
+
+  @override
+  String jadeSlip_handoffItem(String item) {
+    return '事项：$item';
+  }
+
+  @override
+  String get jadeSlip_openHandoffSession => '打开交接会话';
+
+  @override
+  String jadeSlip_eventEvidence(String name) {
+    return '附上证据 $name';
+  }
+
+  @override
+  String get jadeSlip_noEvents => '暂无动态';
+
+  @override
+  String jadeSlip_rev(int rev) {
+    return 'r$rev';
+  }
+
+  @override
+  String jadeSlip_contractVersion(int version) {
+    return '契约 v$version';
+  }
+
+  @override
+  String get jadeSlip_submissionContractUnknown => '契约版本未记录';
+
+  @override
+  String get jadeSlip_sheProxyPending => 'She 代记（待确认）';
+
+  @override
+  String get jadeSlip_reviewSection => '待办审核';
+
+  @override
+  String jadeSlip_reviewCount(int count) {
+    return '$count 项待验收';
+  }
+
+  @override
+  String get jadeSlip_reviewAccept => '验收通过';
+
+  @override
+  String get jadeSlip_reviewReturn => '退回修改';
+
+  @override
+  String jadeSlip_reviewPendingAcceptance(String text) {
+    return '验收标准待确认：$text';
+  }
+
+  @override
+  String jadeSlip_reviewSheProxy(String text) {
+    return 'She 代记事项：$text';
+  }
+
+  @override
+  String get jadeSlip_confirmAcceptance => '确认验收标准';
+
+  @override
+  String get jadeSlip_acceptancePending => '验收标准待确认';
+
+  @override
+  String get jadeSlip_currentConclusion => '当前结论';
+
+  @override
+  String get jadeSlip_addConclusion => '+ 添加当前结论';
+
+  @override
+  String get jadeSlip_conclusionTitle => '编辑当前结论';
+
+  @override
+  String get jadeSlip_conclusionHint => '写下当前结论…';
+
+  @override
+  String jadeSlip_conclusionMeta(String by, String stamp) {
+    return '$by · $stamp';
+  }
+
+  @override
+  String jadeSlip_conclusionEvidence(int count) {
+    return '$count 份证据';
+  }
+
+  @override
+  String jadeSlip_expiredContract(int oldVersion, int currentVersion) {
+    return '基于旧版契约 v$oldVersion 提交，当前契约 v$currentVersion';
+  }
+
+  @override
+  String get jadeSlip_acceptanceCriteria => '验收标准';
+
+  @override
+  String get jadeSlip_submissionSummary => '本次提交';
+
+  @override
+  String jadeSlip_submissionLine(int rev, String summary) {
+    return 'r$rev：$summary';
+  }
+
+  @override
+  String jadeSlip_verifyLine(String value) {
+    return '验证：$value';
+  }
+
+  @override
+  String jadeSlip_changedLine(String value) {
+    return '改动：$value';
+  }
+
+  @override
+  String jadeSlip_codeLine(String value) {
+    return '代码：$value';
+  }
+
+  @override
+  String jadeSlip_gapsLine(String value) {
+    return '缺口：$value';
+  }
+
+  @override
+  String jadeSlip_acceptanceCriteriaLine(String value) {
+    return '验收标准：$value';
+  }
+
+  @override
+  String get jadeSlip_acceptanceUnconfirmed => '（待确认）';
+
+  @override
+  String jadeSlip_cancelledReason(String reason) {
+    return '已取消：$reason';
+  }
+
+  @override
+  String jadeSlip_gapLine(String gap) {
+    return '未做：$gap';
+  }
+
+  @override
+  String get jadeSlip_childShort => '子简';
+
+  @override
+  String get jadeSlip_gapToChild => '转子简';
+
+  @override
+  String get jadeSlip_submissionEvidence => '证据';
+
+  @override
+  String get jadeSlip_noSubmission => '暂无提交快照';
+
+  @override
+  String get jadeSlip_revTabs => '历史提交';
+
+  @override
+  String get jadeSlip_cancelItem => '取消此项（填原因）';
+
+  @override
+  String get jadeSlip_cancelItemTitle => '取消此项';
+
+  @override
+  String get jadeSlip_cancelItemHint => '填写取消原因…';
+
+  @override
+  String jadeSlip_commentItems(int count) {
+    return '$count 项';
+  }
+
+  @override
+  String jadeSlip_returnReason(String reason) {
+    return '退回：$reason';
+  }
 }

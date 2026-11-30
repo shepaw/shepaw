@@ -23,20 +23,24 @@ import '../services/local_user_identity.dart';
 import '../services/she_service.dart';
 import '../services/store_open_service.dart';
 import '../storage/host_pouch_documents.dart';
-import '../storage/local_store.dart';
 import '../storage/store_protocol.dart';
 import '../storage/store_uri_reader.dart';
 import '../theme/app_theme.dart';
 import '../widgets/agent_list_avatar.dart';
 import '../widgets/chat/storage_file_picker_screen.dart';
 import '../widgets/discard_changes_scope.dart';
+import '../widgets/jade_slip/slip_checklist_details.dart';
+import '../widgets/jade_slip/slip_contract_drawer.dart';
+import '../widgets/jade_slip/slip_details_panel.dart';
+import '../widgets/jade_slip/slip_review_section.dart';
+import '../widgets/jade_slip/slip_section_label.dart';
+import '../widgets/jade_slip/slip_signature_badge.dart';
 import '../widgets/jade_slip_flow_binding.dart';
 import 'flow_run_screen.dart';
 import 'jade_slip_agent_picker.dart';
 import 'jade_slip_dispatch.dart';
 import 'jade_slip_dispatch_dialog.dart';
 import 'jade_slip_flow_dispatch.dart';
-import 'storage_shared.dart';
 
 /// 模板选择器的测试替身：编辑页只负责把选中的绑定存下来，选择器本身由派发页
 /// 实现（会连主机拉模板列表）。测试注入假的，不用连主机。
@@ -56,6 +60,9 @@ JadeSlipFlowTemplatePicker debugJadeSlipTemplatePicker =
 Future<({int revision, String yaml, List<String>? requiredRoles})?> Function(
   JadeSlipFlowBinding binding,
 )? debugJadeSlipFlowSpecLoader;
+
+/// 首屏的正文摘要输入框。备注仍走原来的 controller / 防抖写盘链。
+const slipBodySummaryKey = ValueKey<String>('jade-slip-body-summary');
 
 /// 玉简编辑：标题、清单勾选、备注、负责人、截止日期。
 class JadeSlipEditorScreen extends StatefulWidget {
@@ -108,7 +115,6 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
   bool _allowPop = false;
   bool _didFocusChecklist = false;
   bool _didFocusTitle = false;
-  bool _contractOpen = false;
 
   /// 主机没自报 `flow_origin`：运行终态不会回写玉简，编辑页给个轻提示。
   bool _flowHostOld = false;
@@ -163,9 +169,6 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
     if (initial != null) {
       _applySlipFields(initial);
       _slip = initial;
-      _contractOpen = initial.goal.trim().isNotEmpty ||
-          initial.constraints.trim().isNotEmpty ||
-          initial.doneWhen.trim().isNotEmpty;
       if (initial.parentId.isNotEmpty) {
         _parent = _service.peekById(initial.parentId);
       }
@@ -758,10 +761,6 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
         _dirty = false;
       }
       _slip = loaded;
-      _contractOpen = _contractOpen ||
-          loaded.goal.trim().isNotEmpty ||
-          loaded.constraints.trim().isNotEmpty ||
-          loaded.doneWhen.trim().isNotEmpty;
     });
     _maybeFocusTitle();
     _maybeFocusChecklist();
@@ -1361,8 +1360,61 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
                 ],
               ),
               ..._flowEditorSection(context, slip),
-              const SizedBox(height: 28),
-              _SectionLabel(
+              const SizedBox(height: 12),
+              TextField(
+                key: slipBodySummaryKey,
+                controller: _body,
+                minLines: 3,
+                maxLines: 3,
+                keyboardType: TextInputType.multiline,
+                textAlignVertical: TextAlignVertical.top,
+                style: theme.textTheme.bodyMedium?.copyWith(height: 1.4),
+                decoration: InputDecoration(
+                  hintText: l10n.jadeSlip_notesHint,
+                  filled: true,
+                  fillColor: scheme.surfaceContainerHighest,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(
+                        color: scheme.primary.withValues(alpha: 0.4)),
+                  ),
+                  contentPadding: const EdgeInsets.all(12),
+                ),
+                onChanged: (_) => _onTextChanged(),
+              ),
+              const SizedBox(height: 12),
+              SlipContractDrawer(
+                slip: slip,
+                goalController: _goal,
+                constraintsController: _constraints,
+                doneWhenController: _doneWhen,
+                onTextChanged: _onTextChanged,
+                onAddDecision: () => unawaited(_addDecision()),
+                onEditConclusion: () => unawaited(_editConclusion()),
+                agentNameOf: _agentNameOf,
+                onOpenSession: _openSession,
+                detailsBuilder: (ctx) => _detailsPanel(ctx, slip),
+              ),
+              if (slipHasReviewActions(slip))
+                SlipReviewSection(
+                  slip: slip,
+                  onAccept: (item) => unawaited(_acceptItem(slip, item)),
+                  onReturn: (item) => unawaited(_returnItem(item)),
+                  onConfirmAcceptance: (item) =>
+                      unawaited(_confirmAcceptance(item)),
+                  onEditConclusion: () => unawaited(_editConclusion()),
+                  onOpenEvidence: (uri) => unawaited(_openEvidence(uri)),
+                ),
+              const SizedBox(height: 20),
+              SlipSectionLabel(
                 label: l10n.jadeSlip_checklist,
                 trailing: slip.itemCount == 0
                     ? null
@@ -1391,6 +1443,9 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
                   onReturn: item.state == JadeSlipItemState.submitted
                       ? () => unawaited(_returnItem(item))
                       : null,
+                  onConfirmAcceptance: () =>
+                      unawaited(_confirmAcceptance(item)),
+                  onCancel: () => unawaited(_cancelItem(item)),
                   onSplit: () => unawaited(_splitItem(item)),
                   onGap: (gap) => unawaited(_splitGap(item, gap)),
                   onSplitChild: (childId) => _openSlip(childId),
@@ -1407,248 +1462,6 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
                 fieldKey: jadeSlipAddItemFieldKey,
                 hint: l10n.jadeSlip_itemHint,
                 onSubmit: () => unawaited(_addItem()),
-              ),
-              if (_parent != null || _children.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                if (_parent != null)
-                  _FamilyLink(
-                    label: l10n.jadeSlip_parent,
-                    title: _parent!.title,
-                    onTap: () => _openSlip(_parent!.id),
-                  ),
-                for (final child in _children)
-                  _FamilyLink(
-                    label: l10n.jadeSlip_child,
-                    title: child.title,
-                    onTap: () => _openSlip(child.id),
-                  ),
-              ],
-              const SizedBox(height: 20),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Tooltip(
-                  message: l10n.jadeSlip_contractHint,
-                  child: TextButton.icon(
-                    onPressed: () =>
-                        setState(() => _contractOpen = !_contractOpen),
-                    icon: Icon(
-                      _contractOpen ? Icons.expand_less : Icons.expand_more,
-                      size: 18,
-                    ),
-                    label: Text(l10n.jadeSlip_contract),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      foregroundColor: scheme.onSurfaceVariant,
-                      padding: EdgeInsets.zero,
-                    ),
-                  ),
-                ),
-              ),
-              if (_contractOpen) ...[
-                const SizedBox(height: 8),
-                _ContractField(
-                  controller: _goal,
-                  hint: l10n.jadeSlip_goalHint,
-                  label: l10n.jadeSlip_goal,
-                  onChanged: _onTextChanged,
-                ),
-                const SizedBox(height: 12),
-                _ContractField(
-                  controller: _constraints,
-                  hint: l10n.jadeSlip_constraintsHint,
-                  label: l10n.jadeSlip_constraints,
-                  onChanged: _onTextChanged,
-                ),
-                const SizedBox(height: 12),
-                _ContractField(
-                  controller: _doneWhen,
-                  hint: l10n.jadeSlip_doneWhenHint,
-                  label: l10n.jadeSlip_doneWhen,
-                  onChanged: _onTextChanged,
-                ),
-              ],
-              const SizedBox(height: 28),
-              _SectionLabel(label: l10n.jadeSlip_notes),
-              const SizedBox(height: 8),
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  minHeight: 120,
-                  maxHeight: MediaQuery.sizeOf(context).height * 0.85,
-                ),
-                child: TextField(
-                  controller: _body,
-                  minLines: 3,
-                  maxLines: null,
-                  keyboardType: TextInputType.multiline,
-                  textAlignVertical: TextAlignVertical.top,
-                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
-                  decoration: InputDecoration(
-                    hintText: l10n.jadeSlip_notesHint,
-                    filled: true,
-                    fillColor: scheme.surfaceContainerHighest,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(
-                          color: scheme.primary.withValues(alpha: 0.4)),
-                    ),
-                    contentPadding: const EdgeInsets.all(14),
-                  ),
-                  onChanged: (_) => _onTextChanged(),
-                ),
-              ),
-              const SizedBox(height: 28),
-              _SectionLabel(
-                label: l10n.jadeSlip_attachments,
-                trailing: slip.attachments.isEmpty
-                    ? null
-                    : l10n.jadeSlip_attachmentCount(slip.attachments.length),
-              ),
-              const SizedBox(height: 6),
-              for (final att in slip.attachments)
-                _AttachmentRow(
-                  attachment: att,
-                  onOpen: () => unawaited(_openAttachment(slip, att)),
-                  onDelete: () => unawaited(_removeAttachment(att.id)),
-                ),
-              _AddAttachmentRow(
-                hint: l10n.jadeSlip_addAttachment,
-                localLabel: l10n.jadeSlip_attachLocal,
-                storeLabel: l10n.jadeSlip_attachStore,
-                enabled: !_saving,
-                onLocal: () => unawaited(_addLocalAttachments()),
-                onStore: () => unawaited(_addStoreAttachments()),
-              ),
-              if (slip.sourceInstructionId.isNotEmpty ||
-                  slip.sourceChannelId.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                if (slip.sourceInstructionId.isNotEmpty)
-                  Text(
-                    l10n.jadeSlip_sourceInstruction(slip.sourceInstructionId),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                if (slip.sourceChannelId.isNotEmpty)
-                  GestureDetector(
-                    onTap: () => ChatNavigationService.instance.openChannel(
-                      channelId: slip.sourceChannelId,
-                      agentId: slip.assigneeAgentId,
-                      agentName: slip.assigneeAgentName,
-                    ),
-                    child: Text(
-                      l10n.jadeSlip_sourceSession,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.primary,
-                      ),
-                    ),
-                  ),
-              ],
-              if (slip.currentConclusion != null) ...[
-                const SizedBox(height: 20),
-                _ConclusionCard(conclusion: slip.currentConclusion!),
-              ],
-              if (slip.decisions.isNotEmpty) ...[
-                const SizedBox(height: 20),
-                _SectionLabel(
-                  label: '决定',
-                  trailing: 'v${slip.contractVersion}',
-                ),
-                const SizedBox(height: 6),
-                for (final decision in slip.decisions)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(Icons.gavel_outlined,
-                            size: 16, color: scheme.primary),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                decision.text,
-                                style: theme.textTheme.bodySmall,
-                              ),
-                              if (decision.decidedBy.isNotEmpty ||
-                                  decision.decidedAt > 0)
-                                Text(
-                                  '${decision.decidedBy} · ${_fmtStamp(decision.decidedAt)}'
-                                  '${decision.itemIds.isEmpty ? '' : ' · ${decision.itemIds.length} 项'}',
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-              if (slip.events.isNotEmpty) ...[
-                const SizedBox(height: 28),
-                _SectionLabel(
-                  label: l10n.jadeSlip_activity,
-                  trailing: '${slip.events.length}',
-                ),
-                const SizedBox(height: 6),
-                for (final group in _groupEvents(slip.events))
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Text(
-                      '${_fmtStamp(group.event.createdAt)} '
-                      '${group.event.displayName.isEmpty ? '' : '${group.event.displayName} · '}'
-                      '${group.label}${group.count > 1 ? ' ×${group.count}' : ''}',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-              ],
-              const SizedBox(height: 28),
-              _SectionLabel(
-                label: l10n.jadeSlip_comments,
-                trailing: slip.comments.isEmpty
-                    ? null
-                    : '${slip.comments.where((c) => c.supersedes.isEmpty).length}'
-                        '${slip.comments.any((c) => c.supersedes.isNotEmpty) ? ' / ${slip.comments.length}' : ''}',
-              ),
-              const SizedBox(height: 6),
-              if (slip.comments.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Text(
-                    l10n.jadeSlip_commentEmpty,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                )
-              else
-                for (final comment in slip.comments)
-                  if (comment.supersedes.isEmpty)
-                    _CommentRow(
-                      comment: comment,
-                      itemLabel: _commentItemLabel(slip, comment),
-                      onDelete: comment.authorId == LocalUserIdentity.id
-                          ? () => unawaited(_removeComment(comment.id))
-                          : null,
-                    ),
-              _AddItemRow(
-                controller: _comment,
-                focusNode: null,
-                hint: l10n.jadeSlip_commentHint,
-                onSubmit: () => unawaited(_addComment()),
               ),
             ],
           ),
@@ -1976,6 +1789,168 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
     await JadeSlipWake.notify(updated, '有一项被退回', item: returned);
   }
 
+  /// 人工签名动作共用的文本输入弹层（决定 / 结论 / 取消原因）。
+  Future<String?> _promptText({
+    required String title,
+    required String hint,
+    String initial = '',
+  }) async {
+    final l10n = AppLocalizations.of(context);
+    final controller = TextEditingController(text: initial);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLines: 3,
+          decoration: InputDecoration(hintText: hint),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(l10n.common_cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(l10n.common_save),
+          ),
+        ],
+      ),
+    );
+    final text = controller.text.trim();
+    controller.dispose();
+    if (ok != true || text.isEmpty) return null;
+    return text;
+  }
+
+  Future<void> _addDecision() async {
+    final l10n = AppLocalizations.of(context);
+    final text = await _promptText(
+      title: l10n.jadeSlip_decisionTitle,
+      hint: l10n.jadeSlip_decisionHint,
+    );
+    if (text == null || !await _flush()) return;
+    final updated = await _guardValue(
+      () => _service.addDecision(
+        id: widget.slipId,
+        text: text,
+        actorId: LocalUserIdentity.id,
+        actorName: LocalUserIdentity.displayName,
+        sourceChannelId: _slip?.sourceChannelId ?? '',
+      ),
+    );
+    if (updated != null && mounted) setState(() => _slip = updated);
+    widget.onChanged?.call();
+  }
+
+  Future<void> _editConclusion() async {
+    final l10n = AppLocalizations.of(context);
+    final text = await _promptText(
+      title: l10n.jadeSlip_conclusionTitle,
+      hint: l10n.jadeSlip_conclusionHint,
+      initial: _slip?.currentConclusion?.text ?? '',
+    );
+    if (text == null || !await _flush()) return;
+    final updated = await _guardValue(
+      () => _service.setConclusion(
+        id: widget.slipId,
+        text: text,
+        actorId: LocalUserIdentity.id,
+        actorName: LocalUserIdentity.displayName,
+      ),
+    );
+    if (updated != null && mounted) setState(() => _slip = updated);
+    widget.onChanged?.call();
+  }
+
+  Future<void> _confirmAcceptance(JadeSlipItem item) async {
+    if (!await _flush()) return;
+    final updated = await _guardValue(
+      () => _service.confirmAcceptance(
+        id: widget.slipId,
+        itemId: item.id,
+        actorId: LocalUserIdentity.id,
+        actorName: LocalUserIdentity.displayName,
+      ),
+    );
+    if (updated != null && mounted) setState(() => _slip = updated);
+    widget.onChanged?.call();
+  }
+
+  Future<void> _cancelItem(JadeSlipItem item) async {
+    final l10n = AppLocalizations.of(context);
+    final reason = await _promptText(
+      title: l10n.jadeSlip_cancelItemTitle,
+      hint: l10n.jadeSlip_cancelItemHint,
+    );
+    if (reason == null || !await _flush()) return;
+    final updated = await _guardValue(
+      () => _service.cancelItem(
+        id: widget.slipId,
+        itemId: item.id,
+        reason: reason,
+        actorId: LocalUserIdentity.id,
+        actorName: LocalUserIdentity.displayName,
+      ),
+    );
+    if (updated != null && mounted) setState(() => _slip = updated);
+    widget.onChanged?.call();
+  }
+
+  Future<void> _openEvidence(String uri) async {
+    await StoreOpenService.instance.openStoreUri(context, uri);
+  }
+
+  void _openSession(String channelId, String agentId, String agentName) {
+    unawaited(ChatNavigationService.instance.openChannel(
+      channelId: channelId,
+      agentId: agentId,
+      agentName: agentName,
+    ));
+  }
+
+  void _openSourceSession(JadeSlip slip) {
+    unawaited(ChatNavigationService.instance.openChannel(
+      channelId: slip.sourceChannelId,
+      agentId: slip.assigneeAgentId,
+      agentName: slip.assigneeAgentName,
+    ));
+  }
+
+  String _agentNameOf(String id) {
+    if (id.isEmpty) return '';
+    if (id == SheService.sheId) return SheService.sheName;
+    for (final agent in _agents) {
+      if (agent.id == id) return agent.name;
+    }
+    return id;
+  }
+
+  Widget _detailsPanel(BuildContext context, JadeSlip slip) {
+    final l10n = AppLocalizations.of(context);
+    return SlipDetailsPanel(
+      slip: slip,
+      parent: _parent,
+      children: _children,
+      commentInput: _AddItemRow(
+        controller: _comment,
+        focusNode: null,
+        hint: l10n.jadeSlip_commentHint,
+        onSubmit: () => unawaited(_addComment()),
+      ),
+      enabled: !_saving,
+      onOpenAttachment: (att) => unawaited(_openAttachment(slip, att)),
+      onRemoveAttachment: (id) => unawaited(_removeAttachment(id)),
+      onAddLocalAttachments: () => unawaited(_addLocalAttachments()),
+      onAddStoreAttachments: () => unawaited(_addStoreAttachments()),
+      onOpenSourceSession: () => _openSourceSession(slip),
+      onRemoveComment: (id) => unawaited(_removeComment(id)),
+      onOpenSlip: _openSlip,
+    );
+  }
+
   Future<void> _splitItem(JadeSlipItem item) async {
     if (item.childSlipId.isNotEmpty) {
       _openSlip(item.childSlipId);
@@ -2118,281 +2093,6 @@ class _JadeSlipEditorScreenState extends State<JadeSlipEditorScreen> {
         JadeSlipPriority.medium => l10n.jadeSlip_priorityMedium,
         JadeSlipPriority.high => l10n.jadeSlip_priorityHigh,
       };
-}
-
-class _FamilyLink extends StatelessWidget {
-  const _FamilyLink({
-    required this.label,
-    required this.title,
-    required this.onTap,
-  });
-
-  final String label;
-  final String title;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: TextButton(
-        onPressed: onTap,
-        style: TextButton.styleFrom(
-          visualDensity: VisualDensity.compact,
-          padding: EdgeInsets.zero,
-        ),
-        child: Text(
-          '$label · $title',
-          style: theme.textTheme.bodyMedium?.copyWith(color: scheme.primary),
-        ),
-      ),
-    );
-  }
-}
-
-class _ContractField extends StatelessWidget {
-  const _ContractField({
-    required this.controller,
-    required this.hint,
-    required this.onChanged,
-    this.label,
-  });
-
-  final TextEditingController controller;
-  final String hint;
-  final String? label;
-  final VoidCallback onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return TextField(
-      controller: controller,
-      minLines: 1,
-      maxLines: 4,
-      keyboardType: TextInputType.multiline,
-      style: theme.textTheme.bodyMedium?.copyWith(height: 1.4),
-      decoration: InputDecoration(
-        labelText: label,
-        hintText: hint,
-        filled: true,
-        fillColor: scheme.surfaceContainerHighest,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: scheme.primary.withValues(alpha: 0.4)),
-        ),
-        contentPadding: const EdgeInsets.all(14),
-      ),
-      onChanged: (_) => onChanged(),
-    );
-  }
-}
-
-/// 覆盖式「当前结论」卡片。
-class _ConclusionCard extends StatelessWidget {
-  const _ConclusionCard({required this.conclusion});
-
-  final JadeSlipConclusion conclusion;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: scheme.primaryContainer.withValues(alpha: 0.35),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: scheme.primary.withValues(alpha: 0.3)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.flag_outlined, size: 16, color: scheme.primary),
-              const SizedBox(width: 6),
-              Text(
-                '当前结论',
-                style: theme.textTheme.labelLarge
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              const Spacer(),
-              if (conclusion.submissionRev != null)
-                Text(
-                  'r${conclusion.submissionRev}',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: scheme.primary,
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            conclusion.text,
-            style: theme.textTheme.bodyMedium?.copyWith(height: 1.4),
-          ),
-          if (conclusion.by.isNotEmpty || conclusion.at > 0) ...[
-            const SizedBox(height: 6),
-            Text(
-              '${conclusion.by} · ${_fmtStamp(conclusion.at)}',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-/// 清单项上的契约细节：验收标准 / 本次提交 / 未做项 / 取消原因。
-class _ContractDetails extends StatelessWidget {
-  const _ContractDetails({
-    required this.item,
-    this.onOpenChild,
-    this.onSplitGap,
-  });
-
-  final JadeSlipItem item;
-  final ValueChanged<String>? onOpenChild;
-  final ValueChanged<JadeSlipGap>? onSplitGap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final acceptance = item.acceptance;
-    final submission = item.submission;
-    final hasContent = acceptance != null ||
-        submission != null ||
-        item.gaps.isNotEmpty ||
-        item.cancelledReason.isNotEmpty;
-    if (!hasContent) return const SizedBox.shrink();
-    final small = theme.textTheme.bodySmall;
-    return Padding(
-      padding: const EdgeInsets.only(top: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (acceptance != null && acceptance.criteria.isNotEmpty)
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.rule_outlined, size: 14, color: scheme.primary),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    '验收标准：${acceptance.criteria.join('；')}'
-                    '${acceptance.isConfirmed ? '' : '（待确认）'}',
-                    style: small?.copyWith(color: scheme.primary),
-                  ),
-                ),
-              ],
-            ),
-          if (submission != null) ...[
-            const SizedBox(height: 2),
-            Text(
-              '${item.state == JadeSlipItemState.submitted ? '本次提交' : '提交'} '
-              'r${submission.rev}：${submission.summary}',
-              style: small?.copyWith(color: scheme.onSurfaceVariant),
-            ),
-            if (submission.verify.isNotEmpty)
-              Text('验证：${submission.verify.join('；')}',
-                  style: small?.copyWith(color: scheme.onSurfaceVariant)),
-            if (submission.changed.isNotEmpty)
-              Text('改动：${submission.changed.join('、')}',
-                  style: small?.copyWith(color: scheme.onSurfaceVariant)),
-            if (submission.codeRefs.isNotEmpty)
-              Text('代码：${submission.codeRefs.join('、')}',
-                  style: small?.copyWith(color: scheme.onSurfaceVariant)),
-          ],
-          if (item.cancelledReason.isNotEmpty)
-            Text(
-              '已取消：${item.cancelledReason}',
-              style: small?.copyWith(color: scheme.error),
-            ),
-          for (final gap in item.gaps)
-            Row(
-              children: [
-                Icon(Icons.report_problem_outlined,
-                    size: 14, color: scheme.error),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text('未做：${gap.text}',
-                      style: small?.copyWith(color: scheme.error)),
-                ),
-                if (gap.childSlipId.isNotEmpty && onOpenChild != null)
-                  TextButton(
-                    onPressed: () => onOpenChild!(gap.childSlipId),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                    ),
-                    child: const Text('子简'),
-                  ),
-                if (gap.childSlipId.isEmpty && onSplitGap != null)
-                  TextButton(
-                    onPressed: () => onSplitGap!(gap),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                    ),
-                    child: const Text('转子简'),
-                  ),
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SectionLabel extends StatelessWidget {
-  const _SectionLabel({required this.label, this.trailing});
-
-  final String label;
-  final String? trailing;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Row(
-      children: [
-        Text(
-          label,
-          style: theme.textTheme.labelLarge?.copyWith(
-            fontWeight: FontWeight.w600,
-            color: scheme.onSurfaceVariant,
-            letterSpacing: 0.2,
-          ),
-        ),
-        if (trailing != null) ...[
-          const Spacer(),
-          Text(
-            trailing!,
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ],
-    );
-  }
 }
 
 class _MetaPill extends StatelessWidget {
@@ -2616,6 +2316,8 @@ class _ChecklistRow extends StatefulWidget {
     this.onAccept,
     this.onReturn,
     this.onEvidence,
+    this.onConfirmAcceptance,
+    this.onCancel,
     this.onSplit,
     this.onSplitChild,
     this.onGap,
@@ -2636,6 +2338,8 @@ class _ChecklistRow extends StatefulWidget {
   final VoidCallback? onAccept;
   final VoidCallback? onReturn;
   final VoidCallback? onEvidence;
+  final VoidCallback? onConfirmAcceptance;
+  final VoidCallback? onCancel;
   final VoidCallback? onSplit;
 
   /// 打开 gap 拆出来的子简。
@@ -2784,6 +2488,15 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                                     : scheme.onSurface,
                               ),
                             ),
+                            if (jadeSlipNeedsHumanConfirmation(
+                                item.actedByRole, item.humanConfirmed))
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: SlipSignatureBadge(
+                                  key: slipSignatureBadgeKeyFor(
+                                      'item-${item.id}'),
+                                ),
+                              ),
                             if (item.assigneeAgentName.isNotEmpty)
                               Text(
                                 l10n.jadeSlip_itemAssignee(
@@ -2827,15 +2540,16 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                               ),
                             if (item.returnReason.isNotEmpty)
                               Text(
-                                '${l10n.jadeSlip_returnItem}：${item.returnReason}',
+                                l10n.jadeSlip_returnReason(item.returnReason),
                                 style: theme.textTheme.bodySmall?.copyWith(
                                   color: scheme.error,
                                 ),
                               ),
-                            _ContractDetails(
+                            SlipContractDetails(
                               item: item,
                               onOpenChild: widget.onSplitChild,
                               onSplitGap: widget.onGap,
+                              showSubmission: false,
                             ),
                             for (final ref in item.evidence)
                               GestureDetector(
@@ -2876,6 +2590,10 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                   if (v == 'accept') widget.onAccept?.call();
                   if (v == 'return') widget.onReturn?.call();
                   if (v == 'evidence') widget.onEvidence?.call();
+                  if (v == 'confirm_acceptance') {
+                    widget.onConfirmAcceptance?.call();
+                  }
+                  if (v == 'cancel') widget.onCancel?.call();
                   if (v == 'split') widget.onSplit?.call();
                   if (v == 'edit') _beginEdit();
                   if (v == 'delete') widget.onDelete();
@@ -2899,6 +2617,17 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                     value: 'evidence',
                     child: Text(l10n.jadeSlip_addEvidence),
                   ),
+                  if (item.acceptance != null &&
+                      !item.acceptance!.isConfirmed)
+                    PopupMenuItem(
+                      value: 'confirm_acceptance',
+                      child: Text(l10n.jadeSlip_confirmAcceptance),
+                    ),
+                  if (item.state != JadeSlipItemState.cancelled)
+                    PopupMenuItem(
+                      value: 'cancel',
+                      child: Text(l10n.jadeSlip_cancelItem),
+                    ),
                   PopupMenuItem(
                     value: 'split',
                     child: Text(
@@ -3045,221 +2774,6 @@ class _AddItemRow extends StatelessWidget {
   }
 }
 
-class _CommentRow extends StatelessWidget {
-  const _CommentRow({required this.comment, this.itemLabel, this.onDelete});
-
-  final JadeSlipComment comment;
-  final String? itemLabel;
-
-  /// 只允许删自己写的评论，避免误删 Agent 的过程记录。
-  final VoidCallback? onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final l10n = AppLocalizations.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.comment_outlined,
-              size: 18, color: scheme.onSurfaceVariant),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (itemLabel != null && itemLabel!.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 2),
-                    child: Text(
-                      itemLabel!,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: scheme.primary,
-                      ),
-                    ),
-                  ),
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        comment.displayName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    if (comment.createdAt > 0) ...[
-                      const SizedBox(width: 6),
-                      Text(
-                        _fmtStamp(comment.createdAt),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  comment.text,
-                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.4),
-                ),
-              ],
-            ),
-          ),
-          if (onDelete != null)
-            IconButton(
-              tooltip: l10n.common_delete,
-              visualDensity: VisualDensity.compact,
-              iconSize: 18,
-              onPressed: onDelete,
-              icon: Icon(Icons.close, color: scheme.onSurfaceVariant),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _AttachmentRow extends StatelessWidget {
-  const _AttachmentRow({
-    required this.attachment,
-    required this.onOpen,
-    required this.onDelete,
-  });
-
-  final JadeSlipAttachment attachment;
-  final VoidCallback onOpen;
-  final VoidCallback onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final l10n = AppLocalizations.of(context);
-    final size =
-        attachment.sizeBytes > 0 ? fmtStorageBytes(attachment.sizeBytes) : null;
-    return Dismissible(
-      key: ValueKey('att-${attachment.id}'),
-      direction: DismissDirection.endToStart,
-      confirmDismiss: (_) => showConfirmDialog(
-        context,
-        title: l10n.jadeSlip_deleteAttachmentTitle,
-        message: l10n.jadeSlip_deleteAttachmentBody,
-        confirmLabel: l10n.common_delete,
-      ),
-      onDismissed: (_) => onDelete(),
-      background: Container(
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.only(right: 16),
-        decoration: BoxDecoration(
-          color: scheme.errorContainer,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Icon(Icons.delete_outline, color: scheme.onErrorContainer),
-      ),
-      child: InkWell(
-        onTap: onOpen,
-        borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            children: [
-              Icon(Icons.attach_file, size: 20, color: scheme.onSurfaceVariant),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      attachment.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyLarge,
-                    ),
-                    if (size != null)
-                      Text(
-                        size,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              IconButton(
-                tooltip: l10n.common_delete,
-                visualDensity: VisualDensity.compact,
-                iconSize: 18,
-                onPressed: onDelete,
-                icon: Icon(Icons.close, color: scheme.onSurfaceVariant),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _AddAttachmentRow extends StatelessWidget {
-  const _AddAttachmentRow({
-    required this.hint,
-    required this.localLabel,
-    required this.storeLabel,
-    required this.enabled,
-    required this.onLocal,
-    required this.onStore,
-  });
-
-  final String hint;
-  final String localLabel;
-  final String storeLabel;
-  final bool enabled;
-  final VoidCallback onLocal;
-  final VoidCallback onStore;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return PopupMenuButton<String>(
-      enabled: enabled,
-      tooltip: hint,
-      onSelected: (v) {
-        if (v == 'local') onLocal();
-        if (v == 'store') onStore();
-      },
-      itemBuilder: (ctx) => [
-        PopupMenuItem(value: 'local', child: Text(localLabel)),
-        PopupMenuItem(value: 'store', child: Text(storeLabel)),
-      ],
-      child: Padding(
-        padding: const EdgeInsets.only(top: 4),
-        child: Row(
-          children: [
-            Icon(Icons.add, size: 20, color: scheme.onSurfaceVariant),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                hint,
-                style: theme.textTheme.bodyLarge?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 String _fmtDateTime(int ms) {
   final d = DateTime.fromMillisecondsSinceEpoch(ms).toLocal();
   final hh = d.hour.toString().padLeft(2, '0');
@@ -3268,70 +2782,7 @@ String _fmtDateTime(int ms) {
       '${d.day.toString().padLeft(2, '0')} $hh:$mm';
 }
 
-class _EventGroup {
-  _EventGroup(this.event, this.label);
-  final JadeSlipEvent event;
-  final String label;
-  int count = 1;
-}
-
-/// 按 (kind, 文案) 全局合并，不要求相邻：同一份证据挂到 6 项上会留 6 条
-/// 相同事件，中间夹着别的 item 的事件，只合并相邻是折不掉它们的。
-List<_EventGroup> _groupEvents(List<JadeSlipEvent> events) {
-  final groups = <_EventGroup>[];
-  final byKey = <String, _EventGroup>{};
-  for (final event in events) {
-    final label = _eventLabel(event);
-    final key = '${event.kind}\u0000$label';
-    final existing = byKey[key];
-    if (existing != null) {
-      existing.count++;
-    } else {
-      final group = _EventGroup(event, label);
-      byKey[key] = group;
-      groups.add(group);
-    }
-  }
-  return groups;
-}
-
-String _eventLabel(JadeSlipEvent event) {
-  if (event.kind != 'evidence') return event.text;
-  final uri = event.text.replaceFirst('附上证据 ', '').trim();
-  if (uri.isEmpty) return event.text;
-  final name = _evidenceName(uri);
-  return name == uri ? event.text : '附上证据 $name';
-}
-
-String _evidenceName(String ref) {
-  try {
-    return Uri.decodeComponent(Uri.parse(ref).pathSegments.last);
-  } catch (_) {
-    return ref;
-  }
-}
-
-String _commentItemLabel(JadeSlip slip, JadeSlipComment comment) {
-  if (comment.itemIds.length > 1) return '${comment.itemIds.length} 项';
-  final id = comment.itemId;
-  if (id.isEmpty) return '';
-  for (final item in slip.items) {
-    if (item.id == id) {
-      final text = item.text.trim();
-      return text.length > 18 ? '${text.substring(0, 18)}…' : text;
-    }
-  }
-  return '';
-}
-
 String _fmtDay(int ms) {
   final d = DateTime.fromMillisecondsSinceEpoch(ms).toLocal();
   return '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-}
-
-String _fmtStamp(int ms) {
-  final d = DateTime.fromMillisecondsSinceEpoch(ms).toLocal();
-  final hh = d.hour.toString().padLeft(2, '0');
-  final mm = d.minute.toString().padLeft(2, '0');
-  return '${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')} $hh:$mm';
 }

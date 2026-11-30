@@ -20362,6 +20362,445 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'已拒绝'**
   String get miniapp_permissionDenied;
+
+  /// No description provided for @jadeSlip_contractSummary.
+  ///
+  /// In zh, this message translates to:
+  /// **'契约 v{version} · {decisions} 条决定 · {handoffs} 次交接 · {deliverables} 份产物'**
+  String jadeSlip_contractSummary(
+      int version, int decisions, int handoffs, int deliverables);
+
+  /// No description provided for @jadeSlip_contractDetails.
+  ///
+  /// In zh, this message translates to:
+  /// **'契约与审计详情'**
+  String get jadeSlip_contractDetails;
+
+  /// No description provided for @jadeSlip_decisions.
+  ///
+  /// In zh, this message translates to:
+  /// **'决定'**
+  String get jadeSlip_decisions;
+
+  /// No description provided for @jadeSlip_addDecision.
+  ///
+  /// In zh, this message translates to:
+  /// **'+ 添加决定'**
+  String get jadeSlip_addDecision;
+
+  /// No description provided for @jadeSlip_decisionTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'添加决定'**
+  String get jadeSlip_decisionTitle;
+
+  /// No description provided for @jadeSlip_decisionHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'写下这条决定…'**
+  String get jadeSlip_decisionHint;
+
+  /// No description provided for @jadeSlip_noDecisions.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂无决定'**
+  String get jadeSlip_noDecisions;
+
+  /// No description provided for @jadeSlip_decisionItems.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 项'**
+  String jadeSlip_decisionItems(int count);
+
+  /// No description provided for @jadeSlip_inputs.
+  ///
+  /// In zh, this message translates to:
+  /// **'输入'**
+  String get jadeSlip_inputs;
+
+  /// No description provided for @jadeSlip_noInputs.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂无输入'**
+  String get jadeSlip_noInputs;
+
+  /// No description provided for @jadeSlip_inputVersion.
+  ///
+  /// In zh, this message translates to:
+  /// **'v{version}'**
+  String jadeSlip_inputVersion(int version);
+
+  /// No description provided for @jadeSlip_inputFrom.
+  ///
+  /// In zh, this message translates to:
+  /// **'来自 {id}'**
+  String jadeSlip_inputFrom(String id);
+
+  /// No description provided for @jadeSlip_deliverables.
+  ///
+  /// In zh, this message translates to:
+  /// **'产物约定'**
+  String get jadeSlip_deliverables;
+
+  /// No description provided for @jadeSlip_noDeliverables.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂无产物约定'**
+  String get jadeSlip_noDeliverables;
+
+  /// No description provided for @jadeSlip_deliverableDoc.
+  ///
+  /// In zh, this message translates to:
+  /// **'文档'**
+  String get jadeSlip_deliverableDoc;
+
+  /// No description provided for @jadeSlip_deliverableCode.
+  ///
+  /// In zh, this message translates to:
+  /// **'代码'**
+  String get jadeSlip_deliverableCode;
+
+  /// No description provided for @jadeSlip_deliverableArtifact.
+  ///
+  /// In zh, this message translates to:
+  /// **'产物'**
+  String get jadeSlip_deliverableArtifact;
+
+  /// No description provided for @jadeSlip_deliverableOther.
+  ///
+  /// In zh, this message translates to:
+  /// **'其他'**
+  String get jadeSlip_deliverableOther;
+
+  /// No description provided for @jadeSlip_deliverableRequired.
+  ///
+  /// In zh, this message translates to:
+  /// **'必交'**
+  String get jadeSlip_deliverableRequired;
+
+  /// No description provided for @jadeSlip_handoffs.
+  ///
+  /// In zh, this message translates to:
+  /// **'交接'**
+  String get jadeSlip_handoffs;
+
+  /// No description provided for @jadeSlip_handoffCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 次交接'**
+  String jadeSlip_handoffCount(int count);
+
+  /// No description provided for @jadeSlip_noHandoffs.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂无交接'**
+  String get jadeSlip_noHandoffs;
+
+  /// No description provided for @jadeSlip_wakePending.
+  ///
+  /// In zh, this message translates to:
+  /// **'待唤醒'**
+  String get jadeSlip_wakePending;
+
+  /// No description provided for @jadeSlip_wakeSent.
+  ///
+  /// In zh, this message translates to:
+  /// **'已唤醒'**
+  String get jadeSlip_wakeSent;
+
+  /// No description provided for @jadeSlip_wakeFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'唤醒失败'**
+  String get jadeSlip_wakeFailed;
+
+  /// No description provided for @jadeSlip_wakeSkipped.
+  ///
+  /// In zh, this message translates to:
+  /// **'跳过唤醒'**
+  String get jadeSlip_wakeSkipped;
+
+  /// No description provided for @jadeSlip_wakeNone.
+  ///
+  /// In zh, this message translates to:
+  /// **'未记录'**
+  String get jadeSlip_wakeNone;
+
+  /// No description provided for @jadeSlip_unknownActor.
+  ///
+  /// In zh, this message translates to:
+  /// **'未知执行者'**
+  String get jadeSlip_unknownActor;
+
+  /// No description provided for @jadeSlip_handoffNote.
+  ///
+  /// In zh, this message translates to:
+  /// **'备注：{note}'**
+  String jadeSlip_handoffNote(String note);
+
+  /// No description provided for @jadeSlip_handoffItem.
+  ///
+  /// In zh, this message translates to:
+  /// **'事项：{item}'**
+  String jadeSlip_handoffItem(String item);
+
+  /// No description provided for @jadeSlip_openHandoffSession.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开交接会话'**
+  String get jadeSlip_openHandoffSession;
+
+  /// No description provided for @jadeSlip_eventEvidence.
+  ///
+  /// In zh, this message translates to:
+  /// **'附上证据 {name}'**
+  String jadeSlip_eventEvidence(String name);
+
+  /// No description provided for @jadeSlip_noEvents.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂无动态'**
+  String get jadeSlip_noEvents;
+
+  /// No description provided for @jadeSlip_rev.
+  ///
+  /// In zh, this message translates to:
+  /// **'r{rev}'**
+  String jadeSlip_rev(int rev);
+
+  /// No description provided for @jadeSlip_contractVersion.
+  ///
+  /// In zh, this message translates to:
+  /// **'契约 v{version}'**
+  String jadeSlip_contractVersion(int version);
+
+  /// No description provided for @jadeSlip_submissionContractUnknown.
+  ///
+  /// In zh, this message translates to:
+  /// **'契约版本未记录'**
+  String get jadeSlip_submissionContractUnknown;
+
+  /// No description provided for @jadeSlip_sheProxyPending.
+  ///
+  /// In zh, this message translates to:
+  /// **'She 代记（待确认）'**
+  String get jadeSlip_sheProxyPending;
+
+  /// No description provided for @jadeSlip_reviewSection.
+  ///
+  /// In zh, this message translates to:
+  /// **'待办审核'**
+  String get jadeSlip_reviewSection;
+
+  /// No description provided for @jadeSlip_reviewCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 项待验收'**
+  String jadeSlip_reviewCount(int count);
+
+  /// No description provided for @jadeSlip_reviewAccept.
+  ///
+  /// In zh, this message translates to:
+  /// **'验收通过'**
+  String get jadeSlip_reviewAccept;
+
+  /// No description provided for @jadeSlip_reviewReturn.
+  ///
+  /// In zh, this message translates to:
+  /// **'退回修改'**
+  String get jadeSlip_reviewReturn;
+
+  /// No description provided for @jadeSlip_reviewPendingAcceptance.
+  ///
+  /// In zh, this message translates to:
+  /// **'验收标准待确认：{text}'**
+  String jadeSlip_reviewPendingAcceptance(String text);
+
+  /// No description provided for @jadeSlip_reviewSheProxy.
+  ///
+  /// In zh, this message translates to:
+  /// **'She 代记事项：{text}'**
+  String jadeSlip_reviewSheProxy(String text);
+
+  /// No description provided for @jadeSlip_confirmAcceptance.
+  ///
+  /// In zh, this message translates to:
+  /// **'确认验收标准'**
+  String get jadeSlip_confirmAcceptance;
+
+  /// No description provided for @jadeSlip_acceptancePending.
+  ///
+  /// In zh, this message translates to:
+  /// **'验收标准待确认'**
+  String get jadeSlip_acceptancePending;
+
+  /// No description provided for @jadeSlip_currentConclusion.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前结论'**
+  String get jadeSlip_currentConclusion;
+
+  /// No description provided for @jadeSlip_addConclusion.
+  ///
+  /// In zh, this message translates to:
+  /// **'+ 添加当前结论'**
+  String get jadeSlip_addConclusion;
+
+  /// No description provided for @jadeSlip_conclusionTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'编辑当前结论'**
+  String get jadeSlip_conclusionTitle;
+
+  /// No description provided for @jadeSlip_conclusionHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'写下当前结论…'**
+  String get jadeSlip_conclusionHint;
+
+  /// No description provided for @jadeSlip_conclusionMeta.
+  ///
+  /// In zh, this message translates to:
+  /// **'{by} · {stamp}'**
+  String jadeSlip_conclusionMeta(String by, String stamp);
+
+  /// No description provided for @jadeSlip_conclusionEvidence.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 份证据'**
+  String jadeSlip_conclusionEvidence(int count);
+
+  /// No description provided for @jadeSlip_expiredContract.
+  ///
+  /// In zh, this message translates to:
+  /// **'基于旧版契约 v{oldVersion} 提交，当前契约 v{currentVersion}'**
+  String jadeSlip_expiredContract(int oldVersion, int currentVersion);
+
+  /// No description provided for @jadeSlip_acceptanceCriteria.
+  ///
+  /// In zh, this message translates to:
+  /// **'验收标准'**
+  String get jadeSlip_acceptanceCriteria;
+
+  /// No description provided for @jadeSlip_submissionSummary.
+  ///
+  /// In zh, this message translates to:
+  /// **'本次提交'**
+  String get jadeSlip_submissionSummary;
+
+  /// No description provided for @jadeSlip_submissionLine.
+  ///
+  /// In zh, this message translates to:
+  /// **'r{rev}：{summary}'**
+  String jadeSlip_submissionLine(int rev, String summary);
+
+  /// No description provided for @jadeSlip_verifyLine.
+  ///
+  /// In zh, this message translates to:
+  /// **'验证：{value}'**
+  String jadeSlip_verifyLine(String value);
+
+  /// No description provided for @jadeSlip_changedLine.
+  ///
+  /// In zh, this message translates to:
+  /// **'改动：{value}'**
+  String jadeSlip_changedLine(String value);
+
+  /// No description provided for @jadeSlip_codeLine.
+  ///
+  /// In zh, this message translates to:
+  /// **'代码：{value}'**
+  String jadeSlip_codeLine(String value);
+
+  /// No description provided for @jadeSlip_gapsLine.
+  ///
+  /// In zh, this message translates to:
+  /// **'缺口：{value}'**
+  String jadeSlip_gapsLine(String value);
+
+  /// No description provided for @jadeSlip_acceptanceCriteriaLine.
+  ///
+  /// In zh, this message translates to:
+  /// **'验收标准：{value}'**
+  String jadeSlip_acceptanceCriteriaLine(String value);
+
+  /// No description provided for @jadeSlip_acceptanceUnconfirmed.
+  ///
+  /// In zh, this message translates to:
+  /// **'（待确认）'**
+  String get jadeSlip_acceptanceUnconfirmed;
+
+  /// No description provided for @jadeSlip_cancelledReason.
+  ///
+  /// In zh, this message translates to:
+  /// **'已取消：{reason}'**
+  String jadeSlip_cancelledReason(String reason);
+
+  /// No description provided for @jadeSlip_gapLine.
+  ///
+  /// In zh, this message translates to:
+  /// **'未做：{gap}'**
+  String jadeSlip_gapLine(String gap);
+
+  /// No description provided for @jadeSlip_childShort.
+  ///
+  /// In zh, this message translates to:
+  /// **'子简'**
+  String get jadeSlip_childShort;
+
+  /// No description provided for @jadeSlip_gapToChild.
+  ///
+  /// In zh, this message translates to:
+  /// **'转子简'**
+  String get jadeSlip_gapToChild;
+
+  /// No description provided for @jadeSlip_submissionEvidence.
+  ///
+  /// In zh, this message translates to:
+  /// **'证据'**
+  String get jadeSlip_submissionEvidence;
+
+  /// No description provided for @jadeSlip_noSubmission.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂无提交快照'**
+  String get jadeSlip_noSubmission;
+
+  /// No description provided for @jadeSlip_revTabs.
+  ///
+  /// In zh, this message translates to:
+  /// **'历史提交'**
+  String get jadeSlip_revTabs;
+
+  /// No description provided for @jadeSlip_cancelItem.
+  ///
+  /// In zh, this message translates to:
+  /// **'取消此项（填原因）'**
+  String get jadeSlip_cancelItem;
+
+  /// No description provided for @jadeSlip_cancelItemTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'取消此项'**
+  String get jadeSlip_cancelItemTitle;
+
+  /// No description provided for @jadeSlip_cancelItemHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'填写取消原因…'**
+  String get jadeSlip_cancelItemHint;
+
+  /// No description provided for @jadeSlip_commentItems.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 项'**
+  String jadeSlip_commentItems(int count);
+
+  /// No description provided for @jadeSlip_returnReason.
+  ///
+  /// In zh, this message translates to:
+  /// **'退回：{reason}'**
+  String jadeSlip_returnReason(String reason);
 }
 
 class _AppLocalizationsDelegate

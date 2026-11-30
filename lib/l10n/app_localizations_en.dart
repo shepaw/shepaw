@@ -11656,4 +11656,278 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get miniapp_permissionDenied => 'Denied';
+
+  @override
+  String jadeSlip_contractSummary(
+      int version, int decisions, int handoffs, int deliverables) {
+    return 'Contract v$version · $decisions decisions · $handoffs handoffs · $deliverables deliverables';
+  }
+
+  @override
+  String get jadeSlip_contractDetails => 'Contract & audit';
+
+  @override
+  String get jadeSlip_decisions => 'Decisions';
+
+  @override
+  String get jadeSlip_addDecision => '+ Add decision';
+
+  @override
+  String get jadeSlip_decisionTitle => 'Add decision';
+
+  @override
+  String get jadeSlip_decisionHint => 'Describe this decision…';
+
+  @override
+  String get jadeSlip_noDecisions => 'No decisions yet';
+
+  @override
+  String jadeSlip_decisionItems(int count) {
+    return '$count items';
+  }
+
+  @override
+  String get jadeSlip_inputs => 'Inputs';
+
+  @override
+  String get jadeSlip_noInputs => 'No inputs';
+
+  @override
+  String jadeSlip_inputVersion(int version) {
+    return 'v$version';
+  }
+
+  @override
+  String jadeSlip_inputFrom(String id) {
+    return 'From $id';
+  }
+
+  @override
+  String get jadeSlip_deliverables => 'Deliverables';
+
+  @override
+  String get jadeSlip_noDeliverables => 'No deliverables';
+
+  @override
+  String get jadeSlip_deliverableDoc => 'Doc';
+
+  @override
+  String get jadeSlip_deliverableCode => 'Code';
+
+  @override
+  String get jadeSlip_deliverableArtifact => 'Artifact';
+
+  @override
+  String get jadeSlip_deliverableOther => 'Other';
+
+  @override
+  String get jadeSlip_deliverableRequired => 'Required';
+
+  @override
+  String get jadeSlip_handoffs => 'Handoffs';
+
+  @override
+  String jadeSlip_handoffCount(int count) {
+    return '$count handoffs';
+  }
+
+  @override
+  String get jadeSlip_noHandoffs => 'No handoffs';
+
+  @override
+  String get jadeSlip_wakePending => 'Wake pending';
+
+  @override
+  String get jadeSlip_wakeSent => 'Wake sent';
+
+  @override
+  String get jadeSlip_wakeFailed => 'Wake failed';
+
+  @override
+  String get jadeSlip_wakeSkipped => 'Wake skipped';
+
+  @override
+  String get jadeSlip_wakeNone => 'No wake record';
+
+  @override
+  String get jadeSlip_unknownActor => 'Unknown actor';
+
+  @override
+  String jadeSlip_handoffNote(String note) {
+    return 'Note: $note';
+  }
+
+  @override
+  String jadeSlip_handoffItem(String item) {
+    return 'Item: $item';
+  }
+
+  @override
+  String get jadeSlip_openHandoffSession => 'Open handoff session';
+
+  @override
+  String jadeSlip_eventEvidence(String name) {
+    return 'Attached evidence $name';
+  }
+
+  @override
+  String get jadeSlip_noEvents => 'No activity';
+
+  @override
+  String jadeSlip_rev(int rev) {
+    return 'r$rev';
+  }
+
+  @override
+  String jadeSlip_contractVersion(int version) {
+    return 'Contract v$version';
+  }
+
+  @override
+  String get jadeSlip_submissionContractUnknown =>
+      'Contract version not recorded';
+
+  @override
+  String get jadeSlip_sheProxyPending => 'She proxy (needs confirmation)';
+
+  @override
+  String get jadeSlip_reviewSection => 'Review';
+
+  @override
+  String jadeSlip_reviewCount(int count) {
+    return '$count awaiting review';
+  }
+
+  @override
+  String get jadeSlip_reviewAccept => 'Accept';
+
+  @override
+  String get jadeSlip_reviewReturn => 'Return for changes';
+
+  @override
+  String jadeSlip_reviewPendingAcceptance(String text) {
+    return 'Acceptance pending: $text';
+  }
+
+  @override
+  String jadeSlip_reviewSheProxy(String text) {
+    return 'She-proxy item: $text';
+  }
+
+  @override
+  String get jadeSlip_confirmAcceptance => 'Confirm acceptance criteria';
+
+  @override
+  String get jadeSlip_acceptancePending =>
+      'Acceptance criteria needs confirmation';
+
+  @override
+  String get jadeSlip_currentConclusion => 'Current conclusion';
+
+  @override
+  String get jadeSlip_addConclusion => '+ Add current conclusion';
+
+  @override
+  String get jadeSlip_conclusionTitle => 'Edit current conclusion';
+
+  @override
+  String get jadeSlip_conclusionHint => 'Describe the current conclusion…';
+
+  @override
+  String jadeSlip_conclusionMeta(String by, String stamp) {
+    return '$by · $stamp';
+  }
+
+  @override
+  String jadeSlip_conclusionEvidence(int count) {
+    return '$count evidence refs';
+  }
+
+  @override
+  String jadeSlip_expiredContract(int oldVersion, int currentVersion) {
+    return 'Submitted against contract v$oldVersion; current contract v$currentVersion';
+  }
+
+  @override
+  String get jadeSlip_acceptanceCriteria => 'Acceptance criteria';
+
+  @override
+  String get jadeSlip_submissionSummary => 'Submission';
+
+  @override
+  String jadeSlip_submissionLine(int rev, String summary) {
+    return 'r$rev: $summary';
+  }
+
+  @override
+  String jadeSlip_verifyLine(String value) {
+    return 'Verify: $value';
+  }
+
+  @override
+  String jadeSlip_changedLine(String value) {
+    return 'Changed: $value';
+  }
+
+  @override
+  String jadeSlip_codeLine(String value) {
+    return 'Code: $value';
+  }
+
+  @override
+  String jadeSlip_gapsLine(String value) {
+    return 'Gaps: $value';
+  }
+
+  @override
+  String jadeSlip_acceptanceCriteriaLine(String value) {
+    return 'Acceptance: $value';
+  }
+
+  @override
+  String get jadeSlip_acceptanceUnconfirmed => ' (unconfirmed)';
+
+  @override
+  String jadeSlip_cancelledReason(String reason) {
+    return 'Cancelled: $reason';
+  }
+
+  @override
+  String jadeSlip_gapLine(String gap) {
+    return 'Gap: $gap';
+  }
+
+  @override
+  String get jadeSlip_childShort => 'Child';
+
+  @override
+  String get jadeSlip_gapToChild => 'Create child slip';
+
+  @override
+  String get jadeSlip_submissionEvidence => 'Evidence';
+
+  @override
+  String get jadeSlip_noSubmission => 'No submission snapshot';
+
+  @override
+  String get jadeSlip_revTabs => 'Submission history';
+
+  @override
+  String get jadeSlip_cancelItem => 'Cancel item (with reason)';
+
+  @override
+  String get jadeSlip_cancelItemTitle => 'Cancel item';
+
+  @override
+  String get jadeSlip_cancelItemHint => 'Reason for cancelling…';
+
+  @override
+  String jadeSlip_commentItems(int count) {
+    return '$count items';
+  }
+
+  @override
+  String jadeSlip_returnReason(String reason) {
+    return 'Returned: $reason';
+  }
 }

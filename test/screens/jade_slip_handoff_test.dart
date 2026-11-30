@@ -107,6 +107,12 @@ void main() {
     await tester.runAsync(() async {
       await pumpEditor(tester, await seedSlip());
 
+      // 首屏收薄后清单区在审核区下方，先滚到清单项再找它右侧的菜单。
+      final listView = find.byType(ListView);
+      for (var i = 0; i < 6 && find.text('还没做的').evaluate().isEmpty; i++) {
+        await tester.drag(listView, const Offset(0, -300));
+        await settle(tester);
+      }
       await tester.tap(find.byIcon(Icons.more_vert).first);
       await pumpAnim(tester);
 
