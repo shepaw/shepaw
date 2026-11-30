@@ -18,3 +18,11 @@ cd /Users/edenzou/workspace/shepaw/shepaw
 所以在外层开 worktree 时它的行为取决于外层配置；改 App 代码就直接在这里开。
 
 确实要在主树改：设 `SHEPAW_MAIN_TREE_OK=1`。`.claude/` 和 `CLAUDE.md`/`AGENTS.md` 是豁免的。
+
+## worktree 里跑 App
+
+在 worktree 根目录联调时，用 `SHEPAW_BIN` 指定本机 Hub 二进制；只测 App 与测 CLI worktree 里改过的主机，路径不同。约定与示例见外层仓库 [`../AGENTS.md` 的「worktree 里本地跑 App / 主机」](../AGENTS.md)。
+
+```bash
+export SHEPAW_BIN="$HOME/workspace/shepaw/shepaw-cli/target/debug/shepaw" && flutter run -d macos
+```
