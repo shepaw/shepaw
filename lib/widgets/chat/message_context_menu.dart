@@ -10,6 +10,8 @@ import '../../services/error_handler_service.dart';
 import '../../services/diagnostic_context.dart';
 import '../../services/diagnostic_bundle_service.dart';
 import '../../services/diagnostic_log_service.dart';
+import '../jade_slip_quick_create/jade_slip_quick_create_seed.dart';
+import '../jade_slip_quick_create/quick_create_strings.dart';
 
 /// A single action in the message floating context menu.
 class MessageMenuAction {
@@ -52,6 +54,7 @@ OverlayEntry showMessageContextMenu(
   VoidCallback? onDismiss,
   void Function(Rect panelRect)? onPanelBoundsChanged,
   SelectedContent? Function()? getSelectedContent,
+  JadeSlipConvertRequest? onConvertToJadeSlip,
 }) {
   final menuL10n = AppLocalizations.of(context);
   final distillInstruction = onDistillInstruction;
@@ -144,6 +147,22 @@ OverlayEntry showMessageContextMenu(
       label: menuL10n.settings_diagBundle,
       onTap: () => closeMenu(afterClose: () {
         unawaited(packageDiagnostics());
+      }),
+    ),
+    MessageMenuAction(
+      label: qc('convertToSlip'),
+      onTap: () => closeMenu(afterClose: () {
+        final selected = getSelectedContent?.call()?.plainText;
+        final text = (selected == null || selected.trim().isEmpty)
+            ? resolveMessageCopyText(message.content, null)
+            : selected;
+        onConvertToJadeSlip?.call(JadeSlipQuickCreateSeed(
+          rawText: text,
+          attachmentUris: jadeSlipAttachmentUrisFromMetadata(
+            message.metadata,
+          ),
+          sourceChannelId: channelId ?? message.channelId ?? '',
+        ));
       }),
     ),
     if (!message.from.isUser || isGroupMode)

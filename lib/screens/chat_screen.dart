@@ -58,6 +58,9 @@ import '../widgets/chat/add_group_member_panel.dart';
 import '../widgets/chat/copy_to_agent_picker.dart';
 import '../widgets/avatar_image.dart';
 import '../widgets/voice_record_overlay.dart';
+import '../widgets/jade_slip_quick_create/quick_create_actions.dart';
+import '../widgets/jade_slip_quick_create/jade_slip_quick_create_seed.dart';
+import '../widgets/jade_slip_quick_create/quick_create_strings.dart';
 import 'agent_detail/agent_detail_screen.dart';
 import 'agent_detail/agent_edit_screen.dart';
 import 'group_detail_screen.dart';
@@ -2590,6 +2593,42 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
+  /// 抽屉底部「将当前讨论转为玉简」：最近 ~12 条消息只作背景资料，附件
+  /// 与来源会话原样带进快速发起弹层。不新建看板、不额外请求主机。
+  void _convertCurrentDiscussionToJadeSlip() {
+    final all = _controller.messages;
+    final recent = all.length > 12 ? all.sublist(all.length - 12) : all;
+    final contextMessages = <String>[
+      for (final m in recent)
+        if (m.content.trim().isNotEmpty)
+          '${m.from.name.trim().isEmpty ? m.from.id : m.from.name.trim()}：${m.content.trim()}',
+    ];
+    final attachmentUris = <String>{
+      for (final m in recent)
+        ...jadeSlipAttachmentUrisFromMetadata(m.metadata),
+    }.toList();
+    var rawText = '';
+    for (final m in recent.reversed) {
+      if (m.from.isUser && m.content.trim().isNotEmpty) {
+        rawText = m.content.trim();
+        break;
+      }
+    }
+    if (rawText.isEmpty && contextMessages.isNotEmpty) {
+      rawText = contextMessages.last;
+    }
+    unawaited(showJadeSlipQuickCreate(
+      context,
+      seed: JadeSlipQuickCreateSeed(
+        rawText: rawText,
+        contextMessages: contextMessages,
+        attachmentUris: attachmentUris,
+        sourceChannelId:
+            _controller.currentChannelId ?? widget.channelId ?? '',
+      ),
+    ));
+  }
+
   /// 构造会话菜单面板内容（抽屉与固定面板共用）。
   ///
   /// [sessions] 由调用方装载（抽屉先给缓存、再由 [_openSessionDrawer] 拉到的
@@ -2638,6 +2677,11 @@ class _ChatScreenState extends State<ChatScreen>
                 label: l10n.chat_editGroupInfo,
                 onTap: _editGroupInfo,
               ),
+              ChatDrawerAction(
+                icon: Icons.assignment_turned_in_outlined,
+                label: qc('convertDiscussion'),
+                onTap: _convertCurrentDiscussionToJadeSlip,
+              ),
             ],
             pinned: pinned,
             onPinToggle: onPinToggle,
@@ -2663,6 +2707,11 @@ class _ChatScreenState extends State<ChatScreen>
                 icon: Icons.inventory_2_outlined,
                 label: l10n.chat_storageSpace,
                 onTap: _navigateToStorageSpace,
+              ),
+              ChatDrawerAction(
+                icon: Icons.assignment_turned_in_outlined,
+                label: qc('convertDiscussion'),
+                onTap: _convertCurrentDiscussionToJadeSlip,
               ),
             ],
             pinned: pinned,

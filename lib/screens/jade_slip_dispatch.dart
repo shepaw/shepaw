@@ -29,6 +29,34 @@ enum JadeSlipSessionTarget {
   specific,
 }
 
+/// 快速发起用的一次确认默认：已记来源会话就复用，否则新开一条任务会话。
+/// 与派发弹层收起态共用这两个纯函数，避免两处默认漂移。
+JadeSlipSessionTarget defaultJadeSlipSessionTarget(JadeSlip slip) =>
+    slip.sourceChannelId.trim().isEmpty
+        ? JadeSlipSessionTarget.fresh
+        : JadeSlipSessionTarget.specific;
+
+String? defaultJadeSlipSessionChannelId(JadeSlip slip) =>
+    slip.sourceChannelId.trim().isEmpty ? null : slip.sourceChannelId.trim();
+
+/// 玉简已指派 Agent 时，派发弹层默认只显示一行会话摘要；首次复杂派发由
+/// 快速发起流程直接走 [dispatchJadeSlipWithDefaultSession]，不再二次确认。
+bool jadeSlipShouldCollapseSessions(JadeSlip slip) =>
+    slip.assigneeAgentId.trim().isNotEmpty;
+
+/// 快速发起「创建并派发」：不弹会话选择弹层，用收起态默认值一次发车。
+/// 原有 [dispatchJadeSlip] 的三种会话落点逻辑一字未改。
+Future<bool> dispatchJadeSlipWithDefaultSession(
+  BuildContext context,
+  JadeSlip slip,
+) =>
+    dispatchJadeSlip(
+      context,
+      slip,
+      sessionTarget: defaultJadeSlipSessionTarget(slip),
+      channelId: defaultJadeSlipSessionChannelId(slip),
+    );
+
 /// 打开与 Agent 的会话并把玉简任务发出去。返回是否已派发。
 ///
 /// 任务直接发送，不是预填草稿——用户已经在确认弹层点过一次了。只有连

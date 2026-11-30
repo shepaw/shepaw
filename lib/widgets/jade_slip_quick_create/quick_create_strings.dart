@@ -1,0 +1,50 @@
+// TODO(l10n): these are the PR6 user-visible strings. Agent B owns the arb /
+// generated localizations in this worktree, so they live in one const map here
+// until their l10n changes land. Migrate them to AppLocalizations afterwards
+// and delete this map. Keep this list small — labels that already exist in
+// AppLocalizations (cancel / create / run / session labels) still use l10n.
+const Map<String, String> kQuickCreateStrings = <String, String>{
+  'intentStep': '说意图',
+  'confirmStep': '5 秒确认发车',
+  'intentHint': '说说你想做什么、有什么要求…',
+  'aiDraft': 'AI 整理成玉简',
+  'blankSlip': '直接建空白玉简',
+  'blankForm': '切到空白表单',
+  'pickFromPouch': '从储物袋选附件',
+  'attachmentCount': '已带附件',
+  'skipDraft': '跳过整理',
+  'degradedNotice': '主机未返回草稿，已用本地规则整理',
+  'emptyIntent': '先写一句想做什么',
+  'createAndDispatch': '创建并派发',
+  'saveDraftOnly': '仅保存草稿',
+  'titleLabel': '标题',
+  'goalLabel': '目标',
+  'constraintsLabel': '约束',
+  'doneWhenLabel': '完成标准',
+  'checklistLabel': '清单',
+  'deliverablesLabel': '交付物',
+  'executorLabel': '建议执行者',
+  'none': '未指定',
+  'editDialogTitle': '轻改一下',
+  'editDialogHint': '改完点保存',
+  'save': '保存',
+  'cancel': '取消',
+  'back': '返回',
+  'errorPrefix': '创建失败',
+  'convertToSlip': '转为玉简',
+  'convertDiscussion': '将当前讨论转为玉简',
+  'reviewFilter': '待验收',
+  'agentFilter': '归属 Agent',
+  'agentFilterAll': '全部 Agent',
+  'agentFilterUnassigned': '未指派',
+  'badgeReview': '待验收',
+  'badgeBlocked': '阻塞',
+  'badgeGaps': '有 gaps',
+  'changeSession': '更改会话',
+  'sessionReuse': '会话：复用原会话',
+  'sessionFresh': '会话：新开任务会话',
+  'draftSaved': '草稿已保存',
+  'newSlipTitle': '新玉简',
+};
+
+String qc(String key) => kQuickCreateStrings[key] ?? key;

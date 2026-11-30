@@ -9,6 +9,8 @@ import '../services/jade_slip_service.dart';
 import '../storage/host_pouch_documents.dart';
 import '../theme/app_theme.dart';
 import '../utils/layout_utils.dart';
+import '../widgets/jade_slip_quick_create/quick_create_actions.dart';
+import '../widgets/jade_slip_quick_create/quick_create_strings.dart';
 import 'flow_run_screen.dart';
 import 'jade_slip_editor_screen.dart';
 
@@ -20,6 +22,29 @@ bool jadeSlipMatchesQuery(JadeSlip slip, String query) {
   if (slip.body.toLowerCase().contains(q)) return true;
   return slip.items.any((item) => item.text.toLowerCase().contains(q));
 }
+
+/// 「待验收」筛选 / 徽标：有 submitted 清单项等人验收。
+bool jadeSlipNeedsReview(JadeSlip slip) => slip.submittedCount > 0;
+
+/// 阻塞：整简被堵，或任一清单项被标成 blocked。
+bool jadeSlipHasBlocked(JadeSlip slip) =>
+    slip.status == JadeSlipStatus.blocked ||
+    slip.items.any((item) => item.state == JadeSlipItemState.blocked);
+
+/// 任一清单项有未闭合的 gaps。
+bool jadeSlipHasGaps(JadeSlip slip) =>
+    slip.items.any((item) => item.gaps.isNotEmpty);
+
+/// 归属 Agent 筛选的特殊值：只看没指派的玉简。
+const String jadeSlipNoAssigneeFilter = '__no_assignee__';
+
+/// PopupMenuButton 不接 null value，用哨兵表示「全部」。
+const String jadeSlipAllAgentsFilter = '__all_agents__';
+
+bool jadeSlipMatchesAgentFilter(JadeSlip slip, String filter) =>
+    filter == jadeSlipNoAssigneeFilter
+        ? slip.assigneeAgentId.trim().isEmpty
+        : slip.assigneeAgentId.trim() == filter;
 
 /// 当前打开的玉简已不符合筛选时，仍插回列表原位置。
 ///
@@ -97,7 +122,10 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
   bool _searchOpen = false;
   bool _filterOpen = true;
   bool _creating = false;
+  bool _sheetOpen = false;
   bool _selecting = false;
+  bool _reviewOnly = false;
+  String? _agentFilterId;
   final Set<String> _checked = <String>{};
   bool _lastWide = false;
   StreamSubscription<void>? _sub;
@@ -116,7 +144,9 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
     super.initState();
     unawaited(_load());
     if (widget.startCreating) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _onCreatePressed());
+      // 桌面菜单「新建玉简」仍是打开即建一条空白简；走旧路径，不弹快速发起。
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => unawaited(_onCreatePressed(blank: true)));
     }
     _sub = _service.changes.listen((_) {
       if (mounted) _syncFromSnapshotOrLoad();
@@ -129,6 +159,69 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
     _search.dispose();
     _searchFocus.dispose();
     super.dispose();
+  }
+
+  /// 状态 + 待验收 + 归属 Agent 三层本地筛选：都基于同一份内存快照，
+  /// 不额外发主机请求。归档与否仍由 `_load` 的 includeArchived 决定。
+  List<JadeSlip> _applyLocalFilters(List<JadeSlip> raw) {
+    var items = raw;
+    if (_filter != JadeSlipListFilter.all) {
+      items = [
+        for (final slip in items)
+          if (jadeSlipMatchesListFilter(slip.status, _filter)) slip,
+      ];
+    }
+    if (_reviewOnly) {
+      items = [
+        for (final slip in items)
+          if (jadeSlipNeedsReview(slip)) slip,
+      ];
+    }
+    final agent = _agentFilterId;
+    if (agent != null) {
+      items = [
+        for (final slip in items)
+          if (jadeSlipMatchesAgentFilter(slip, agent)) slip,
+      ];
+    }
+    return items;
+  }
+
+  bool _matchesLocalFilters(JadeSlip slip) =>
+      (_filter == JadeSlipListFilter.all ||
+          jadeSlipMatchesListFilter(slip.status, _filter)) &&
+      (!_reviewOnly || jadeSlipNeedsReview(slip)) &&
+      (_agentFilterId == null ||
+          jadeSlipMatchesAgentFilter(slip, _agentFilterId!));
+
+  /// 归属 Agent 下拉的选项：从本机快照取，不发主机请求。
+  List<({String id, String name})> _agentOptions() {
+    final all = _service.peekList(
+          query: _search.text,
+          includeArchived: _filter == JadeSlipListFilter.all,
+        ) ??
+        _items ??
+        const <JadeSlip>[];
+    final names = <String, String>{};
+    for (final slip in all) {
+      final id = slip.assigneeAgentId.trim();
+      if (id.isEmpty) continue;
+      final name = slip.assigneeAgentName.trim();
+      names[id] = name.isEmpty ? id : name;
+    }
+    return <({String id, String name})>[
+      for (final entry in names.entries) (id: entry.key, name: entry.value),
+    ];
+  }
+
+  String _agentFilterLabel() {
+    final agent = _agentFilterId;
+    if (agent == null) return qc('agentFilter');
+    if (agent == jadeSlipNoAssigneeFilter) return qc('agentFilterUnassigned');
+    for (final option in _agentOptions()) {
+      if (option.id == agent) return option.name;
+    }
+    return agent;
   }
 
   /// 本进程内写操作完成后，`JadeSlipService` 内存快照已是最新，
@@ -144,20 +237,15 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
       return;
     }
     _loadSerial++; // 作废此前仍在途的旧 _load 回包，防止把刚改完的状态冲回旧值
-    var items = peeked;
-    if (_filter != JadeSlipListFilter.all) {
-      items = [
-        for (final slip in items)
-          if (jadeSlipMatchesListFilter(slip.status, _filter)) slip,
-      ];
-    }
+    var items = _applyLocalFilters(peeked);
     final selectedId = _selectedId;
     var nextSelected = selectedId;
     if (selectedId != null && items.every((s) => s.id != selectedId)) {
       final kept = strict ? null : _service.peekById(selectedId);
       if (kept != null &&
           kept.status != JadeSlipStatus.archived &&
-          jadeSlipMatchesQuery(kept, _search.text)) {
+          jadeSlipMatchesQuery(kept, _search.text) &&
+          _matchesLocalFilters(kept)) {
         items = insertRetainedJadeSlip(
           items: items,
           retained: kept,
@@ -197,13 +285,7 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
       });
       return;
     }
-    var items = raw;
-    if (_filter != JadeSlipListFilter.all) {
-      items = [
-        for (final slip in items)
-          if (jadeSlipMatchesListFilter(slip.status, _filter)) slip,
-      ];
-    }
+    var items = _applyLocalFilters(raw);
     if (!mounted || serial != _loadSerial) return;
     var nextSelected = selectedId;
     if (selectedId != null && items.every((s) => s.id != selectedId)) {
@@ -214,7 +296,8 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
       }
       if (kept != null &&
           kept.status != JadeSlipStatus.archived &&
-          jadeSlipMatchesQuery(kept, _search.text)) {
+          jadeSlipMatchesQuery(kept, _search.text) &&
+          _matchesLocalFilters(kept)) {
         items = insertRetainedJadeSlip(
           items: items,
           retained: kept,
@@ -302,8 +385,55 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
     }
   }
 
-  /// 新建：桌面在右侧打开并改标题，手机直接进入编辑页。
-  Future<void> _onCreatePressed() async {
+  /// 新建：默认走「一句话新建」弹层；长按 + 或弹层里的「切到空白表单」
+  /// 保留旧的「立刻建一条未题玉简再进编辑页」路径。
+  Future<void> _onCreatePressed({bool blank = false}) async {
+    if (blank) {
+      await _createBlankSlip();
+      return;
+    }
+    if (_sheetOpen || !mounted) return;
+    _sheetOpen = true;
+    try {
+      await showJadeSlipQuickCreate(
+        context,
+        onOpenDetail: (slip) => unawaited(_openCreatedSlip(slip)),
+        onBlankCreate: () => _createBlankSlip(),
+      );
+      if (mounted) unawaited(_load());
+    } finally {
+      _sheetOpen = false;
+    }
+  }
+
+  /// 快速发起出来的玉简：选中、必要时清掉会把它过滤掉的筛选，再打开详情。
+  Future<void> _openCreatedSlip(JadeSlip slip) async {
+    if (!mounted) return;
+    final query = _search.text.trim();
+    setState(() {
+      _selectedId = slip.id;
+      _focusTitleId = null;
+      _focusChecklistId = null;
+      if (query.isNotEmpty && !jadeSlipMatchesQuery(slip, query)) {
+        _search.clear();
+        _searchOpen = false;
+      }
+      if (!jadeSlipMatchesListFilter(slip.status, _filter)) {
+        _filter = JadeSlipListFilter.all;
+      }
+      if (_reviewOnly && !jadeSlipNeedsReview(slip)) _reviewOnly = false;
+      final agent = _agentFilterId;
+      if (agent != null && !jadeSlipMatchesAgentFilter(slip, agent)) {
+        _agentFilterId = null;
+      }
+    });
+    await _load();
+    if (!mounted) return;
+    await _openEditor(slip);
+  }
+
+  /// 旧路径：立刻建一条未题玉简，桌面右侧聚焦标题，手机直接进编辑页。
+  Future<void> _createBlankSlip() async {
     if (_creating) return;
     _creating = true;
     try {
@@ -515,6 +645,8 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
           color: tint(_focusTitleId != null),
         ),
         onPressed: () => unawaited(_onCreatePressed()),
+        // 旧路径逃生口：长按直接建空白玉简。
+        onLongPress: () => unawaited(_onCreatePressed(blank: true)),
       ),
     ];
   }
@@ -701,6 +833,45 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
                       unawaited(_load(strict: true));
                     },
                   ),
+                _FilterTag(
+                  key: const ValueKey('slip-review-filter'),
+                  label: qc('reviewFilter'),
+                  selected: _reviewOnly,
+                  onTap: () {
+                    setState(() => _reviewOnly = !_reviewOnly);
+                    _syncFromSnapshotOrLoad();
+                  },
+                ),
+                PopupMenuButton<String>(
+                  key: const ValueKey('slip-agent-filter'),
+                  onSelected: (value) {
+                    setState(() => _agentFilterId =
+                        value == jadeSlipAllAgentsFilter ? null : value);
+                    _syncFromSnapshotOrLoad();
+                  },
+                  itemBuilder: (context) => <PopupMenuEntry<String>>[
+                    PopupMenuItem<String>(
+                      value: jadeSlipAllAgentsFilter,
+                      child: Text(qc('agentFilterAll')),
+                    ),
+                    PopupMenuItem<String>(
+                      value: jadeSlipNoAssigneeFilter,
+                      child: Text(qc('agentFilterUnassigned')),
+                    ),
+                    for (final option in _agentOptions())
+                      PopupMenuItem<String>(
+                        value: option.id,
+                        child: Text(option.name),
+                      ),
+                  ],
+                  child: Chip(
+                    avatar: const Icon(Icons.person_outline, size: 16),
+                    backgroundColor: _agentFilterId == null
+                        ? null
+                        : AppColors.primary.withValues(alpha: 0.14),
+                    label: Text(_agentFilterLabel()),
+                  ),
+                ),
               ],
             ),
           ),
@@ -811,6 +982,7 @@ InputDecoration _quietField(
 
 class _FilterTag extends StatelessWidget {
   const _FilterTag({
+    super.key,
     required this.label,
     required this.selected,
     required this.onTap,
@@ -895,11 +1067,49 @@ class _SlipRow extends StatelessWidget {
     ));
   }
 
+  /// 列表行徽标：待验收 N / 阻塞 / 有 gaps。稳定 Key 便于 widget 测试定位。
+  List<Widget> _slipBadges(JadeSlip slip, ColorScheme scheme) => <Widget>[
+        if (slip.submittedCount > 0)
+          _badge(
+            key: 'slip-badge-review-${slip.id}',
+            label: '${qc('badgeReview')} ${slip.submittedCount}',
+            color: scheme.primary,
+          ),
+        if (jadeSlipHasBlocked(slip))
+          _badge(
+            key: 'slip-badge-blocked-${slip.id}',
+            label: qc('badgeBlocked'),
+            color: scheme.error,
+          ),
+        if (jadeSlipHasGaps(slip))
+          _badge(
+            key: 'slip-badge-gaps-${slip.id}',
+            label: qc('badgeGaps'),
+            color: scheme.tertiary,
+          ),
+      ];
+
+  Widget _badge({
+    required String key,
+    required String label,
+    required Color color,
+  }) =>
+      Container(
+        key: ValueKey(key),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(label, style: TextStyle(fontSize: 10, color: color)),
+      );
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final l10n = AppLocalizations.of(context);
+    final badges = _slipBadges(slip, scheme);
     final done = slip.status == JadeSlipStatus.done;
     final untitled = slip.title == l10n.jadeSlip_untitled;
     final meta = <String>[];
@@ -1039,6 +1249,10 @@ class _SlipRow extends StatelessWidget {
                             color: scheme.onSurfaceVariant,
                           ),
                         ),
+                      ],
+                      if (badges.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Wrap(spacing: 6, runSpacing: 4, children: badges),
                       ],
                     ],
                   ),

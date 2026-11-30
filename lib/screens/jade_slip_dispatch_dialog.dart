@@ -13,6 +13,7 @@ import '../services/she_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/session_utils.dart';
 import '../widgets/agent_list_avatar.dart';
+import '../widgets/jade_slip_quick_create/quick_create_strings.dart';
 import 'jade_slip_agent_picker.dart';
 import 'jade_slip_dispatch.dart';
 
@@ -48,6 +49,7 @@ Future<JadeSlipDispatchChoice?> showJadeSlipDispatchDialog(
   required JadeSlip slip,
   required List<RemoteAgent> agents,
   JadeSlipItem? focusItem,
+  bool? collapseSessions,
 }) {
   // 工作流玉简的确认弹层只问「开跑」，不出现 Agent 选择器和会话选项。
   // 按 executorKind 分流：切到工作流但还没选模板时也不退回 Agent 弹层。
@@ -63,6 +65,7 @@ Future<JadeSlipDispatchChoice?> showJadeSlipDispatchDialog(
       slip: slip,
       agents: agents,
       focusItem: focusItem,
+      collapseSessions: collapseSessions,
     ),
   );
 }
@@ -188,6 +191,7 @@ class _JadeSlipDispatchDialog extends StatefulWidget {
     required this.slip,
     required this.agents,
     this.focusItem,
+    this.collapseSessions,
   });
 
   final JadeSlip slip;
@@ -195,6 +199,9 @@ class _JadeSlipDispatchDialog extends StatefulWidget {
 
   /// 非空表示只派发这一项（清单项菜单入口）。
   final JadeSlipItem? focusItem;
+
+  /// 覆盖收起态判定；null 时按「已指派 Agent」自动收起。
+  final bool? collapseSessions;
 
   @override
   State<_JadeSlipDispatchDialog> createState() =>
@@ -211,6 +218,19 @@ class _JadeSlipDispatchDialogState extends State<_JadeSlipDispatchDialog> {
   String? _latestChannelId;
   List<_SessionOption> _sessions = const [];
   bool _loadingSessions = false;
+  late bool _collapsedSessions;
+
+  @override
+  void initState() {
+    super.initState();
+    _collapsedSessions = widget.collapseSessions ??
+        jadeSlipShouldCollapseSessions(widget.slip);
+    if (_collapsedSessions) {
+      // 收起态的默认落点：复用来源会话，否则新开一条任务会话。
+      _target = defaultJadeSlipSessionTarget(widget.slip);
+      _channelId = defaultJadeSlipSessionChannelId(widget.slip);
+    }
+  }
 
   String get _agentId => _pickedAgentId ?? widget.slip.assigneeAgentId;
 
@@ -304,10 +324,11 @@ class _JadeSlipDispatchDialogState extends State<_JadeSlipDispatchDialog> {
       _pickedAgentId = picked.id;
       _pickedAgentName = picked.name;
       _pickedAvatar = picked.avatar;
-      // 换了 Agent，历史会话与已选会话都失效。
+      // 换了 Agent，历史会话与已选会话都失效；来源会话也不再可复用。
       _sessions = const [];
       _channelId = null;
       _latestChannelId = null;
+      if (_collapsedSessions) _target = JadeSlipSessionTarget.fresh;
     });
     if (_target == JadeSlipSessionTarget.specific) {
       unawaited(_loadSessions(picked.id));
@@ -393,33 +414,54 @@ class _JadeSlipDispatchDialogState extends State<_JadeSlipDispatchDialog> {
               const SizedBox(height: 16),
               _label(l10n.jadeSlip_handOffSession, theme, scheme),
               const SizedBox(height: 6),
-              _sessionOption(
-                label: l10n.jadeSlip_sessionCurrent,
-                hint: l10n.jadeSlip_sessionCurrentHint,
-                selected: _target == JadeSlipSessionTarget.current,
-                onTap: () => _selectTarget(JadeSlipSessionTarget.current),
-                theme: theme,
-                scheme: scheme,
-              ),
-              _sessionOption(
-                label: l10n.jadeSlip_sessionFresh,
-                hint: l10n.jadeSlip_sessionFreshHint,
-                selected: _target == JadeSlipSessionTarget.fresh,
-                onTap: () => _selectTarget(JadeSlipSessionTarget.fresh),
-                theme: theme,
-                scheme: scheme,
-              ),
-              _sessionOption(
-                label: l10n.jadeSlip_sessionPick,
-                hint: l10n.jadeSlip_sessionPickHint,
-                selected: _target == JadeSlipSessionTarget.specific,
-                onTap: () => _selectTarget(JadeSlipSessionTarget.specific),
-                theme: theme,
-                scheme: scheme,
-              ),
-              if (_target == JadeSlipSessionTarget.specific) ...[
-                const SizedBox(height: 4),
-                _sessionList(l10n, theme, scheme),
+              if (_collapsedSessions) ...[
+                Row(
+                  key: const ValueKey('slip-dispatch-session-summary'),
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _collapsedSessionLabel(),
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                    TextButton(
+                      key: const ValueKey('slip-dispatch-change-session'),
+                      onPressed: () => setState(() {
+                        _collapsedSessions = false;
+                      }),
+                      child: Text(qc('changeSession')),
+                    ),
+                  ],
+                ),
+              ] else ...[
+                _sessionOption(
+                  label: l10n.jadeSlip_sessionCurrent,
+                  hint: l10n.jadeSlip_sessionCurrentHint,
+                  selected: _target == JadeSlipSessionTarget.current,
+                  onTap: () => _selectTarget(JadeSlipSessionTarget.current),
+                  theme: theme,
+                  scheme: scheme,
+                ),
+                _sessionOption(
+                  label: l10n.jadeSlip_sessionFresh,
+                  hint: l10n.jadeSlip_sessionFreshHint,
+                  selected: _target == JadeSlipSessionTarget.fresh,
+                  onTap: () => _selectTarget(JadeSlipSessionTarget.fresh),
+                  theme: theme,
+                  scheme: scheme,
+                ),
+                _sessionOption(
+                  label: l10n.jadeSlip_sessionPick,
+                  hint: l10n.jadeSlip_sessionPickHint,
+                  selected: _target == JadeSlipSessionTarget.specific,
+                  onTap: () => _selectTarget(JadeSlipSessionTarget.specific),
+                  theme: theme,
+                  scheme: scheme,
+                ),
+                if (_target == JadeSlipSessionTarget.specific) ...[
+                  const SizedBox(height: 4),
+                  _sessionList(l10n, theme, scheme),
+                ],
               ],
             ],
           ),
@@ -441,6 +483,11 @@ class _JadeSlipDispatchDialogState extends State<_JadeSlipDispatchDialog> {
       ],
     );
   }
+
+  String _collapsedSessionLabel() =>
+      _target == JadeSlipSessionTarget.specific && _channelId != null
+          ? qc('sessionReuse')
+          : qc('sessionFresh');
 
   Widget _label(String text, ThemeData theme, ColorScheme scheme) => Text(
         text,

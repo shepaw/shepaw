@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show SelectedContent;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import '../../models/message.dart';
+import '../jade_slip_quick_create/jade_slip_quick_create_seed.dart';
+import '../jade_slip_quick_create/quick_create_actions.dart';
 import 'message_context_menu.dart';
 
 /// Handles long-press on a message: disables system text actions, shows a
@@ -24,6 +28,9 @@ class MessageLongPressHandler extends StatefulWidget {
   final VoidCallback? onViewTrace;
   final void Function(String content)? onDistillInstruction;
 
+  /// 测试注入：不打开默认的一话新建弹层，只把提取出的种子交回。
+  final JadeSlipConvertRequest? onConvertToJadeSlip;
+
   const MessageLongPressHandler({
     super.key,
     required this.message,
@@ -34,6 +41,7 @@ class MessageLongPressHandler extends StatefulWidget {
     required this.onReply,
     this.onViewTrace,
     this.onDistillInstruction,
+    this.onConvertToJadeSlip,
   });
 
   @override
@@ -208,12 +216,19 @@ class _MessageLongPressHandlerState extends State<MessageLongPressHandler> {
         _menuPanelRect = panelRect;
       },
       getSelectedContent: () => _selectedContent,
+      onConvertToJadeSlip:
+          widget.onConvertToJadeSlip ?? _openQuickCreateFromMessage,
     );
     _menuShownAt = DateTime.now();
     _installGlobalDismissRoute();
     if (!_menuActive) {
       setState(() => _menuActive = true);
     }
+  }
+
+  void _openQuickCreateFromMessage(JadeSlipQuickCreateSeed seed) {
+    if (!mounted) return;
+    unawaited(showJadeSlipQuickCreate(context, seed: seed));
   }
 
   void _onLongPress() {
