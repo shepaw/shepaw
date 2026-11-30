@@ -1,3 +1,5 @@
+> **Note:** This guide may lag behind the latest UI and architecture (such as the `shepaw-cli` Rust host Hub, Pouch v4, and tokenless Noise pairing). Refer to the website docs (`website/docs/`) and the in-app usage skill for the most up-to-date instructions.
+
 # Shepaw User Guide
 
 > She can be your AI spirit pet. The longer you spend together, the better she understands you — and the more you can trust her.

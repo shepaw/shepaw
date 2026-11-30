@@ -41,7 +41,7 @@ Shepaw是一个跨平台的 AI助理们交互协作的平台，但"她"可以帮
 - 交互式组件：表单、单选 / 多选、操作确认按钮
 - 消息回复、上下文菜单、会话分叉（长按会话 Fork）、全文搜索
 - 实时打字状态指示、流式响应
-- 收件箱 / 邮箱：离线回复先封存，稍后恢复进会话
+- 基于游标的会话历史增量拉取与断线续传（由 Rust 主机 `shepaw-cli` 持有权威记录）
 
 ### 协作与自动化
 - **Direct Message / Group Channel** — 支持多 Agent 协同工作
@@ -169,28 +169,27 @@ shepaw/
 │   │   ├── storage/                     # 储物袋组件
 │   │   ├── approval/                    # 审批横幅组件
 │   │   └── ...
-│   ├── services/                        # 核心服务（78+ 文件）
+│   ├── services/                        # 核心服务
 │   │   ├── chat_service.dart            # 聊天服务（消息处理中心）
 │   │   ├── local_database_service.dart  # 数据库服务（SQLite）
-│   │   ├── acp_agent_connection.dart    # ACP 连接管理（WebSocket）
 │   │   ├── local_llm_agent_service.dart # 本地 LLM Agent 服务
 │   │   ├── group/                       # 群组编排引擎
 │   │   ├── workflow/                    # Flow 工作流引擎
 │   │   ├── session/                     # 会话历史与压缩
-│   │   ├── mailbox/                     # 收件箱与邮箱回复路由
+│   │   ├── miniapp/                     # AI 应用运行时与镜像
 │   │   ├── database/                    # 领域 DAO 扩展
 │   │   ├── model_registry.dart          # AI 模型注册表
 │   │   ├── skill_registry.dart          # 技能注册表
 │   │   ├── cli_tool_registry.dart       # 外部 CLI 工具注册表
 │   │   └── ...
-│   ├── storage/                         # 储物袋引擎
+│   ├── storage/                         # 储物袋（Pouch v4 客户端、镜像 DB 与缓存）
+│   │   ├── pouch_scope_store.dart       # Pouch v4 scope/entry/record/recall 客户端
+│   │   ├── pouch_mirror_db.dart         # 本地元数据镜像（SQLite）
+│   │   ├── pouch_blob_cache.dart        # 本地 LRU 文件缓存
 │   │   ├── store_service.dart           # Store 协议服务
-│   │   ├── sync_engine.dart             # P2P 同步引擎
 │   │   ├── snapshot_service.dart        # 加密快照
-│   │   ├── folder_binding_service.dart  # 目录绑定（FS watcher）
-│   │   ├── webdav_export_service.dart   # WebDAV 导出
 │   │   └── ...
-│   ├── peer/                            # 设备配对与 P2P（Noise E2E）
+│   ├── peer/                            # 设备配对与 P2P（/peer/ws + Noise E2E）
 │   │   ├── services/                    # 配对 / 连接 / agent host
 │   │   ├── screens/                     # 配对 UI 页面
 │   │   └── models/                      # 配对设备模型
@@ -203,15 +202,15 @@ shepaw/
 │   ├── theme/                           # 应用主题
 │   ├── l10n/                            # 国际化（EN / ZH）
 │   └── utils/                           # 工具类
-├── test/                                # 测试（179 个文件）
+├── test/                                # 测试
 ├── docs/                                # 文档
-│   ├── USER_GUIDE.md                    # 用户使用指南（中文）
-│   ├── USER_GUIDE_EN.md                 # User Guide (English)
-│   ├── agent_integration_guide.md       # ACP 协议集成指南
-│   ├── remote_llm_agent_integration.md  # Remote LLM Agent 接入指南（中文）
-│   ├── remote_llm_agent_integration_en.md  # Remote LLM Agent Integration Guide (EN)
-│   ├── storage_protocol_spec.md         # Store 协议规范
-│   ├── tool_model_architecture.md       # 工具模型系统文档
+│   ├── ai_app_*.md                      # AI 应用平台 RFC / 规范 / 运行时 / 操作协议
+│   ├── diagnostics/                     # 跨端诊断契约与 App 侧文档
+│   ├── release/                         # 更新清单 v2 契约
+│   ├── schemas/                         # JSON Schema 与一致性语料
+│   ├── USER_GUIDE.md                    # 用户使用指南（中文，最新请见官网 website/docs）
+│   ├── USER_GUIDE_EN.md                 # User Guide (English, latest in website/docs)
+│   └── archive/                         # 已落地历史决策与旧规范归档
 │   └── gorup_chat_flow.md               # Group Channel 流程文档
 ├── cli-tools/                           # 外部 CLI 工具包（如 Brave 搜索）
 ├── android/ ios/ macos/ windows/        # 各平台入口

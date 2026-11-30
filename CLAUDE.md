@@ -13,9 +13,9 @@
 
 推论：需要主机侧能力时，先去 `shepaw-cli/crates/` 找；找不到才考虑自己加，不要回 agent-bridge 里找。
 
-## AI 中间产物目录
+## AI 中间产物与文档真相源
 
-**所有由 AI 推理过程生成的文件，必须保存在 `.ai_workspace/` 目录下。**
+**所有由 AI 推理过程生成的临时文件，必须保存在 `.ai_workspace/` 目录下。**
 
 包括但不限于：
 - 代码分析报告（`*_ANALYSIS.md`、`*_FINDINGS.md`）
@@ -25,11 +25,12 @@
 - 实现指南和工作日志（`*_GUIDE.md`、`*_WORK_LOG.md`）
 - 任何临时性的中间分析文档
 
-**读取已有中间产物时，优先从 `.ai_workspace/` 目录查找。**
+**不要把 `.ai_workspace/` 或 `docs/archive/` 当作当前架构依据**：
+- `.ai_workspace/` 仅作当次会话的临时草稿区，已加入 `.gitignore`，用完即清。
+- `docs/archive/` 存放已落地或已废弃的历史决策文档，默认跳过；`docs/proposals/` 存放尚未实施的提案。
+- 跨仓现役文档索引见外层 `../AGENTS.md` 的「项目真相源索引（SSOT）」。
 
-项目根目录只保留正式文档：`README.md`、`README_CN.md`、`README_EN.md`、`BUILD_GUIDE.md`。
-
-`.ai_workspace/` 已加入 `.gitignore`，不会被提交到版本库。
+项目根目录只保留正式文档：`README.md`、`README_CN.md`、`BUILD_GUIDE.md`、`DEVELOPMENT.md`。
 
 ## 状态管理约定
 

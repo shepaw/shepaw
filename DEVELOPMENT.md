@@ -1,26 +1,6 @@
 # ShePaw Development Guide
 
-Conventions for contributing to the Flutter app. Product overview lives in `README.md` / `README_CN.md`.
-
-## Stack conventions
-
-| Scenario | Approach |
-|----------|----------|
-| Business state (chat, peers, agents) | Service + Stream / `ChangeNotifier`, obtained via `getIt` |
-| Local UI state (forms, expansion, scroll) | `StatefulWidget` + `setState` |
-| Light global prefs (locale, notification toggles) | Provider + `ChangeNotifier` in `lib/providers/` |
-
-Do **not** introduce GetX / Riverpod / Bloc unless there is an RFC that retires the existing paths.
-
-### Dependency injection
-
-- Composition root: `lib/service_locator.dart` (`get_it`)
-- Startup: `lib/app_bootstrap.dart` (`AppBootstrap.initialize`)
-- New shared services → register in `setupServiceLocator` / bootstrap; avoid new top-level `late` globals
-
-### Local identity
-
-Use `lib/services/local_user_identity.dart` (`LocalUserIdentity.id` / `displayName`). Do not reintroduce HTTP login + global WebSocket `AppState`.
+Conventions for contributing to the Flutter app. Product overview lives in `README.md` / `README_CN.md`; state management, DI (`get_it`), and agent rules live in `CLAUDE.md` and `AGENTS.md`.
 
 ## Commands
 
@@ -48,15 +28,18 @@ flutter test test/widgets/ --update-goldens
 lib/
   controllers/     # Chat / conversation coordinators (thin UI + composition)
   services/        # Domain services; SQLite DAOs under services/database/
-  peer/            # Device pairing & P2P
+  storage/         # Pouch v4 client, mirror DB, blob cache & recall
+  peer/            # Device pairing & P2P (/peer/ws + Noise)
   group/           # Group orchestration
   providers/       # Light prefs only
 ```
 
-Prefer extracting pure helpers / coordinators over growing screen files. See `.ai_workspace/CHAT_CONTROLLER_SPLIT_PLAN.md` for the chat split pattern.
+Prefer extracting pure helpers / coordinators over growing screen files.
 
 ## Related docs
 
+- [CLAUDE.md](CLAUDE.md) — architecture boundaries, state management & DI conventions
 - [BUILD_GUIDE.md](BUILD_GUIDE.md) — release builds & Android signing
+- [docs/UPDATE_RELEASE.md](docs/UPDATE_RELEASE.md) & [docs/release/MANIFEST_V2.md](docs/release/MANIFEST_V2.md) — update manifest v2 contract
 - [docs/STORE_RELEASE_CHECKLIST.md](docs/STORE_RELEASE_CHECKLIST.md) — store / PrivacyInfo checklist
-- [docs/USER_GUIDE_EN.md](docs/USER_GUIDE_EN.md) / [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+- [docs/diagnostics/APP.md](docs/diagnostics/APP.md) & [docs/diagnostics/CONTRACT.md](docs/diagnostics/CONTRACT.md) — diagnostics contract

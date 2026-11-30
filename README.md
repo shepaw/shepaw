@@ -41,7 +41,7 @@ Designed with a local-first philosophy: all your data stays on your device. SheP
 - Interactive components: forms, single/multiple choice, action confirmation buttons
 - Message replies, context menus, session fork (long-press a session to fork it), full-text search
 - Live typing indicators and streaming responses
-- Inbox / mailbox: out-of-band agent replies are sealed and resumed into the conversation
+- Cursor-based session history sync & turn recovery from the Rust host (`shepaw-cli`)
 
 ### Collaboration & Automation
 - **Direct Message / Group Channel** — multiple agents working together
@@ -169,28 +169,27 @@ shepaw/
 │   │   ├── storage/                     # Storage bag widgets
 │   │   ├── approval/                    # Pending-approval widgets
 │   │   └── ...
-│   ├── services/                        # Core services (78+ files)
+│   ├── services/                        # Core services
 │   │   ├── chat_service.dart            # Chat service (message hub)
 │   │   ├── local_database_service.dart  # Database service (SQLite)
-│   │   ├── acp_agent_connection.dart    # ACP connection manager (WebSocket)
 │   │   ├── local_llm_agent_service.dart # Local LLM agent service
 │   │   ├── group/                       # Group orchestration engine
 │   │   ├── workflow/                    # Flow workflow engine
 │   │   ├── session/                     # Session history & compaction
-│   │   ├── mailbox/                     # Inbox & mailbox reply router
+│   │   ├── miniapp/                     # AI mini-app runtime & mirror
 │   │   ├── database/                    # Domain DAO extensions
 │   │   ├── model_registry.dart          # AI model registry
 │   │   ├── skill_registry.dart          # Skill registry
 │   │   ├── cli_tool_registry.dart       # External CLI tool registry
 │   │   └── ...
-│   ├── storage/                         # Storage bag / pouch engine
+│   ├── storage/                         # Pouch v4 client, mirror DB & blob cache
+│   │   ├── pouch_scope_store.dart       # Pouch v4 scope/entry/record/recall client
+│   │   ├── pouch_mirror_db.dart         # Local metadata mirror (SQLite)
+│   │   ├── pouch_blob_cache.dart        # Local LRU blob cache
 │   │   ├── store_service.dart           # Store protocol service
-│   │   ├── sync_engine.dart             # P2P sync engine
 │   │   ├── snapshot_service.dart        # Encrypted snapshots
-│   │   ├── folder_binding_service.dart  # Folder binding (FS watcher)
-│   │   ├── webdav_export_service.dart   # WebDAV export
 │   │   └── ...
-│   ├── peer/                            # Device pairing & P2P (Noise E2E)
+│   ├── peer/                            # Device pairing & P2P (/peer/ws + Noise E2E)
 │   │   ├── services/                    # Pairing / connection / agent host
 │   │   ├── screens/                     # Pairing UI screens
 │   │   └── models/                      # Paired peer models
@@ -203,15 +202,15 @@ shepaw/
 │   ├── theme/                           # App theme
 │   ├── l10n/                            # Internationalization (EN / ZH)
 │   └── utils/                           # Utilities
-├── test/                                # Tests (179 files)
+├── test/                                # Tests
 ├── docs/                                # Documentation
-│   ├── USER_GUIDE.md                    # User guide (Chinese)
-│   ├── USER_GUIDE_EN.md                 # User guide (English)
-│   ├── agent_integration_guide.md       # ACP protocol integration guide
-│   ├── remote_llm_agent_integration.md  # Remote LLM Agent integration guide (Chinese)
-│   ├── remote_llm_agent_integration_en.md  # Remote LLM Agent integration guide (English)
-│   ├── storage_protocol_spec.md         # Store protocol specification
-│   ├── tool_model_architecture.md       # Tool model architecture
+│   ├── ai_app_*.md                      # AI mini-app platform RFC / spec / runtime / protocol
+│   ├── diagnostics/                     # Cross-device diagnostics contract & App guide
+│   ├── release/                         # Update manifest v2 contract
+│   ├── schemas/                         # JSON schemas & conformance corpora
+│   ├── USER_GUIDE.md                    # User guide (Chinese, see website/docs for latest)
+│   ├── USER_GUIDE_EN.md                 # User guide (English, see website/docs for latest)
+│   └── archive/                         # Archived historical decisions & legacy specs
 │   └── gorup_chat_flow.md               # Group channel flow documentation
 ├── cli-tools/                           # External CLI tool packages (e.g. Brave search)
 ├── android/ ios/ macos/ windows/        # Platform entry points

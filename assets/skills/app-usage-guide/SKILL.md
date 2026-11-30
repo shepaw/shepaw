@@ -1,6 +1,6 @@
 ---
 name: ShePaw App Usage Guide
-description: 当用户询问 ShePaw 应用或 She 生态系统的使用方法、功能原理、配置步骤、界面入口或常见问题（添加 Agent、通讯录、模型管理与官方模型目录、聊天、群组编排、1:1 工作流、储物袋、设备配对、她的朋友圈、安全备份、系统工具、技能包、定时任务、多模态路由、人脸识别/认人/参考相册/视觉档案、提示词栈、CLI 权限、Channel 收件箱与隧道、agent-bridge 接入）时，调用本技能获取完整的分层使用指南。
+description: 当用户询问 ShePaw 应用或 She 生态系统的使用方法、功能原理、配置步骤、界面入口或常见问题（添加 Agent、通讯录、模型管理与官方模型目录、聊天、群组编排、1:1 工作流、储物袋、设备配对、她的朋友圈、安全备份、系统工具、技能包、定时任务、多模态路由、人脸识别/认人/参考相册/视觉档案、提示词栈、CLI 权限、Channel 隧道、shepaw-cli 主机 Hub 接入）时，调用本技能获取完整的分层使用指南。
 ---
 
 # ShePaw 应用使用指南（She 内置技能）
@@ -15,7 +15,7 @@ description: 当用户询问 ShePaw 应用或 She 生态系统的使用方法、
 |-----------|---------|
 | 界面入口在哪、怎么添加/配置 Agent、扫码接入、模型管理、聊天、群组、1:1 工作流、储物袋、配对/隧道、她的朋友圈、备份、安全、认人/人脸/参考相册、灵魂/记忆/档案 | **第 2 层** 用户操作层（`references/02-user-operations.md`） |
 | 你自己（She）有哪些工具、`shepaw` CLI 怎么用、哪些事只能指路不能代劳 | **第 3 层** 工具能力层（`references/03-shepaw-cli.md`） |
-| Channel 收件箱/隧道是干嘛的、外部 Agent（agent-bridge）怎么接入 | **第 4 层** 基础设施层（`references/04-ecosystem-infra.md`） |
+| Channel 隧道是干嘛的、本机 Hub（`shepaw-cli`）与外部 Agent 怎么接入 | **第 4 层** 基础设施层（`references/04-ecosystem-infra.md`） |
 | 连接失败、功能异常、认人不准、常见问题 | **第 5 层** 排障与 FAQ（`references/05-troubleshooting.md`） |
 | 更全的官方文档在哪 | **第 6 层** 参考资源索引（`references/06-resources.md`） |
 
@@ -52,15 +52,15 @@ ShePaw 是**本地优先、多协议、跨平台、AI-agent 协作**的 Agent �
 
 | 部分 | 语言/形态 | 职责 |
 |------|-----------|------|
-| **shepaw app** | Flutter（iOS/Android/macOS/Windows） | 用户界面；She 本体；本地数据（SQLite）；储物袋；P2P 配对；ACP 服务端；ShePaw CLI 工具树 |
-| **channel** | Go 服务 | **云端收件箱**（离线留言/回复，E2E 密文）+ **NAT 隧道**传输层 + Agent 发现/接入审批 |
-| **agent-bridge** | TypeScript SDK + 参考实现 | 让外部 Agent（Claude Code、Codex 等）接入 ShePaw：`shepaw-acp-proxy` 网关、`shepaw-hub` 多项目宿主 |
+| **shepaw app** | Flutter（iOS/Android/macOS/Windows） | 跨端控制面 UI；本地缓存与渲染；Pouch v4 镜像客户端；设备配对与 `/peer/ws` 连接；AI 应用运行时镜像 |
+| **shepaw-cli** | Rust 本机 Hub（唯一在役主机） | 跑在用户电脑上的常驻主机：身份与配对、Pouch v4 储物袋权威存储、惜宝（She）、群与工作流引擎、第三方编码 Agent 接入（Claude Code / Codex / Cursor 等） |
+| **channel** | Go 服务 | **NAT 隧道传输层**（让外网 App 穿透 NAT 连上本机 Hub）+ 官方模型目录 API |
 
 **核心数据流：**
 
-- 用户 ⇄ app ⇄ 本地 LLM Agent：App 内直连；
-- app ⇄ 远端/外部 Agent：走 **ACP 协议**（WebSocket + Noise 加密），在线实时，离线时投递到 channel 收件箱；
-- app ⇄ 配对设备：走 **Peer P2P**（Noise E2E）；跨网时经 **channel 隧道**中转。
+- App ⇄ `shepaw-cli`（本机 Hub）：统一走 **`/peer/ws`（Shepaw ACP v2.1，WebSocket + Noise E2E 加密）**；会话与储物袋由主机权威持有，App 断线重连后按游标增量拉取历史与恢复在途回合；
+- `shepaw-cli` ⇄ 第三方编码 Agent：主机通过业界 ACP（stdio JSON-RPC）拉起并管理本机或工作节点上的 Agent 进程；
+- 跨网访问：经 **channel 隧道**（`tunnel-ws`）转发 `/peer/ws` 加密流量，Channel 服务端看不到明文。
 
 **She 的角色**：默认在线、可作群组 Admin、可主动发起对话（需授权）、会感知群内事件、把产物写进储物袋；可在对话里做设备端人脸识别（参考相册，无独立设置页）。
 
