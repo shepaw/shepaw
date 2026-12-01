@@ -303,14 +303,18 @@ class ChatMessageReconciler {
     final tempIds = {for (final t in streamingTemps) t.id};
     final idPointsAtTemp =
         activeStreamingId != null && tempIds.contains(activeStreamingId);
-    final fallbackId = (liveTurnActive &&
-            !idPointsAtTemp &&
-            streamingTemps.isNotEmpty)
-        ? streamingTemps
-            .reduce((a, b) =>
-                b.timestampMs >= a.timestampMs ? b : a)
-            .id
-        : null;
+    String? fallbackId;
+    int? fallbackTs;
+    if (liveTurnActive && !idPointsAtTemp) {
+      // 严格大于才替换：时间戳打平时保留列表里更靠前的那个（幽灵占位
+      // 通常排在活占位后面），避免把后出现的旧占位选成主角。
+      for (final temp in streamingTemps) {
+        if (fallbackTs == null || temp.timestampMs > fallbackTs) {
+          fallbackId = temp.id;
+          fallbackTs = temp.timestampMs;
+        }
+      }
+    }
 
     for (final temp in streamingTemps) {
       final isActiveTemp =

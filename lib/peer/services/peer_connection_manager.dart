@@ -876,10 +876,9 @@ class PeerConnectionManager {
       canSendNow = await _canSendNow(peerId);
       // 探活期间用户可能已经点了停止。
       if (abortWhen?.call() ?? false) return false;
-      // 探活已经吃掉了调用方的等待预算，不能再补发。
-      if (waitDeadline != null && !DateTime.now().isBefore(waitDeadline)) {
-        return false;
-      }
+      // 不做「预算已耗尽就提前返回」：waitForReconnect 比探活还短时，
+      // 那会把首次 _trySendControl 也一起跳过，登录/凭据续期帧直接丢失。
+      // 截止线由下面的重试循环统一裁决，首次发送始终值得尝试一次。
     }
     if (canSendNow &&
         await _trySendControl(

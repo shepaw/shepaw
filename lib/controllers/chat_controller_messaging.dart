@@ -872,6 +872,10 @@ mixin _MessagingOps on _ChatControllerBase {
         streaming.fromId ??= optimistic.streaming.from.id;
         streaming.beganAtMs ??= optimistic.streaming.timestampMs;
         streaming.lastActivityAtMs ??= DateTime.now().millisecondsSinceEpoch;
+        // clear() 会把 content 清空；不回填的话下一片 chunk 的
+        // applyContentTo 只会把「clear 之后的后缀」写回气泡，之前收到的
+        // 正文会整段消失。
+        streaming.content = liveContent.toString();
         DmSendTurnPlanner.placeStreamingAfterUser(
           messages: messages,
           user: optimistic.user,

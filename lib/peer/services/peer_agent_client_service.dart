@@ -8371,7 +8371,10 @@ class PeerAgentClientService {
     final generation = _readStateSyncGeneration[id] ?? 0;
     // 只有主机真的回了数据才算同步成功：全 timeout 返回 null 时不能记冷却，
     // 否则接下来 25/60s 的 events_sync 全被挡掉，未读数一直停在旧值。
+    // `failed` 与「还没数据」分开：名单未注入 / 主机回空快照都不该被当成
+    // 失败而进入 5s 退避，Agent 一到位就该能立刻重跑。
     var gotData = false;
+    var failed = false;
     try {
       final agents = await _db.getAllRemoteAgents();
       final peerAgents = [
@@ -8437,10 +8440,14 @@ class PeerAgentClientService {
           );
         }
       }
+      // 逐个 fetchSessions 全部返回 null = 主机没应答，算失败要退避；
+      // 但只要有一个回了数据就算成功。
+      if (!gotData) failed = true;
     } catch (e) {
       // 中途某个 Agent 抛错时，前面已拿到的部分结果不能算完整成功：
       // 否则 finally 会记上 25/60s 成功冷却，那个 Agent 的未读数一直不刷新。
       gotData = false;
+      failed = true;
       _log.debug('syncAllPeerAgentsReadState skipped: $e', tag: _tag);
     } finally {
       _syncingReadStatePeers.remove(id);
@@ -8451,10 +8458,15 @@ class PeerAgentClientService {
         if (gotData) {
           _readStateFailureAt.remove(id);
           _lastReadStateSyncAt[id] = DateTime.now();
-        } else {
-          // 失败：只留 5s 退避，而不是完全不设冷却（否则每次 events_sync
-          // 都会全量重扫 DB + 逐个 10s 超时），也不与成功冷却共用时间戳。
+        } else if (failed) {
+          // 真失败（超时 / 抛错）：只留 5s 退避，避免每次 events_sync
+          // 都全量重扫 DB + 逐个 10s 超时。
           _readStateFailureAt[id] = DateTime.now();
+          _lastReadStateSyncAt.remove(id);
+        } else {
+          // 名单未注入 / 主机回空快照：既不算成功也不算失败，
+          // 不留任何冷却，Agent 一到位或下次 events_sync 立刻重跑。
+          _readStateFailureAt.remove(id);
           _lastReadStateSyncAt.remove(id);
         }
       } else {
