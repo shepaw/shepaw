@@ -1150,5 +1150,90 @@ void main() {
       expect(sentFrame!['channel_id'], cid);
       expect(sentFrame!['session_key'], isNot('psess_route_switched'));
     });
+
+    test('撤回找不到原消息且无引文时不挂空引用条，有引文时正常挂回', () async {
+      const cid = 'psess_withdraw_reply';
+      await seedAgent('a_withdraw_reply');
+      c = makeController(cid, 'a_withdraw_reply');
+      final relay = PouchTurnRelay.instance;
+      var rev = 1;
+      Future<void> runWithdraw(String reqId, {String? replyQuote}) async {
+        mirror.apply(
+          snapshot(
+            cid,
+            revision: rev++,
+            queue: <Map<String, dynamic>>[
+              <String, dynamic>{
+                'request_id': reqId,
+                'position': 1,
+                'preview': '待发',
+                'content': '完整正文',
+                'reply_to_id': 'missing-origin',
+                if (replyQuote != null) 'reply_quote': replyQuote,
+              },
+            ],
+          ),
+          sourcePeerId: 'peer-1',
+        );
+        relay.debugSendControlOverride = (peerId, frame) async {
+          scheduleMicrotask(() => relay.onEvent(<String, dynamic>{
+                'request_id': frame['request_id'],
+                'kind': 'queue_ack',
+                'status': 'ok',
+                'affected_ids': <String>[reqId],
+                'snapshot': snapshot(cid, revision: rev++),
+              }));
+          return true;
+        };
+        expect(await c.withdrawQueuedMessageAsync(reqId), isTrue);
+      }
+
+      await runWithdraw('q-empty-quote');
+      expect(c.replyingToMessage, isNull,
+          reason: '原消息不在当前分页且无引文时，不应挂空白引用条');
+
+      await runWithdraw('q-with-quote', replyQuote: '被引用的一段话');
+      expect(c.replyingToMessage?.id, 'missing-origin');
+      expect(c.replyQuoteText, '被引用的一段话');
+    });
+
+    test('主机消息抢先落库且时钟超前时，出队流式气泡仍排在用户气泡之后', () async {
+      const cid = 'psess_clock_skew';
+      await seedAgent('a_clock');
+      c = makeController(cid, 'a_clock');
+      final futureMs = DateTime.now().millisecondsSinceEpoch + 60000;
+      c.debugDmSendOverride = ({
+        required onHostQueued,
+        required onStreamChunk,
+      }) async {
+        // 模拟主机 message.created 抢先以超前 60s 的时间戳落库并放进列表。
+        final opt = c.sessionState?.value.queue.single;
+        final userId = opt?.userMessageId ?? '';
+        expect(userId, isNotEmpty);
+        final hostUser = Message(
+          id: userId,
+          content: '第二轮',
+          timestampMs: futureMs,
+          from: MessageFrom(id: 'u', type: 'user', name: 'U'),
+          type: MessageType.text,
+        );
+        c.messages.add(hostUser);
+        c.messageIdMap[hostUser.id] = hostUser;
+        onStreamChunk('新回复');
+        return null;
+      };
+
+      await c.processMessage('第二轮', deferredTurn: true);
+
+      final userIndex = c.messages.indexWhere((m) => m.content == '第二轮');
+      final streamingIndex =
+          c.messages.indexWhere((m) => m.id.startsWith('streaming_'));
+      expect(userIndex, greaterThanOrEqualTo(0));
+      expect(streamingIndex, greaterThan(userIndex));
+      expect(
+        c.messages[streamingIndex].timestampMs,
+        greaterThan(c.messages[userIndex].timestampMs),
+      );
+    });
   });
 }

@@ -197,6 +197,7 @@ class _ChatQueuePanelState extends State<ChatQueuePanel> {
                 child: Row(
                   children: [
                     Flexible(
+                      flex: 3,
                       child: Text(
                         // 主机 preview 是截断的摘要；折叠态也要展示完整正文，
                         // 编辑过的内容不能丢字（省略由 ellipsis 在渲染层做）。
@@ -210,7 +211,7 @@ class _ChatQueuePanelState extends State<ChatQueuePanel> {
                       ),
                     ),
                     // 窄屏同时有附件 / 引用 / 指令时，微标在剩余宽度里省略，
-                    // 不再把右侧按钮挤出屏幕。
+                    // 不再把右侧按钮挤出屏幕；正文保持更高权重避免过早截断。
                     ..._queueMetadataPills(context, first, compact: true)
                         .map((pill) => Flexible(child: pill)),
                   ],

@@ -2635,20 +2635,17 @@ abstract class _ChatControllerBase extends ChangeNotifier
         return;
       }
     }
+    final quote = replyQuoteText?.trim() ?? '';
+    if (quote.isEmpty) return;
     startReply(
       Message(
         id: id,
-        content: replyQuoteText?.trim().isNotEmpty == true
-            ? replyQuoteText!.trim()
-            : '',
+        content: quote,
         timestampMs: 0,
         from: MessageFrom(id: '', type: 'user', name: ''),
         type: MessageType.text,
       ),
-      selectedText:
-          replyQuoteText != null && replyQuoteText.isNotEmpty
-              ? replyQuoteText
-              : null,
+      selectedText: quote,
     );
   }
 

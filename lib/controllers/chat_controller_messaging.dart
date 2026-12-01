@@ -1020,8 +1020,14 @@ mixin _MessagingOps on _ChatControllerBase {
           unawaited(persistActivatedUserBubble(activated));
         }
         // 发送时的 optimistic.streaming.timestampMs 是入队时刻，比上一轮
-        // 回复更早。出队后必须改成激活时刻 + 1，否则排序会把它插到上一轮上面。
-        final streamingStamp = activatedNowMs + 1;
+        // 回复更早。出队后必须改成激活时刻 + 1，否则排序会把它插到上一轮上面；
+        // 若主机 message.created 抢先落库且主机时钟更快，也要排在用户气泡之后。
+        final existingUser = messageIdMap[optimistic.user.id];
+        final baseStamp =
+            existingUser != null && existingUser.timestampMs > activatedNowMs
+                ? existingUser.timestampMs
+                : activatedNowMs;
+        final streamingStamp = baseStamp + 1;
         activatedStreamingAtMs = streamingStamp;
         final activeStreaming = ChatStreamingText.withUpdatedContent(
           messageIdMap[optimistic.streaming.id] ?? optimistic.streaming,
