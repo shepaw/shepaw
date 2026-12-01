@@ -2007,6 +2007,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chat_queueAlreadyStarted => 'This message has already started';
 
   @override
+  String get chat_queuePersistWarning =>
+      'Queue updated, but it could not be saved and may return after a restart';
+
+  @override
   String get chat_queueDeleteFailed => 'Delete failed, please retry';
 
   @override

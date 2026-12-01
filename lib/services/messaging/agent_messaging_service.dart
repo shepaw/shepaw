@@ -1160,6 +1160,7 @@ class AgentMessagingService {
           deferredTurn: deferredTurn,
           onHostQueued: onHostQueued,
           allowTurnRecovery: allowTurnRecovery,
+          instructionName: instructionName,
         );
       } else if (agent.protocol == ProtocolType.acp) {
         // ACP 是已废弃的直连协议：它唯一的服务方（agent-bridge）已下线，主机
@@ -1523,6 +1524,7 @@ class AgentMessagingService {
     bool deferredTurn = false,
     void Function()? onHostQueued,
     bool allowTurnRecovery = false,
+    Object? instructionName,
   }) async {
     final sourcePeerId = agent.sourcePeerId;
     final sourceRemoteAgentId = agent.remoteAgentId;
@@ -1665,6 +1667,7 @@ class AgentMessagingService {
         agentName: agent.name,
         replyToId: userMessage.replyTo,
         replyQuoteText: userMessage.replyQuoteText,
+        instructionName: instructionName,
         onReconnecting: onReconnecting,
         onQueued: onHostQueued,
         onRequestStarted: (requestId) {
@@ -2116,6 +2119,7 @@ class AgentMessagingService {
           userMessageId: userMessage.id,
           replyToId: userMessage.replyTo,
           replyQuoteText: userMessage.replyQuoteText,
+          instructionName: instructionName,
           attachments: attachments,
           onMetadata: (data) => publishMetadata(splitter.onMetadata(data)),
           onThinking: (chunk) {

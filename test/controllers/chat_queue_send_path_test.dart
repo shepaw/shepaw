@@ -189,6 +189,24 @@ void main() {
       expect(c.isProcessing, isTrue);
       expect(identical(c.acpCancellationToken, previousToken), isTrue);
     });
+
+    test('误判空闲收到 queued 时一并撤回附件气泡', () async {
+      final attachment = bubble('att-1', content: 'file.pdf');
+      c.messages.add(attachment);
+      c.messageIdMap[attachment.id] = attachment;
+      c.debugGroupSendOverride = (onHostQueued, onAgentStart) async {
+        onHostQueued();
+      };
+
+      await c.processGroupMessage(
+        '竞态消息',
+        deferredTurn: false,
+        attachmentMessages: <Message>[attachment],
+      );
+
+      expect(c.messages.where((m) => m.id == 'att-1'), isEmpty);
+      expect(c.messages.where((m) => m.content == '竞态消息'), isEmpty);
+    });
   });
 
   group('_queueHostPeerId 四级路由', () {
@@ -271,6 +289,56 @@ void main() {
 
       expect(c.sessionState?.value.sessionKey, 'agent:a1:dm_agent_user_a');
       expect(c.sessionState?.value.queue.length, 1);
+    });
+
+    test('Peer ACP 的 psess_ 频道用 agent: 键', () {
+      c.dispose();
+      c = controller(channelId: 'psess_remote', agentId: 'codex');
+      c.debugAgentSourcePeerId = 'peer-1';
+      expect(c.sessionRuntimeKey, 'agent:codex:remote');
+    });
+
+    test('惜宝 DM 即使是 peer 也用原始 channel id', () {
+      c.dispose();
+      c = controller(channelId: 'psess_she', agentId: 'she-builtin-agent-001');
+      c.debugAgentSourcePeerId = 'peer-1';
+      expect(c.sessionRuntimeKey, 'psess_she');
+    });
+
+    test('仅含乐观条的 revision 0 占位不挡住权威快照', () {
+      c.dispose();
+      c = controller(channelId: 'psess_remote', agentId: 'codex');
+      c.debugAgentSourcePeerId = 'peer-1';
+      final mirror = getIt<SessionRuntimeMirror>();
+      mirror.addOptimisticQueuedItem(
+        sessionKey: 'psess_remote',
+        requestId: 'opt_u1',
+        content: '排队中',
+        userMessageId: 'u1',
+      );
+      mirror.apply(
+        <String, dynamic>{
+          'session_key': 'agent:codex:remote',
+          'revision': 2,
+          'state': 'running',
+          'turn_id': 't1',
+          'queue': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'request_id': 'q1',
+              'position': 1,
+              'preview': '待发',
+              'content': '待发全文',
+            },
+          ],
+          'at': 1003,
+          'hub_id': 'hub-a',
+        },
+        sourcePeerId: 'peer-1',
+      );
+
+      expect(c.sessionState?.value.sessionKey, 'agent:codex:remote');
+      expect(c.sessionState?.value.revision, 2);
+      expect(c.sessionState?.value.queue.single.requestId, 'q1');
     });
   });
 
@@ -811,7 +879,7 @@ void main() {
       mirror.apply(snapshot(cid, revision: 1, queue: queued));
       final relay = PouchTurnRelay.instance;
       var revision = 1;
-      final results = <bool>[];
+      final results = <QueueEditResult>[];
       for (final status in <String>['noop', 'not_found', 'ok']) {
         relay.debugSendControlOverride = (peerId, frame) async {
           scheduleMicrotask(() => relay.onEvent(<String, dynamic>{
@@ -827,7 +895,11 @@ void main() {
         results.add(await c.editQueuedMessageAsync('q-edit-ack', '改过的正文'));
       }
 
-      expect(results, <bool>[false, false, true]);
+      expect(results, <QueueEditResult>[
+        QueueEditResult.failed,
+        QueueEditResult.gone,
+        QueueEditResult.applied,
+      ]);
     });
 
     test('0ms 乐观排队项不会把合成 opt_ id 发给主机', () async {
@@ -852,7 +924,10 @@ void main() {
 
       expect(c.removeQueuedMessage('opt_u1'), isFalse);
       expect(await c.withdrawQueuedMessageAsync('opt_u1'), isFalse);
-      expect(await c.editQueuedMessageAsync('opt_u1', '改过'), isFalse);
+      expect(
+        await c.editQueuedMessageAsync('opt_u1', '改过'),
+        QueueEditResult.failed,
+      );
       expect(c.moveQueuedMessage('opt_u1', 1), isFalse);
       expect(c.reorderQueuedMessage('opt_u1', 0), isFalse);
       expect(c.editQueuedMessage('opt_u1', '改过'), isFalse);
@@ -937,6 +1012,45 @@ void main() {
       await c.processMessage('其实立刻开跑', deferredTurn: true);
 
       expect(mirror.stateFor(cid).queue, isEmpty, reason: '不能让幽灵横幅挂满 8s TTL');
+    });
+
+    test('出队激活的流式气泡时间戳晚于上一轮回复', () async {
+      const cid = 'psess_dm_activate_time';
+      await seedAgent('a_time');
+      c = makeController(cid, 'a_time');
+      final earlier = Message(
+        id: 'a1',
+        content: '上一轮回复',
+        timestampMs: 5000,
+        from: MessageFrom(id: 'a_time', type: 'agent', name: 'A1'),
+        type: MessageType.text,
+      );
+      c.messages.add(earlier);
+      c.messageIdMap[earlier.id] = earlier;
+      c.debugDmSendOverride = ({
+        required onHostQueued,
+        required onStreamChunk,
+      }) async {
+        onStreamChunk('新回复');
+        return null;
+      };
+
+      await c.processMessage('第二轮', deferredTurn: true);
+
+      final ids = c.messages.map((m) => m.content).toList();
+      final user = c.messages.firstWhere((m) => m.content == '第二轮');
+      final streaming =
+          c.messages.firstWhere((m) => m.id.startsWith('streaming_'));
+      expect(user.timestampMs, greaterThan(earlier.timestampMs));
+      expect(streaming.timestampMs, greaterThan(user.timestampMs));
+      expect(
+        ids.indexOf('上一轮回复'),
+        lessThan(ids.indexOf('第二轮')),
+      );
+      expect(
+        ids.indexOf('第二轮'),
+        lessThan(c.messages.indexWhere((m) => m.id == streaming.id)),
+      );
     });
 
     test('群聊出队激活后 0ms 横幅立刻收口', () async {

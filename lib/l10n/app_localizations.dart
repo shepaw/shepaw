@@ -3644,6 +3644,12 @@ abstract class AppLocalizations {
   /// **'该消息已开始回复'**
   String get chat_queueAlreadyStarted;
 
+  /// No description provided for @chat_queuePersistWarning.
+  ///
+  /// In zh, this message translates to:
+  /// **'队列已更新，但未能写入磁盘，重启后可能恢复'**
+  String get chat_queuePersistWarning;
+
   /// No description provided for @chat_queueDeleteFailed.
   ///
   /// In zh, this message translates to:

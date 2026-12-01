@@ -1069,6 +1069,7 @@
   "chat_queuePinTop": "置顶",
   "chat_queueSave": "保存",
   "chat_queueAlreadyStarted": "该消息已开始回复",
+  "chat_queuePersistWarning": "队列已更新，但未能写入磁盘，重启后可能恢复",
   "chat_queueDeleteFailed": "删除失败，请重试",
   "chat_queueEditFailed": "编辑失败，请重试",
   "chat_queueReorderFailed": "调整顺序失败，请重试",

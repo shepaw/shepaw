@@ -849,6 +849,8 @@ class _ChatScreenState extends State<ChatScreen>
       // 队列控制面 ACK：控制器用语义化 key 发 Toast，避免把原始 key 显示给用户。
       case 'chat_queueAlreadyStarted':
         return l10n.chat_queueAlreadyStarted;
+      case 'chat_queuePersistWarning':
+        return l10n.chat_queuePersistWarning;
       case 'chat_queueDeleteFailed':
         return l10n.chat_queueDeleteFailed;
       case 'chat_queueEditFailed':

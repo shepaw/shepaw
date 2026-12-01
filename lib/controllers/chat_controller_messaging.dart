@@ -511,6 +511,8 @@ mixin _MessagingOps on _ChatControllerBase {
           replyToId: capturedReplyToId,
           replyQuoteText: capturedReplyQuoteText,
           attachments: hasAttachments ? attachmentDataList : null,
+          attachmentMessages:
+              hasAttachments ? savedAttachmentMessages : null,
           mentions: mentions,
           instructionName: instructionName,
           deferredTurn: earlyDeferUi,
@@ -917,6 +919,9 @@ mixin _MessagingOps on _ChatControllerBase {
       awaitingHostHistory = false;
       outgoingUserMessageId = optimistic.user.id;
       outgoingStreamingId = optimistic.streaming.id;
+      // 出队激活前先记发送时的占位时间；activateTurnUi 会改成激活时刻，
+      // 避免乐观 streaming.timestampMs 被 sortMessagesByTime 顶到上一轮上面。
+      var activatedStreamingAtMs = optimistic.streaming.timestampMs;
       if (deferUi) {
         ensureOptimisticQueueItem(optimistic.user.id);
       } else {
@@ -976,8 +981,9 @@ mixin _MessagingOps on _ChatControllerBase {
         // 也不等 8s TTL 留下「1 条排队」的幽灵横幅。
         settleOptimisticQueueItem();
         myEpoch = ++_dmTurnEpoch;
+        final activatedNowMs = DateTime.now().millisecondsSinceEpoch;
         // 排队期间没有用户气泡（竞态 queued 时也已撤回）：用最新正文 +
-        // DateTime.now() 补建，时间戳才紧贴上一轮回复、排在本轮流式气泡之前。
+        // 激活时刻补建，时间戳才紧贴上一轮回复、排在本轮流式气泡之前。
         if (!messageIdMap.containsKey(optimistic.user.id)) {
           final bubble = QueuedMessage(
             id: optimistic.user.id,
@@ -991,7 +997,7 @@ mixin _MessagingOps on _ChatControllerBase {
           ).toChatBubble(
             userId: userId,
             userName: userName,
-            nowMs: DateTime.now().millisecondsSinceEpoch,
+            nowMs: activatedNowMs,
           );
           final attachmentRefs = activatedBubbleAttachmentRefs(
             attachments: attachments,
@@ -1013,8 +1019,30 @@ mixin _MessagingOps on _ChatControllerBase {
           sortMessagesByTime(messages);
           unawaited(persistActivatedUserBubble(activated));
         }
+        // 发送时的 optimistic.streaming.timestampMs 是入队时刻，比上一轮
+        // 回复更早。出队后必须改成激活时刻 + 1，否则排序会把它插到上一轮上面。
+        final streamingStamp = activatedNowMs + 1;
+        activatedStreamingAtMs = streamingStamp;
+        final activeStreaming = ChatStreamingText.withUpdatedContent(
+          messageIdMap[optimistic.streaming.id] ?? optimistic.streaming,
+          messageIdMap[optimistic.streaming.id]?.content ??
+              optimistic.streaming.content,
+          timestampMs: streamingStamp,
+        );
         if (!messageIdMap.containsKey(optimistic.streaming.id)) {
-          _placeStreamingBubble(optimistic.user, optimistic.streaming);
+          _placeStreamingBubble(
+            messageIdMap[optimistic.user.id] ?? optimistic.user,
+            activeStreaming,
+          );
+        } else {
+          final index = messages.indexWhere((m) => m.id == activeStreaming.id);
+          if (index >= 0) {
+            messages[index] = activeStreaming;
+          } else {
+            messages.add(activeStreaming);
+          }
+          messageIdMap[activeStreaming.id] = activeStreaming;
+          sortMessagesByTime(messages);
         }
         streaming.begin(optimistic.streaming.id, fromId: remoteAgent.id);
         isProcessing = true;
@@ -1049,7 +1077,7 @@ mixin _MessagingOps on _ChatControllerBase {
             id: sid,
             from: optimistic.streaming.from,
             to: optimistic.streaming.to,
-            timestampMs: optimistic.streaming.timestampMs,
+            timestampMs: activatedStreamingAtMs,
           ),
           liveContent.toString(),
         );
@@ -1060,7 +1088,7 @@ mixin _MessagingOps on _ChatControllerBase {
         // 不补回去会让后续 repointAnchor / activeWithin 判不出这一轮。
         streaming.messageId = sid;
         streaming.fromId ??= optimistic.streaming.from.id;
-        streaming.beganAtMs ??= optimistic.streaming.timestampMs;
+        streaming.beganAtMs ??= activatedStreamingAtMs;
         streaming.lastActivityAtMs ??= DateTime.now().millisecondsSinceEpoch;
         // clear() 会把 content 清空；不回填的话下一片 chunk 的
         // applyContentTo 只会把「clear 之后的后缀」写回气泡，之前收到的
@@ -2071,6 +2099,7 @@ mixin _MessagingOps on _ChatControllerBase {
       {String? replyToId,
       String? replyQuoteText,
       List<AttachmentData>? attachments,
+      List<Message>? attachmentMessages,
       List<MentionEntry> mentions = const [],
       Object? instructionName,
       String? continueOrchestrationId,
@@ -2195,6 +2224,13 @@ mixin _MessagingOps on _ChatControllerBase {
       return true;
     }
 
+    void forgetGroupOutgoingBubbles() {
+      _forgetDiscardedOutgoing(sendUserMessageId);
+      for (final message in attachmentMessages ?? const <Message>[]) {
+        _forgetDiscardedOutgoing(message.id);
+      }
+    }
+
     /// 排队期附件没有独立气泡（`deferChatInsert` 删了临时 DB 行）：出队
     /// 补建用户气泡时把 `pouch://` 引用挂回 metadata，并打上 pending 标记，
     /// 让主机 `message.created` 能用编辑后的权威正文覆盖本地行。与 DM 的
@@ -2300,7 +2336,7 @@ mixin _MessagingOps on _ChatControllerBase {
       final alreadyActivated = uiActivated || myEpoch != null;
       if (deferUi || alreadyActivated) return;
       deferUi = true;
-      _forgetDiscardedOutgoing(sendUserMessageId);
+      forgetGroupOutgoingBubbles();
       restorePreviousSharedState();
       // 竞态入队也要 0ms 横幅，不能等主机快照。
       ensureOptimisticQueueItem();
@@ -2402,6 +2438,7 @@ mixin _MessagingOps on _ChatControllerBase {
         userMessageId: sendUserMessageId,
         replyToId: replyToId,
         replyQuoteText: replyQuoteText,
+        instructionName: instructionName,
         flowMode: groupChannel?.flowMode ?? false,
         // 每个回合独立 token，排队期间不覆盖正在跑那一轮的取消句柄。
         acpCancellationToken: turnToken,
@@ -2464,7 +2501,7 @@ mixin _MessagingOps on _ChatControllerBase {
       }
     } on QueuedMessageDiscarded {
       sendFailed = true;
-      _forgetDiscardedOutgoing(sendUserMessageId);
+      forgetGroupOutgoingBubbles();
       // 没激活就收尾的排队回合：0ms 横幅护盾收口，共用状态原样交还。
       settleOptimisticQueueItem();
       restorePreviousSharedState();
@@ -2478,7 +2515,7 @@ mixin _MessagingOps on _ChatControllerBase {
       restorePreviousSharedState();
       if (isQueueFullRejection(e)) {
         // 队列满：Toast + 草稿回填，不写系统错误气泡、不弹群聊错误 toast。
-        _forgetDiscardedOutgoing(sendUserMessageId);
+        forgetGroupOutgoingBubbles();
         _restoreQueueToComposer(
           failedContent: content,
           failedAttachments: attachments,

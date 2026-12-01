@@ -222,6 +222,13 @@ class AttachedInstruction {
   }
 }
 
+/// 发给主机 `previews()` 的指令展示标题。结构化 Map 取 `name`，空则不写字段。
+String? instructionWireTitle(Object? raw) {
+  final title = AttachedInstruction.titleOf(raw)?.trim() ?? '';
+  if (title.isEmpty) return null;
+  return title;
+}
+
 /// 把 legacy String 或结构化 Map 写入消息 metadata 的统一入口。
 Map<String, dynamic>? instructionMessageMetadata(
   Object? value, [

@@ -1929,6 +1929,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chat_queueAlreadyStarted => '该消息已开始回复';
 
   @override
+  String get chat_queuePersistWarning => '队列已更新，但未能写入磁盘，重启后可能恢复';
+
+  @override
   String get chat_queueDeleteFailed => '删除失败，请重试';
 
   @override

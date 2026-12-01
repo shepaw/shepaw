@@ -12,6 +12,12 @@ import 'peer_approval_completer_resolver.dart';
 // 因此独立到本文件；`chat_controller.dart` 通过 export 重新导出以保持兼容。
 // ---------------------------------------------------------------------------
 
+/// 排队条目编辑的 ACK 结果。
+///
+/// [applied] 关闭编辑层；[gone] 条目已开跑或不在队列，关闭编辑层并已发全局
+/// Toast；[failed] 可重试，只在编辑层内联报错。
+enum QueueEditResult { applied, gone, failed }
+
 sealed class ChatEvent {}
 
 class ShowSnackBarEvent extends ChatEvent {

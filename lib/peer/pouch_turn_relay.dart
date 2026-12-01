@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../models/attachment_data.dart';
 import '../../models/client_device_info.dart';
+import '../../models/instruction_message.dart';
 import '../../models/message.dart';
 import '../../service_locator.dart' show getIt;
 import '../../services/local_database_service.dart';
@@ -51,12 +52,16 @@ class QueueMutationAck {
     this.affectedIds = const <String>[],
     this.snapshot,
     this.message,
+    this.persistWarning,
   });
 
   final String status;
   final List<String> affectedIds;
   final Map<String, dynamic>? snapshot;
   final String? message;
+
+  /// 内存与广播已生效，只有磁盘没写上。操作本身按成功收敛。
+  final String? persistWarning;
 
   bool get accepted => const <String>{
         'ok',
@@ -275,6 +280,7 @@ class PouchTurnRelay {
     List<String> mentionedAgentIds = const [],
     String? replyToId,
     String? replyQuoteText,
+    Object? instructionName,
     List<Map<String, dynamic>>? attachmentRefs,
     // 设计视图点选的上下文（C.3）：`{flow: {ref}, selection: [...]}`，主机据此
     // 把选中节点的原文带给群主，不必用语言描述"第二个并行里那个"。
@@ -295,6 +301,8 @@ class PouchTurnRelay {
       'mentioned_agent_ids': mentionedAgentIds,
       if (replyToId != null) 'reply_to_id': bareMessageId(replyToId),
       if (replyQuoteText != null) 'reply_quote_text': replyQuoteText,
+      if (instructionWireTitle(instructionName) case final title?)
+        'instruction_name': title,
       if (attachmentRefs != null) 'attachments': attachmentRefs,
       ...deviceInfo,
     };
@@ -310,6 +318,7 @@ class PouchTurnRelay {
     List<String> mentionedAgentIds = const [],
     String? replyToId,
     String? replyQuoteText,
+    Object? instructionName,
     List<AttachmentData>? attachments,
     void Function(String agentId, String agentName, String chunk)?
         onStreamChunk,
@@ -365,6 +374,7 @@ class PouchTurnRelay {
         mentionedAgentIds: mentionedAgentIds,
         replyToId: replyToId,
         replyQuoteText: replyQuoteText,
+        instructionName: instructionName,
         attachmentRefs: refs,
         flowContext: flowContext,
       ),
@@ -426,6 +436,7 @@ class PouchTurnRelay {
     String? userMessageId,
     String? replyToId,
     String? replyQuoteText,
+    Object? instructionName,
     List<AttachmentData>? attachments,
     void Function(String chunk)? onStreamChunk,
 
@@ -472,6 +483,8 @@ class PouchTurnRelay {
           'user_message_id': bareMessageId(userMessageId),
         if (replyToId != null) 'reply_to_id': bareMessageId(replyToId),
         if (replyQuoteText != null) 'reply_quote_text': replyQuoteText,
+        if (instructionWireTitle(instructionName) case final title?)
+          'instruction_name': title,
         if (channelId != null) 'channel_id': channelId,
         if (refs != null) 'attachments': refs,
         ...deviceInfo.toWireFields(),
@@ -1304,11 +1317,13 @@ class PouchTurnRelay {
       final rawStatus = (data['status'] as String?)?.trim() ?? '';
       status = rawStatus.isEmpty ? 'error' : rawStatus;
     }
+    final warning = data['persist_warning'];
     return QueueMutationAck(
       status: status,
       affectedIds: affectedIds,
       snapshot: snapshot,
       message: data['message'] as String?,
+      persistWarning: warning is String && warning.isNotEmpty ? warning : null,
     );
   }
 

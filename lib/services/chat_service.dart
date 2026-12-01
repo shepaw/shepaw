@@ -2480,6 +2480,7 @@ class ChatService {
 
     /// 引用回复时选中的部分文字（可选）；为空表示引用整条消息。
     String? replyQuoteText,
+    Object? instructionName,
     bool flowMode = false,
     Map<String, dynamic>? userMessageMetadata,
     String? continueOrchestrationId,
@@ -2516,6 +2517,7 @@ class ChatService {
         mentionedAgentIds: mentionedAgentIds,
         replyToId: replyToId,
         replyQuoteText: replyQuoteText,
+        instructionName: instructionName,
         attachments: attachments,
         onStreamChunk: onStreamChunk,
         onAgentStart: onAgentStart,

@@ -3,6 +3,7 @@ import 'dart:async' show Completer;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shepaw/controllers/chat_events.dart';
 import 'package:shepaw/l10n/app_localizations.dart';
 import 'package:shepaw/models/queued_message.dart';
 import 'package:shepaw/peer/services/session_runtime_mirror.dart';
@@ -23,7 +24,7 @@ Widget wrap(
   void Function(String)? onDelete,
   void Function(String, int)? onMove,
   VoidCallback? onClearAll,
-  Future<bool> Function(String, String)? onEditAsync,
+  Future<QueueEditResult> Function(String, String)? onEditAsync,
   void Function(String, int)? onReorder,
   void Function(String)? onWithdraw,
   Future<bool> Function(String)? onWithdrawAsync,
@@ -305,7 +306,7 @@ void main() {
     addTearDown(notifier.dispose);
     await tester.pumpWidget(wrap(
       notifier,
-      onEditAsync: (_, __) async => false,
+      onEditAsync: (_, __) async => QueueEditResult.failed,
     ));
 
     await tester.tap(find.byTooltip('展开'));
@@ -515,8 +516,7 @@ void main() {
 
     expect(asyncIds, ['t2']);
     expect(syncCalls, 0);
-    expect(find.byType(SnackBar), findsOneWidget);
-    expect(find.text('删除失败，请重试'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
   });
 
   testWidgets('展开行撤回同样走 onWithdrawAsync，抛错视为 ACK 失败', (tester) async {
@@ -537,8 +537,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(asyncIds, ['t2']);
-    expect(find.byType(SnackBar), findsOneWidget);
-    expect(find.text('删除失败，请重试'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
   });
 
   testWidgets('onEditAsync 抛错保留编辑层与输入，ACK 成功重试后关闭', (tester) async {
@@ -552,7 +551,7 @@ void main() {
         submissions.add((id, content));
         attempt++;
         if (attempt == 1) throw StateError('edit nack');
-        return true;
+        return QueueEditResult.applied;
       },
     ));
 

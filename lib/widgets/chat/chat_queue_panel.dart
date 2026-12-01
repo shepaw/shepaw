@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyDownEvent, LogicalKeyboardKey;
 
+import '../../controllers/chat_events.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/queued_message.dart';
 import '../../peer/services/session_runtime_mirror.dart';
@@ -37,9 +38,11 @@ class ChatQueuePanel extends StatefulWidget {
   final void Function(String id, int delta) onMove;
   final VoidCallback onClearAll;
 
-  /// 有 ACK 闭环的编辑：返回 true 才关闭编辑层，false / 抛错内联提示。
+  /// 有 ACK 闭环的编辑。[QueueEditResult.applied] / [QueueEditResult.gone]
+  /// 关闭编辑层；[QueueEditResult.failed] 与抛错只在层内报错。
   /// 未提供时退回同步 [onEdit] 并立即关闭。
-  final Future<bool> Function(String id, String content)? onEditAsync;
+  final Future<QueueEditResult> Function(String id, String content)?
+      onEditAsync;
 
   /// 拖拽 / 置顶：把 [id] 挪到 0-based 的绝对位置 [targetIndex]。
   /// 旧调用方不传时安全 no-op（拖拽依然可交互，但不会发帧）。
@@ -206,7 +209,10 @@ class _ChatQueuePanelState extends State<ChatQueuePanel> {
                         ),
                       ),
                     ),
-                    ..._queueMetadataPills(context, first, compact: true),
+                    // 窄屏同时有附件 / 引用 / 指令时，微标在剩余宽度里省略，
+                    // 不再把右侧按钮挤出屏幕。
+                    ..._queueMetadataPills(context, first, compact: true)
+                        .map((pill) => Flexible(child: pill)),
                   ],
                 ),
               ),
@@ -401,29 +407,23 @@ class _ChatQueuePanelState extends State<ChatQueuePanel> {
       widget.onWithdraw?.call(id);
       return;
     }
-    final failure = AppLocalizations.of(context).chat_queueDeleteFailed;
-    bool ok;
     try {
-      ok = await async(id);
+      await async(id);
     } catch (_) {
-      ok = false;
-    }
-    if (!ok && mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(failure)));
+      // 失败文案由控制器经事件总线发，这里不再叠一条 SnackBar。
     }
   }
 
-  Future<bool> _submitEdit(String id, String content) async {
+  Future<QueueEditResult> _submitEdit(String id, String content) async {
     final async = widget.onEditAsync;
     if (async == null) {
       widget.onEdit(id, content);
-      return true;
+      return QueueEditResult.applied;
     }
     try {
       return await async(id, content);
     } catch (_) {
-      return false;
+      return QueueEditResult.failed;
     }
   }
 
@@ -746,7 +746,7 @@ class _QueueEditSheet extends StatefulWidget {
   });
 
   final String initialContent;
-  final Future<bool> Function(String content) onSubmit;
+  final Future<QueueEditResult> Function(String content) onSubmit;
 
   @override
   State<_QueueEditSheet> createState() => _QueueEditSheetState();
@@ -791,14 +791,14 @@ class _QueueEditSheetState extends State<_QueueEditSheet> {
       _saving = true;
       _error = null;
     });
-    bool ok;
+    QueueEditResult result;
     try {
-      ok = await widget.onSubmit(_controller.text);
+      result = await widget.onSubmit(_controller.text);
     } catch (_) {
-      ok = false;
+      result = QueueEditResult.failed;
     }
     if (!mounted) return;
-    if (ok) {
+    if (result == QueueEditResult.applied || result == QueueEditResult.gone) {
       Navigator.of(context).pop();
       return;
     }

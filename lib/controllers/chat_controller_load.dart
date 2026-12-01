@@ -80,6 +80,8 @@ mixin _LoadOps on _ChatControllerBase {
       RemoteAgent? resolvedAgent;
       if (agentId != null) {
         resolvedAgent = await localDatabaseService.getRemoteAgentById(agentId!);
+        _relaysHostSheTurn =
+            resolvedAgent != null && relaysHostSheTurn(resolvedAgent);
         if (resolvedAgent != null) {
           agentName = resolvedAgent.name;
           agentAvatar = resolvedAgent.avatar;
