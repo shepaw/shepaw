@@ -46,7 +46,9 @@ import '../peer/services/peer_storage_service.dart';
 import '../peer/services/peer_connection_manager.dart';
 import '../peer/services/session_runtime_mirror.dart';
 import '../storage/store_uri_reader.dart';
-import '../peer/services/peer_connection.dart' show PeerConnectionEvent, PeerConnectionEventType;
+import '../peer/services/peer_connection.dart'
+    show PeerConnectionEvent, PeerConnectionEventType;
+import '../peer/services/peer_inflight_turn.dart' show bareMessageId;
 import '../peer/peer_approval_selection.dart';
 import '../peer/peer_agent_channel.dart' show isPeerAgentChannel;
 import '../peer/peer_approval_payload.dart';
@@ -95,6 +97,46 @@ part 'chat_controller_group_members.dart';
 part 'chat_controller_interactions.dart';
 part 'chat_controller_messaging.dart';
 part 'chat_controller_load.dart';
+
+/// `pouch_session_queue` 回执的细分结果。
+///
+/// `accepted` 沿用 [QueueMutationAck.accepted]：主机收到并回了权威快照，
+/// 护盾可以收敛；但它**不代表**这次改动真的落地。`changed` 只认 `status=ok`
+/// （编辑 / 重排关弹窗用），`removed` 还要求 `affected_ids` 非空（撤回回填
+/// 草稿用）。把三者混成一个 bool 会让 `already_started` 也把正文塞回输入框。
+class _QueueAckOutcome {
+  const _QueueAckOutcome({
+    required this.accepted,
+    required this.changed,
+    required this.removed,
+    this.gone = false,
+  });
+
+  const _QueueAckOutcome.rejected()
+      : accepted = false,
+        changed = false,
+        removed = false,
+        gone = false;
+
+  final bool accepted;
+  final bool changed;
+  final bool removed;
+
+  /// `already_started` / `not_found`：条目已经不在可编辑队列里。
+  final bool gone;
+}
+
+/// revision 0、没有 running / turn，且队列为空或只有本机乐观条。
+/// 这种占位不能挡住后来到达的主机权威快照。
+bool _isUnconfirmedLocalQueue(SessionState value) {
+  if (value.revision != 0 || value.isRunning || value.turnId.isNotEmpty) {
+    return false;
+  }
+  if (value.queue.isEmpty) return true;
+  return value.queue.every(
+    (item) => item.optimistic || item.requestId.startsWith('opt_'),
+  );
+}
 
 // ---------------------------------------------------------------------------
 // ChatController
@@ -224,12 +266,51 @@ abstract class _ChatControllerBase extends ChangeNotifier
     ];
   }
 
+  /// 0ms 乐观排队项的本地 id（`opt_<user_message_id>`）。主机的真实
+  /// `request_id` 由 relay 另行生成，这类 id 发给主机只会得到 `not_found`；
+  /// 面板据此隐藏全部改动入口，控制器也兜底拒绝。
+  Set<String> get optimisticQueueIds => <String>{
+        for (final item in sessionState?.value.queue ?? const <QueuedItem>[])
+          if (item.optimistic || item.requestId.startsWith('opt_'))
+            item.requestId,
+      };
+
   /// 当前会话在主机 SessionRuntime 里的 key。
+  ///
+  /// 群聊、惜宝 DM、非 Peer 储物袋回合用**原始 channel_id**。
+  /// Peer ACP（`agent_chat`）一律是 `agent:<远端 agentId>:<session>`，
+  /// 本地 channel 即使以 `psess_` / `dm_` 开头也不能按前缀提前返回——
+  /// 否则 0ms 乐观条会写进错误的 key，挡住主机权威快照。
   String? get sessionRuntimeKey {
     final cid = currentChannelId;
+    if (cid == null || cid.isEmpty) return null;
+    if (_hostQueueUsesRawChannelId(cid)) return cid;
     final aid = agentId;
-    if (cid == null || cid.isEmpty || aid == null || aid.isEmpty) return null;
-    return SessionRuntimeMirror.sessionKey(agentId: aid, channelId: cid);
+    if (aid == null || aid.isEmpty) return cid;
+    return SessionRuntimeMirror.sessionKey(
+      agentId: hubAgentIdFromRaw(aid, peerId: _agentSourcePeerId ?? ''),
+      channelId: cid,
+    );
+  }
+
+  /// 群 / 惜宝 / 非 Peer 储物袋：主机 key 就是 channel_id。
+  /// Peer ACP 即使 channel 带 `psess_` / `dm_` 也走 `agent:` 键。
+  bool _hostQueueUsesRawChannelId(String cid) {
+    if (isGroupMode || cid.startsWith('group_')) return true;
+    if (_isHostSheDm) return true;
+    if (isPeerAgent) return false;
+    const pouchPrefixes = <String>['psess_', 'group_', 'dm_'];
+    return pouchPrefixes.any(cid.startsWith);
+  }
+
+  /// 惜宝走 `pouch_dm_turn`，主机用原始 channel_id，不走 `agent:` 键。
+  bool get _isHostSheDm {
+    if (_relaysHostSheTurn) return true;
+    final aid = agentId;
+    if (aid == null || aid.isEmpty) return false;
+    if (SheService.isSheIdentity(aid)) return true;
+    final hub = hubAgentIdFromRaw(aid, peerId: _agentSourcePeerId ?? '');
+    return hub != aid && SheService.isSheIdentity(hub);
   }
 
   /// UI 直接订阅这份状态，不经过外层结构快照门控：
@@ -238,17 +319,48 @@ abstract class _ChatControllerBase extends ChangeNotifier
     // widget 测试常直接 new ChatController 而不跑 setupServiceLocator。
     if (!getIt.isRegistered<SessionRuntimeMirror>()) return null;
     final mirror = getIt<SessionRuntimeMirror>();
-    final key = sessionRuntimeKey;
-    if (key != null) {
-      final exact = mirror.peek(key);
-      // 对账把会话重置到 revision 0 后也要能拿到 notifier，否则
-      // running→idle 清理拿不到状态、气泡会一直挂在「正在输出」。
-      if (exact != null) return exact;
-    }
-    // 本地 agent id 与主机 agent_id 未必同一套：按 session_id 后缀兜底。
     final cid = currentChannelId;
     if (cid == null || cid.isEmpty) return null;
-    return mirror.notifierForChannel(cid);
+    final key = sessionRuntimeKey;
+    final bare = cid.startsWith('psess_') ? cid.substring(6) : cid;
+    final remoteAgentId = agentId == null || agentId!.isEmpty
+        ? null
+        : hubAgentIdFromRaw(agentId!, peerId: _agentSourcePeerId ?? '');
+    // 1) 精确 key；2) 主机保存的裸 `psess_` / `group_` / `dm_` 形态；
+    // 3) 老版本拼的 `psess_<bare>`；4) 按会话后缀 + remoteAgentId 消歧。
+    // 冷启动时自己建的占位 notifier 不能挡住后来到达的主机权威快照：
+    // agent_chat 的主机 key 是 `agent:<id>:<session>`，而本地兜底 key 是裸
+    // channel_id，两者形状不同。空占位先记着，找不到权威状态再退回它。
+    ValueNotifier<SessionState>? coldStart;
+    for (final candidate in <String?>[
+      key,
+      cid,
+      'psess_$bare',
+    ]) {
+      if (candidate == null || candidate.isEmpty) continue;
+      final exact = mirror.peek(candidate);
+      if (exact == null) continue;
+      final value = exact.value;
+      if (_isUnconfirmedLocalQueue(value)) {
+        coldStart ??= exact;
+        continue;
+      }
+      return exact;
+    }
+    final byChannel = mirror.notifierForChannel(
+      cid,
+      remoteAgentId: remoteAgentId,
+    );
+    // 只有乐观条的 revision 0 占位不能优先于主机权威快照。
+    if (byChannel != null && !_isUnconfirmedLocalQueue(byChannel.value)) {
+      return byChannel;
+    }
+    if (coldStart != null) return coldStart;
+    if (byChannel != null) return byChannel;
+    // 冷启动也要绑定：镜像里还没有这一份状态时不返回 null，否则首次排队
+    // 到达时面板永远挂不上。notifierFor 创建的空状态随后由 session.state 覆盖。
+    if (key == null || key.isEmpty) return null;
+    return mirror.notifierFor(key);
   }
 
   VoidCallback? _sessionRuntimeListener;
@@ -271,6 +383,39 @@ abstract class _ChatControllerBase extends ChangeNotifier
   /// 测试里核对切频道后缓存确实被清空。
   @visibleForTesting
   String? get debugRuntimeActiveTurnId => _runtimeActiveTurnId;
+
+  /// 测试 seam：直接核对队列改动四级路由解析，不用真的发控制帧。
+  @visibleForTesting
+  Future<String?> debugQueueHostPeerId(String channelId) =>
+      _queueHostPeerId(channelId);
+
+  /// 测试 seam：设置当前 Agent 的配对主机 peerId（第三级路由）。
+  @visibleForTesting
+  set debugAgentSourcePeerId(String? value) => _agentSourcePeerId = value;
+
+  /// 测试 seam：替换群回合的网络发送，纯逻辑用例不用起本地库 / 主机连接就能
+  /// 验证「排队回合不推进 groupTurnGate、首帧才激活」。
+  @visibleForTesting
+  Future<void> Function(
+    void Function() onHostQueued,
+    void Function(String agentId, String agentName) onAgentStart,
+  )? debugGroupSendOverride;
+
+  /// 测试 seam：替换 DM 发送的网络往返（其余控制器逻辑 / 回调照常跑）。
+  /// 用来验证排队期零气泡、队列满拒收、编辑正文缓存，不依赖真实主机连接。
+  @visibleForTesting
+  Future<Message?> Function({
+    required void Function() onHostQueued,
+    required void Function(String chunk) onStreamChunk,
+  })? debugDmSendOverride;
+
+  /// 测试 seam：在 [debugGroupSendOverride] 里触发 `onAllDone`（done 独占回合）。
+  @visibleForTesting
+  void Function()? debugGroupAllDoneForTest;
+
+  /// 测试 seam：跳过发送后的整页 DB 重载（只跑控制器发送路径）。
+  @visibleForTesting
+  bool debugSkipReloadsForTest = false;
 
   /// 消息列表被整体替换（DB 重载带回新的 metadata）时自增。
   /// 流程横幅的缓存用它做显式失效，普通重建 / 流式 chunk 不动它（A6-9）。
@@ -335,6 +480,11 @@ abstract class _ChatControllerBase extends ChangeNotifier
   /// Used to hide features that only apply to local/ACP agents (e.g. session
   /// system-prompt overrides, which peer relay does not forward).
   bool get isPeerAgent => _agentSourcePeerId != null;
+
+  /// 当前 DM 是主机惜宝（`pouch_dm_turn`），不是 Peer ACP。
+  /// 行 id 本身就是惜宝时不必等 agent 行加载；metadata 里的 `is_she`
+  /// 在 [refreshAgentStatus] / 加载频道时写入。
+  bool _relaysHostSheTurn = false;
 
   /// peer 连接状态变化订阅，用于让 peer agent 的在线状态实时跟随设备上/下线。
   StreamSubscription<PeerConnectionEvent>? _peerConnSub;
@@ -1593,9 +1743,14 @@ abstract class _ChatControllerBase extends ChangeNotifier
       {String? replyToId,
       String? replyQuoteText,
       List<AttachmentData>? attachments,
+      List<Message>? attachmentMessages,
       List<MentionEntry> mentions = const [],
       Object? instructionName,
-      String? continueOrchestrationId});
+      String? continueOrchestrationId,
+
+      /// null = 按当前会话是否已有在途回合自动判断（见 ChatSendPlanner.deferTurnUi）。
+      /// sendMessage 在上传附件前先算一次并透传，保证附件与正文的队列判定一致。
+      bool? deferredTurn});
   String? _resolveGroupInteractionMessageId({
     required String agentId,
     required String agentName,
@@ -1865,10 +2020,15 @@ abstract class _ChatControllerBase extends ChangeNotifier
     try {
       final agent = await localDatabaseService.getAgentById(id);
       if (agent == null) {
+        _relaysHostSheTurn = false;
         _applyAgentOnline(false);
         return;
       }
       final bool nextOnline;
+      final meta = agent.metadata;
+      _relaysHostSheTurn = agent.isPeerAgent &&
+          (SheService.isSheIdentity(agent.id, meta) ||
+              SheService.isSheIdentity(meta?['remote_agent_id'] as String?));
       if (agent.isPeerAgent) {
         // peer agent 通过 P2P 隧道访问对端本地 agent，其可用性完全取决于来源
         // 配对设备是否在线，因此在线状态直接跟随该设备的连接状态。
@@ -1994,71 +2154,328 @@ abstract class _ChatControllerBase extends ChangeNotifier
 
   bool _queueHas(String id) => messageQueue.any((item) => item.id == id);
 
-  /// 编辑：只把改动发给主机，列表由 `session.state` 收敛。
-  /// 本机不再原地改列表——那是第二份真相源。
-  bool editQueuedMessage(String id, String newContent) {
-    final content = newContent.trim();
-    if (content.isEmpty || !_queueHas(id)) return false;
-    _syncHostQueue(op: 'edit', itemId: id, content: content);
+  /// 0ms 乐观条是本机合成的 `opt_` id，主机没有这个 request_id。任何
+  /// 删除 / 编辑 / 撤回 / 重排名义上都还没落地，必须等主机权威快照自动收口。
+  bool _isOptimisticQueueId(String id) =>
+      id.startsWith('opt_') || optimisticQueueIds.contains(id);
+
+  bool _rejectOptimisticQueueOp(String id) {
+    if (!_isOptimisticQueueId(id)) return false;
+    _emit(ShowSnackBarEvent('chat_queueStillSubmitting'));
     return true;
   }
 
+  SessionRuntimeMirror? get _queueMirror =>
+      getIt.isRegistered<SessionRuntimeMirror>()
+          ? getIt<SessionRuntimeMirror>()
+          : null;
+
+  /// 队列操作一律挂在主机权威 session_key 上；冷启动没有快照时退回本地解析。
+  String? get _queueSessionKey {
+    final authoritative = sessionState?.value.sessionKey;
+    if (authoritative != null && authoritative.isNotEmpty) {
+      return authoritative;
+    }
+    return sessionRuntimeKey;
+  }
+
+  /// 发帧前挂上「在途变更护盾」：ACK 到达前的旧 session.state 不会把刚删掉
+  /// / 刚编辑的条目顶回界面。失败或超时由 [_sendQueueChange] 精准回滚。
+  String? _registerQueueMutation({
+    required QueueMutationKind kind,
+    List<String> targetIds = const <String>[],
+    Map<String, dynamic>? payload,
+  }) {
+    final mirror = _queueMirror;
+    final key = _queueSessionKey;
+    if (mirror == null || key == null || key.isEmpty) return null;
+    return mirror.registerQueueMutation(
+      sessionKey: key,
+      kind: kind,
+      targetIds: targetIds,
+      payload: payload,
+    );
+  }
+
+  void _settleQueueMutation(
+    String? opId, {
+    required bool success,
+    Map<String, dynamic>? snapshot,
+  }) {
+    if (opId == null || opId.isEmpty) return;
+    _queueMirror?.settleQueueMutation(
+      opId,
+      success: success,
+      snapshot: snapshot,
+    );
+  }
+
+  /// 从镜像（含挂起变更护盾的投影）里取本回合**仍在队列中时**的最新正文。
+  ///
+  /// 主机出队会先把 item 弹出再广播 `session.state(running, queue=[])`，
+  /// 激活那一刻才查必然查不到；这份查询只供发送期的监听缓存使用。
+  String? latestQueuedContentFor(
+    String userMessageId, {
+    String? sessionKey,
+    String? channelId,
+  }) {
+    final bare = bareMessageId(userMessageId);
+    String? fromState(SessionState? state) => state == null
+        ? null
+        : DmSendTurnPlanner.latestQueuedContent(
+            queue: state.queue,
+            userMessageId: userMessageId,
+            bareId: bare,
+          );
+    // 精确 session_key 与当前打开哪个频道无关：切页 / 别的设备编辑都不漏。
+    if (sessionKey != null && sessionKey.isNotEmpty) {
+      final exact = fromState(_queueMirror?.peek(sessionKey)?.value);
+      if (exact != null) return exact;
+    }
+    if (channelId != null && currentChannelId != channelId) return null;
+    return fromState(sessionState?.value);
+  }
+
+  /// 发送期订阅镜像变化，把编辑后的正文缓存下来；返回取消订阅的闭包。
+  /// 监听严格属于这一回合，调用方必须在 finally 里执行它。
+  VoidCallback? watchQueuedTurnContent({
+    required String userMessageId,
+    required String sessionKey,
+    required String channelId,
+    required void Function(String content) onContent,
+  }) {
+    final mirror = _queueMirror;
+    if (mirror == null) return null;
+    void capture() {
+      final latest = latestQueuedContentFor(
+        userMessageId,
+        sessionKey: sessionKey,
+        channelId: channelId,
+      );
+      if (latest != null && latest.isNotEmpty) onContent(latest);
+    }
+
+    mirror.changes.addListener(capture);
+    capture();
+    return () => mirror.changes.removeListener(capture);
+  }
+
+  static String _queueFailureKey(String op) {
+    if (op == 'edit') return 'chat_queueEditFailed';
+    if (op == 'move' || op == 'reorder') return 'chat_queueReorderFailed';
+    return 'chat_queueDeleteFailed';
+  }
+
+  /// 编辑：乐观护盾 + 单通道 ACK，列表由随帧快照收敛。
+  /// 同步版本给旧调用方 / 旧测试；面板用 [editQueuedMessageAsync] 等 ACK
+  /// 决定 spinner 与内联失败提示。
+  bool editQueuedMessage(String id, String newContent) {
+    final content = newContent.trim();
+    if (content.isEmpty || _rejectOptimisticQueueOp(id) || !_queueHas(id)) {
+      return false;
+    }
+    unawaited(editQueuedMessageAsync(id, content));
+    return true;
+  }
+
+  /// 等主机 `queue_ack`。编辑层用返回值决定关闭还是内联报错：
+  /// 网络失败不另弹全局 Toast；`already_started` / `not_found` 关闭弹层，
+  /// 由全局 Toast 说明这条已经不在队列里。
+  Future<QueueEditResult> editQueuedMessageAsync(
+    String id,
+    String content,
+  ) async {
+    final trimmed = content.trim();
+    if (trimmed.isEmpty || _rejectOptimisticQueueOp(id) || !_queueHas(id)) {
+      return QueueEditResult.failed;
+    }
+    final opId = _registerQueueMutation(
+      kind: QueueMutationKind.edit,
+      targetIds: <String>[id],
+      payload: <String, dynamic>{'item_id': id, 'content': trimmed},
+    );
+    final outcome = await _sendQueueChange(
+      op: 'edit',
+      ids: <String>[id],
+      itemId: id,
+      content: trimmed,
+      opId: opId,
+      emitFailureToast: false,
+    );
+    if (outcome.changed) return QueueEditResult.applied;
+    if (outcome.gone) return QueueEditResult.gone;
+    return QueueEditResult.failed;
+  }
+
   bool removeQueuedMessage(String id) {
-    if (!_queueHas(id)) return false;
-    unawaited(_commitQueueChange(op: 'remove', ids: [id], itemId: id));
+    if (_rejectOptimisticQueueOp(id) || !_queueHas(id)) return false;
+    unawaited(_commitQueueChange(
+      op: 'remove',
+      ids: <String>[id],
+      itemId: id,
+      kind: QueueMutationKind.remove,
+    ));
     return true;
   }
 
   bool moveQueuedMessage(String id, int delta) {
-    if (delta == 0 || !_queueHas(id)) return false;
-    _syncHostQueue(op: 'move', itemId: id, delta: delta);
+    if (delta == 0 || _rejectOptimisticQueueOp(id) || !_queueHas(id)) {
+      return false;
+    }
+    final currentIds = [for (final item in messageQueue) item.id];
+    final from = currentIds.indexOf(id);
+    final targetIndex = (from + delta).clamp(0, currentIds.length - 1).toInt();
+    final opId = _registerQueueMutation(
+      kind: QueueMutationKind.reorder,
+      targetIds: <String>[id],
+      // 护盾投影按 target_index 立即重排；上行帧仍用老主机的 move+delta。
+      payload: <String, dynamic>{
+        'item_id': id,
+        'delta': delta,
+        'target_index': targetIndex,
+      },
+    );
+    _syncHostQueue(op: 'move', itemId: id, delta: delta, opId: opId);
     return true;
+  }
+
+  /// 面板拖拽 / 一键置顶：一次 `reorder(target_index)` 取代多次 ±1 往返。
+  bool reorderQueuedMessage(String id, int targetIndex) {
+    if (_rejectOptimisticQueueOp(id) || !_queueHas(id)) return false;
+    final length = messageQueue.length;
+    if (targetIndex < 0 || targetIndex >= length) return false;
+    final opId = _registerQueueMutation(
+      kind: QueueMutationKind.reorder,
+      targetIds: <String>[id],
+      payload: <String, dynamic>{
+        'item_id': id,
+        'target_index': targetIndex,
+      },
+    );
+    _syncHostQueue(
+      op: 'reorder',
+      itemId: id,
+      targetIndex: targetIndex,
+      opId: opId,
+    );
+    return true;
+  }
+
+  /// 撤回至输入框：删掉这条排队消息，ACK 成功后把**完整正文**交回输入区。
+  /// 同步版本保留给旧调用方；面板用 [withdrawQueuedMessageAsync] 做 ACK 门控。
+  void withdrawQueuedMessage(String id) {
+    if (_rejectOptimisticQueueOp(id)) return;
+    unawaited(withdrawQueuedMessageAsync(id));
+  }
+
+  /// 只有 `status=ok && affectedIds.isNotEmpty` 才回填草稿：`already_started`
+  /// / `not_found` / `noop` 都带权威快照，但条目根本没被这次操作删掉，
+  /// 把正文塞回输入框会诱导用户在回合已经开跑后再发一遍。
+  Future<bool> withdrawQueuedMessageAsync(String id) async {
+    if (_rejectOptimisticQueueOp(id) || !_queueHas(id)) return false;
+    String? content;
+    String? replyToId;
+    String? replyQuote;
+    for (final item in sessionState?.value.queue ?? const <QueuedItem>[]) {
+      if (item.requestId != id) continue;
+      // preview 只有前 80 字，回填必须用 content。
+      content = item.content.isNotEmpty ? item.content : item.preview;
+      replyToId = item.replyToId;
+      replyQuote = item.replyQuote;
+      break;
+    }
+    final opId = _registerQueueMutation(
+      kind: QueueMutationKind.remove,
+      targetIds: <String>[id],
+    );
+    final outcome = await _sendQueueChange(
+      op: 'remove',
+      ids: <String>[id],
+      itemId: id,
+      opId: opId,
+    );
+    if (outcome.removed && content != null && content.isNotEmpty) {
+      _restoreQueueToComposer(
+        failedContent: content,
+        replyToId: replyToId,
+        replyQuoteText: replyQuote,
+      );
+    }
+    return outcome.removed;
   }
 
   void clearQueuedMessages() {
     final ids = [for (final item in messageQueue) item.id];
     if (ids.isEmpty) return;
-    unawaited(_commitQueueChange(op: 'clear', ids: ids));
+    // 0ms 乐观条没有主机 request_id：只清主机真正认得的条目；全是乐观条
+    // 时直接提示等提交完成，避免发一帧什么都删不掉的 clear。
+    final actionable = <String>[
+      for (final id in ids)
+        if (!_isOptimisticQueueId(id)) id,
+    ];
+    if (actionable.isEmpty) {
+      _emit(ShowSnackBarEvent('chat_queueStillSubmitting'));
+      return;
+    }
+    unawaited(_commitQueueChange(
+      op: 'clear',
+      ids: actionable,
+      kind: QueueMutationKind.clear,
+    ));
   }
 
-  /// 删掉或清空排队条：界面马上收起，同时通知主机取消这些还没开跑的回合。
-  ///
-  /// 主机没收下时把乐观更新还原，避免界面空了、消息却照样发出去。
+  /// 删掉或清空排队条：界面由护盾立刻收敛，主机回执后按快照定稿。
   Future<void> _commitQueueChange({
     required String op,
     required List<String> ids,
     String? itemId,
+    QueueMutationKind? kind,
+    Map<String, dynamic>? payload,
   }) async {
-    final mirror = getIt.isRegistered<SessionRuntimeMirror>()
-        ? getIt<SessionRuntimeMirror>()
-        : null;
-    final saved = mirror?.dropQueuedRequests(ids) ?? const <QueueSnapshot>[];
-    final ok = await _sendQueueChange(op: op, ids: ids, itemId: itemId);
-    if (!ok) {
-      mirror?.restoreQueueSnapshots(saved, ids);
+    final opId = _registerQueueMutation(
+      kind: kind ??
+          (op == 'clear' ? QueueMutationKind.clear : QueueMutationKind.remove),
+      targetIds: ids,
+      payload: payload,
+    );
+    final outcome = await _sendQueueChange(
+      op: op,
+      ids: ids,
+      itemId: itemId,
+      opId: opId,
+    );
+    if (!outcome.accepted) {
       LoggerService()
           .warning('host queue $op was not accepted', tag: 'HostQueue');
     }
   }
 
-  /// 把队列改动交到主机。删除和清空不走回合车道，避免排在正在跑的回合后面。
+  /// 编辑 / 重排等不改变队列长度的操作：同样等 ACK，失败精准回滚 + Toast。
   void _syncHostQueue({
     required String op,
     String? itemId,
     String? content,
     int? delta,
+    int? targetIndex,
+    String? opId,
   }) {
     final channelId = currentChannelId;
-    if (channelId == null || channelId.isEmpty) return;
+    if (channelId == null || channelId.isEmpty) {
+      _settleQueueMutation(opId, success: false);
+      _emit(ShowErrorSnackBarEvent(_queueFailureKey(op)));
+      return;
+    }
     unawaited(() async {
-      final ok = await _sendQueueChange(
+      final outcome = await _sendQueueChange(
         op: op,
         ids: itemId == null ? const <String>[] : <String>[itemId],
         itemId: itemId,
         content: content,
         delta: delta,
+        targetIndex: targetIndex,
+        opId: opId,
       );
-      if (!ok) {
+      if (!outcome.accepted) {
         LoggerService().warning('host queue $op failed', tag: 'HostQueue');
       }
     }());
@@ -2085,54 +2502,112 @@ abstract class _ChatControllerBase extends ChangeNotifier
     );
   }
 
-  Future<bool> _sendQueueChange({
+  /// 把队列改动交到主机。**单通道**：删除 / 清空不再并发 `agent_cancel`
+  /// （那是中断正在跑的回合用的），只发 `pouch_session_queue` 并真等 ACK。
+  /// 精确 `session_key` 优先；随帧快照负责最终收敛，失败/超时按 opId 回滚护盾。
+  /// 返回值区分「主机收到了」与「主机真的改动 / 删掉了」，调用方按需取用。
+  Future<_QueueAckOutcome> _sendQueueChange({
     required String op,
     required List<String> ids,
     String? itemId,
     String? content,
     int? delta,
+    int? targetIndex,
+    String? opId,
+
+    /// 编辑层自己有内联错误。网络失败时不要再弹一条一样的全局 Toast。
+    bool emitFailureToast = true,
   }) async {
+    const rejected = _QueueAckOutcome.rejected();
+    final failureKey = _queueFailureKey(op);
+    // 路由解析 / 发帧期间用户可能切频道：channel_id 与 session_key 都必须在
+    // 同一个「操作发起时刻」快照，护盾 op 也是按这份 key 登记的。等到 await
+    // 之后再读 getter 会把改动打到另一个会话上。
     final channelId = currentChannelId;
-    if (channelId == null || channelId.isEmpty) return false;
-    final peerId = await _queueHostPeerId(channelId);
-    if (peerId == null) return false;
-    final dropping = op == 'remove' || op == 'clear';
-    var cancelOk = false;
-    if (dropping) {
-      cancelOk = await PeerAgentClientService.instance.cancelQueuedOnHost(
-        peerId: peerId,
-        requestIds: ids,
-      );
+    final sessionKey = _queueSessionKey;
+    void fail(String key) {
+      _settleQueueMutation(opId, success: false);
+      if (emitFailureToast) _emit(ShowErrorSnackBarEvent(key));
     }
-    var mutateOk = false;
+
+    if (channelId == null || channelId.isEmpty) {
+      fail(failureKey);
+      return rejected;
+    }
+    // 兜底：0ms 乐观条的 id 是本机合成的，主机只会回 not_found。任何入口
+    // 漏了面板的禁用也必须在这里截住，绝不发一帧「成功的空操作」。
+    if ((itemId != null && _isOptimisticQueueId(itemId)) ||
+        ids.any(_isOptimisticQueueId)) {
+      _settleQueueMutation(opId, success: false);
+      _emit(ShowSnackBarEvent('chat_queueStillSubmitting'));
+      return rejected;
+    }
+    final peerId = await _queueHostPeerId(channelId);
+    if (peerId == null) {
+      // 路由解析不出来必须让用户看见失败，不能静默吞掉这次操作。
+      LoggerService()
+          .warning('host queue $op: no host route', tag: 'HostQueue');
+      fail(failureKey);
+      return rejected;
+    }
     try {
-      await PouchTurnRelay.instance.mutateQueue(
+      final ack = await PouchTurnRelay.instance.mutateQueue(
         hostPeerId: peerId,
         channelId: channelId,
         op: op,
+        sessionKey: sessionKey,
         itemId: itemId,
+        // reorder 的 item_ids 表示完整顺序，别把单条目标塞进去。
+        itemIds: ids.isNotEmpty && op != 'reorder' ? ids : null,
         content: content,
         delta: delta,
+        targetIndex: targetIndex,
       );
-      mutateOk = true;
+      if (!ack.accepted) {
+        throw StateError(ack.message ?? 'queue $op rejected: ${ack.status}');
+      }
+      // 成功：先应用随帧权威快照再移除护盾，条目不会闪回复活。
+      // 写盘失败但内存与广播已生效时主机回 status=ok + persist_warning，
+      // 这里同样按成功收敛，只额外提示可能不会保留。
+      _settleQueueMutation(opId, success: true, snapshot: ack.snapshot);
+      // 只有主机明确说「删掉了这些 id」才解开本机等待。not_found /
+      // already_started / noop 都表示条目不是被这次操作删掉的：护盾按快照
+      // 收敛即可，绝不能把仍在跑 / 已开跑的回合当排队条释放掉。
+      if ((op == 'remove' || op == 'clear') && ack.removed) {
+        PeerAgentClientService.instance.releaseQueuedLocalWaits(
+          <String>{...ids, ...ack.affectedIds}.toList(),
+        );
+      }
+      if (ack.alreadyStarted || (op == 'edit' && ack.status == 'not_found')) {
+        _emit(ShowSnackBarEvent('chat_queueAlreadyStarted'));
+      } else if (ack.persistWarning != null) {
+        _emit(ShowSnackBarEvent('chat_queuePersistWarning'));
+      }
+      return _QueueAckOutcome(
+        accepted: true,
+        changed: ack.changed,
+        removed: ack.removed,
+        gone: ack.alreadyStarted || ack.status == 'not_found',
+      );
     } catch (e) {
       LoggerService().warning('host queue $op failed: $e', tag: 'HostQueue');
+      fail(failureKey);
+      return rejected;
     }
-    final accepted = dropping ? (cancelOk || mutateOk) : mutateOk;
-    // 两种帧都没写进连接时，本机等待留着，调用方会把队列放回去。
-    if (accepted && dropping) {
-      PeerAgentClientService.instance.releaseQueuedLocalWaits(ids);
-    }
-    return accepted;
   }
 
   /// 排队改动要打回持有这条会话的主机。
   ///
-  /// 优先用发出这条回合的连接。储物袋路由解析失败时仍要能删，不能静默返回。
+  /// 四级路由：状态里的来源 peer（最权威，覆盖多主机 / 跨设备 / 重启恢复）
+  /// → 本机在途回合连接 → 当前 Agent 的配对主机 → 储物袋 Hub 兜底。
   Future<String?> _queueHostPeerId(String channelId) async {
+    final fromState = sessionState?.value.hostPeerId;
+    if (fromState != null && fromState.isNotEmpty) return fromState;
     final fromTurn =
         PeerAgentClientService.instance.peerIdForChannel(channelId);
     if (fromTurn != null && fromTurn.isNotEmpty) return fromTurn;
+    final source = _agentSourcePeerId;
+    if (source != null && source.isNotEmpty) return source;
     try {
       final route = await PouchTurnRelay.currentRoute();
       final id = route.hostPeerId;
@@ -2141,6 +2616,37 @@ abstract class _ChatControllerBase extends ChangeNotifier
       LoggerService().warning('queue route unavailable: $e', tag: 'HostQueue');
     }
     return null;
+  }
+
+  /// 撤回带回的引用：能在当前列表里找到原消息就挂回引用条。
+  void _restoreReplyChip(String? replyToId, String? replyQuoteText) {
+    final id = replyToId?.trim() ?? '';
+    if (id.isEmpty) return;
+    final bare = bareMessageId(id);
+    for (final message in messages) {
+      if (message.id == id || bareMessageId(message.id) == bare) {
+        startReply(
+          message,
+          selectedText:
+              replyQuoteText != null && replyQuoteText.isNotEmpty
+                  ? replyQuoteText
+                  : null,
+        );
+        return;
+      }
+    }
+    final quote = replyQuoteText?.trim() ?? '';
+    if (quote.isEmpty) return;
+    startReply(
+      Message(
+        id: id,
+        content: quote,
+        timestampMs: 0,
+        from: MessageFrom(id: '', type: 'user', name: ''),
+        type: MessageType.text,
+      ),
+      selectedText: quote,
+    );
   }
 
   /// 发送失败后把当前失败消息 + 待发送队列中的消息合并倒回输入框。
@@ -2155,6 +2661,8 @@ abstract class _ChatControllerBase extends ChangeNotifier
   void _restoreQueueToComposer({
     String? failedContent,
     List<AttachmentData>? failedAttachments,
+    String? replyToId,
+    String? replyQuoteText,
   }) {
     // 主机队列已受理的消息不能倒回，也不该因为一次发送失败就清空整个
     // 主机队列：只把本次失败的输入还原给用户。排队由 SessionRuntime
@@ -2162,6 +2670,7 @@ abstract class _ChatControllerBase extends ChangeNotifier
     final text = failedContent?.trim() ?? '';
     final attachments = failedAttachments ?? <AttachmentData>[];
     if (text.isEmpty && attachments.isEmpty) return;
+    _restoreReplyChip(replyToId, replyQuoteText);
     if (!isMounted) {
       // 离开页面时只持久化文本；附件无法重建。
       _persistRestoreAsDraft(text);

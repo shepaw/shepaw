@@ -787,6 +787,43 @@
   "chat_queueMoveDown": "Move down",
   "chat_queueCollapse": "Collapse",
   "chat_queueExpand": "Expand",
+  "chat_queueBadge": "Queued {count}",
+  "@chat_queueBadge": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chat_queueExpandedTitle": "Queued messages ({count})",
+  "@chat_queueExpandedTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chat_queueAutoSendHint": "Auto-sends after the current reply",
+  "chat_queueRetract": "Withdraw to edit",
+  "chat_queuePinTop": "Pin to top",
+  "chat_queueSave": "Save",
+  "chat_queueAlreadyStarted": "This message has already started",
+  "chat_queuePersistWarning": "Queue updated, but it could not be saved and may return after a restart",
+  "chat_queueDeleteFailed": "Delete failed, please retry",
+  "chat_queueEditFailed": "Edit failed, please retry",
+  "chat_queueReorderFailed": "Reorder failed, please retry",
+  "chat_queueFull": "This session's queue is full (50 messages)",
+  "chat_queueClearAllShort": "Clear all",
+  "chat_queueQuote": "Quote",
+  "chat_queueInstruction": "Instruction",
+  "chat_queueAttachmentCount": "📎{count}",
+  "@chat_queueAttachmentCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "chat_pendingFormDockTitle": "Waiting for your answer",
   "chat_pendingFormInDock": "Answer above the input box",
   "chat_pendingApprovalDockTitle": "Waiting for your approval",

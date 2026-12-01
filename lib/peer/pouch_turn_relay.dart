@@ -8,7 +8,9 @@ import 'package:uuid/uuid.dart';
 
 import '../../models/attachment_data.dart';
 import '../../models/client_device_info.dart';
+import '../../models/instruction_message.dart';
 import '../../models/message.dart';
+import '../../service_locator.dart' show getIt;
 import '../../services/local_database_service.dart';
 import '../../services/logger_service.dart';
 import '../../storage/pouch_context_switcher.dart';
@@ -20,6 +22,7 @@ import 'services/hub_group_sessions.dart';
 import 'services/peer_connection_manager.dart';
 import 'services/peer_connection.dart';
 import 'services/peer_inflight_turn.dart';
+import 'services/session_runtime_mirror.dart';
 import 'services/peer_turn_resume.dart';
 
 /// 用户从排队面板删掉了一条还没开跑的消息。
@@ -27,6 +30,55 @@ import 'services/peer_turn_resume.dart';
 /// 这不是发送失败：不要写错误气泡，也不要把正文倒回输入框。
 class QueuedMessageDiscarded implements Exception {
   const QueuedMessageDiscarded();
+}
+
+/// 主机会话队列被 `session_ack{disposition:'rejected', code:'queue_full'}` 拒收。
+///
+/// 发送路径据此只弹 Toast + 回填草稿，不写系统错误气泡。`toString()` 保留
+/// 主机给的原文，旧调用方按字符串展示错误时也不会丢原因。
+class QueueFullException implements Exception {
+  const QueueFullException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// `pouch_session_queue` 的权威回执。所有状态都带最新快照，客户端据此收敛。
+class QueueMutationAck {
+  const QueueMutationAck({
+    required this.status,
+    this.affectedIds = const <String>[],
+    this.snapshot,
+    this.message,
+    this.persistWarning,
+  });
+
+  final String status;
+  final List<String> affectedIds;
+  final Map<String, dynamic>? snapshot;
+  final String? message;
+
+  /// 内存与广播已生效，只有磁盘没写上。操作本身按成功收敛。
+  final String? persistWarning;
+
+  bool get accepted => const <String>{
+        'ok',
+        'noop',
+        'already_started',
+        'not_found',
+      }.contains(status);
+  bool get changed => status == 'ok';
+  bool get alreadyStarted => status == 'already_started';
+
+  /// 主机确实命中并删掉了排队条目。
+  ///
+  /// [accepted] 的语义保持不变：`noop` / `not_found` / `already_started`
+  /// 同样是「主机收下了这次改动并给了权威快照」，控制器必须先解除本地
+  /// 等待；但只有本 getter 为真时才有条目真的出队，才该释放这些回合的
+  /// 本地 Future（另一台设备删掉排队条时会另有 `queue_dropped` 定向帧）。
+  bool get removed => status == 'ok' && affectedIds.isNotEmpty;
 }
 
 /// 客户端把群编排 / 本机回合交给持有储物袋的主机。
@@ -77,12 +129,25 @@ class PouchTurnRelay {
       }
     }
     _pending.clear();
+    for (final entry in _pendingQueueOps.entries.toList()) {
+      if (!entry.value.isCompleted) {
+        entry.value.complete(const QueueMutationAck(
+          status: 'error',
+          message: '换了储物袋',
+        ));
+      }
+    }
+    _pendingQueueOps.clear();
     _attachRequests.clear();
     _lanes.clear();
   }
 
   final _uuid = const Uuid();
   final _pending = <String, _PendingTurn>{};
+
+  /// `pouch_session_queue.request_id` → 正在等待主机 `queue_ack` 的改动。
+  final _pendingQueueOps = <String, Completer<QueueMutationAck>>{};
+
   /// `turn_attach_req.request_id` → 正在续流的回合 `turnId`。
   final _attachRequests = <String, String>{};
   final _lanes = <String, Future<void>>{};
@@ -96,6 +161,11 @@ class PouchTurnRelay {
   /// 单测可缩短投递探测延迟。
   @visibleForTesting
   Duration? debugDeliveryProbeDelay;
+
+  /// 单测观察还有哪些队列改动在等 ACK（超时 / 换袋子后必须清空）。
+  @visibleForTesting
+  Iterable<String> get debugPendingQueueOpIds =>
+      _pendingQueueOps.keys.toList(growable: false);
 
   static const Duration _defaultDeliveryProbeDelay = Duration(seconds: 12);
   static const Duration _defaultReadTimeout = Duration(seconds: 15);
@@ -170,6 +240,7 @@ class PouchTurnRelay {
       pending.reattaching = false;
     }
   }
+
   final _pendingReadChannelIds = <String>{};
   final _pendingReadAgentByChannel = <String, String>{};
   final _pendingReadAllAgentIds = <String>{};
@@ -209,6 +280,7 @@ class PouchTurnRelay {
     List<String> mentionedAgentIds = const [],
     String? replyToId,
     String? replyQuoteText,
+    Object? instructionName,
     List<Map<String, dynamic>>? attachmentRefs,
     // 设计视图点选的上下文（C.3）：`{flow: {ref}, selection: [...]}`，主机据此
     // 把选中节点的原文带给群主，不必用语言描述"第二个并行里那个"。
@@ -229,6 +301,8 @@ class PouchTurnRelay {
       'mentioned_agent_ids': mentionedAgentIds,
       if (replyToId != null) 'reply_to_id': bareMessageId(replyToId),
       if (replyQuoteText != null) 'reply_quote_text': replyQuoteText,
+      if (instructionWireTitle(instructionName) case final title?)
+        'instruction_name': title,
       if (attachmentRefs != null) 'attachments': attachmentRefs,
       ...deviceInfo,
     };
@@ -244,6 +318,7 @@ class PouchTurnRelay {
     List<String> mentionedAgentIds = const [],
     String? replyToId,
     String? replyQuoteText,
+    Object? instructionName,
     List<AttachmentData>? attachments,
     void Function(String agentId, String agentName, String chunk)?
         onStreamChunk,
@@ -262,6 +337,9 @@ class PouchTurnRelay {
 
     /// 主机回显本轮实际用的会话和任务（B 4.5）。
     void Function(String sessionId, String? taskId)? onSessionResolved,
+
+    /// 主机竟把这轮排进了会话队列：调用方撤回乐观用户气泡 / 空占位。
+    void Function()? onQueued,
 
     /// 设计视图点选的上下文（C.3），原样并进群回合帧。
     Map<String, dynamic>? flowContext,
@@ -282,6 +360,7 @@ class PouchTurnRelay {
       hostPeerId: hostPeerId,
       channelId: channelId,
       trackLiveTurn: true,
+      onQueued: onQueued,
       frame: groupTurnFrame(
         channelId: channelId,
         content: content,
@@ -295,6 +374,7 @@ class PouchTurnRelay {
         mentionedAgentIds: mentionedAgentIds,
         replyToId: replyToId,
         replyQuoteText: replyQuoteText,
+        instructionName: instructionName,
         attachmentRefs: refs,
         flowContext: flowContext,
       ),
@@ -356,6 +436,7 @@ class PouchTurnRelay {
     String? userMessageId,
     String? replyToId,
     String? replyQuoteText,
+    Object? instructionName,
     List<AttachmentData>? attachments,
     void Function(String chunk)? onStreamChunk,
 
@@ -371,6 +452,9 @@ class PouchTurnRelay {
       Map<String, dynamic> data,
     )? onInteractionRequest,
     void Function(String requestId)? onRequestStarted,
+
+    /// 主机竟把这轮排进了会话队列：调用方撤回乐观用户气泡 / 空占位。
+    void Function()? onQueued,
   }) async {
     final buffer = StringBuffer();
     final refs = await _attachmentRefs(
@@ -387,6 +471,7 @@ class PouchTurnRelay {
       channelId: channelId,
       trackLiveTurn: true,
       onRequestStarted: onRequestStarted,
+      onQueued: onQueued,
       frame: <String, dynamic>{
         'type': dmRequestType,
         if (pouchId.isNotEmpty) 'pouch_id': pouchId,
@@ -398,6 +483,8 @@ class PouchTurnRelay {
           'user_message_id': bareMessageId(userMessageId),
         if (replyToId != null) 'reply_to_id': bareMessageId(replyToId),
         if (replyQuoteText != null) 'reply_quote_text': replyQuoteText,
+        if (instructionWireTitle(instructionName) case final title?)
+          'instruction_name': title,
         if (channelId != null) 'channel_id': channelId,
         if (refs != null) 'attachments': refs,
         ...deviceInfo.toWireFields(),
@@ -981,11 +1068,13 @@ class PouchTurnRelay {
   Future<void> debugSeedRelayPending({
     required String requestId,
     void Function(String requestId)? onRequestStarted,
+    void Function()? onQueued,
   }) {
     final pending = _PendingTurn(
       (_) {},
       hostPeerId: '',
       channelId: '',
+      onQueued: onQueued,
     );
     _pending[requestId] = pending;
     onRequestStarted?.call(requestId);
@@ -996,29 +1085,57 @@ class PouchTurnRelay {
   ///
   /// 不进回合那条车道。车道要等整轮 `done`，删除会排在正在跑的回合后面，
   /// 点了像没反应。这里把改动直接交给主机，界面以 `session.state` 为准。
-  Future<void> mutateQueue({
+  Future<QueueMutationAck> mutateQueue({
     required String hostPeerId,
     required String channelId,
     required String op,
+    String? sessionKey,
     String? itemId,
+    List<String>? itemIds,
     String? content,
     int? delta,
+    int? targetIndex,
+    Duration timeout = const Duration(seconds: 6),
   }) async {
-    final sent = await PeerConnectionManager.instance.sendControl(
-      hostPeerId,
-      <String, dynamic>{
-        'type': queueRequestType,
-        'request_id': _uuid.v4(),
-        'op': op,
-        'channel_id': channelId,
-        if (itemId != null) 'item_id': itemId,
-        if (content != null) 'content': content,
-        if (delta != null) 'delta': delta,
-      },
-      waitForReconnect: const Duration(seconds: 6),
-    );
+    final opId = _uuid.v4();
+    final completer = Completer<QueueMutationAck>();
+    // 先登记再发帧：同步回包 / 单测注入回包都不会把 ACK 丢掉。
+    _pendingQueueOps[opId] = completer;
+    final frame = <String, dynamic>{
+      'type': queueRequestType,
+      'request_id': opId,
+      'op': op,
+      'channel_id': channelId,
+      if (sessionKey != null && sessionKey.isNotEmpty)
+        'session_key': sessionKey,
+      if (itemId != null) 'item_id': itemId,
+      if (itemIds != null) 'item_ids': itemIds,
+      if (content != null) 'content': content,
+      if (delta != null) 'delta': delta,
+      if (targetIndex != null) 'target_index': targetIndex,
+    };
+    final bool sent;
+    try {
+      sent = await _sendControlFrame(
+        hostPeerId,
+        frame,
+        waitForReconnect: const Duration(seconds: 6),
+      );
+    } catch (_) {
+      _pendingQueueOps.remove(opId);
+      rethrow;
+    }
     if (!sent) {
+      _pendingQueueOps.remove(opId);
       throw StateError('无法把队列改动交给主机');
+    }
+    try {
+      // 超时异常交给调用方回滚乐观护盾。ACK 迟到时 op 已不在表里，但
+      // onEvent 仍会把随帧的权威快照喂给 mirror —— not_found / noop 这类
+      // 状态主机不会再广播 session.state，那是唯一的收敛源。
+      return await completer.future.timeout(timeout);
+    } finally {
+      _pendingQueueOps.remove(opId);
     }
   }
 
@@ -1033,6 +1150,7 @@ class PouchTurnRelay {
       onEvent(<String, dynamic>{
         'request_id': requestId,
         'kind': 'error',
+        'code': data['code'],
         'message': data['message'] as String? ?? '主机会话队列已满',
       });
       return;
@@ -1047,6 +1165,20 @@ class PouchTurnRelay {
       pending.deliveryProbeTimer = null;
       if (disposition == 'queued') {
         pending.hostQueued = true;
+        // session_ack 是单播且可能丢帧，重发同一 request_id 会收到两份
+        // queued 回执。onQueued 要撤回乐观气泡 / 本地 SQLite 行，必须恰好
+        // 触发一次；标记先置位，回调抛异常也不再重试。
+        if (!pending.queuedNotified) {
+          pending.queuedNotified = true;
+          final onQueued = pending.onQueued;
+          if (onQueued != null) {
+            try {
+              onQueued();
+            } catch (_) {
+              // 撤回乐观气泡失败不该把这一轮已排队的确认吞掉。
+            }
+          }
+        }
         pending.onProgress?.call();
       } else if (disposition == 'started') {
         pending.hostQueued = false;
@@ -1099,7 +1231,9 @@ class PouchTurnRelay {
     final requestId = data['request_id'] as String? ?? '';
     if (requestId.isEmpty) return;
     final pending = _pending[requestId];
-    if (pending == null || pending.completer.isCompleted || pending.heardFromHost) {
+    if (pending == null ||
+        pending.completer.isCompleted ||
+        pending.heardFromHost) {
       return;
     }
     final retryAfterMs = (data['retry_after_ms'] as num?)?.toInt() ?? 1000;
@@ -1132,7 +1266,8 @@ class PouchTurnRelay {
       frame,
       waitForReconnect: const Duration(seconds: 6),
     );
-    if (!identical(_pending[turnId], pending) || pending.completer.isCompleted) {
+    if (!identical(_pending[turnId], pending) ||
+        pending.completer.isCompleted) {
       return;
     }
     if (!sent) {
@@ -1159,14 +1294,110 @@ class PouchTurnRelay {
     }
   }
 
-  void onEvent(Map<String, dynamic> data) {
+  QueueMutationAck _queueAckFromEvent(Map<String, dynamic> data, String kind) {
+    final rawAffected = data['affected_ids'];
+    final affectedIds = rawAffected is List
+        ? rawAffected.whereType<String>().toList(growable: false)
+        : const <String>[];
+    Map<String, dynamic>? snapshot;
+    final rawSnapshot = data['snapshot'];
+    if (rawSnapshot is Map) {
+      try {
+        snapshot = Map<String, dynamic>.from(rawSnapshot);
+      } catch (_) {
+        snapshot = null;
+      }
+    }
+    final String status;
+    if (kind == 'queue_ok') {
+      status = 'ok';
+    } else if (kind == 'error') {
+      status = 'error';
+    } else {
+      final rawStatus = (data['status'] as String?)?.trim() ?? '';
+      status = rawStatus.isEmpty ? 'error' : rawStatus;
+    }
+    final warning = data['persist_warning'];
+    return QueueMutationAck(
+      status: status,
+      affectedIds: affectedIds,
+      snapshot: snapshot,
+      message: data['message'] as String?,
+      persistWarning: warning is String && warning.isNotEmpty ? warning : null,
+    );
+  }
+
+  /// 把 `queue_ack` 随帧的权威快照落地到镜像。
+  ///
+  /// 幂等：`SessionRuntimeMirror.apply` 只认更大的 revision，同一份快照
+  /// 被 onEvent 和控制器 `settleQueueMutation` 各喂一次不会回退状态；
+  /// [sourcePeerId] 只在快照被接受时写入 `hostPeerId`，不绕过任何身份闸门。
+  void _applyQueueAckSnapshot(
+    Object? snapshot, {
+    String? sourcePeerId,
+  }) {
+    if (snapshot is! Map || !getIt.isRegistered<SessionRuntimeMirror>()) return;
+    try {
+      getIt<SessionRuntimeMirror>().apply(
+        Map<String, dynamic>.from(snapshot),
+        sourcePeerId: sourcePeerId,
+      );
+    } catch (_) {
+      // 快照格式异常不能把已经收到的权威 ACK 吞掉。
+    }
+  }
+
+  /// [sourcePeerId] 是这帧 `pouch_turn_event` 来自的连接对端；多主机配对时
+  /// 用它把 ACK 快照的 `hostPeerId` 归到正确的主机，不用「当前连着哪台」猜。
+  void onEvent(Map<String, dynamic> data, {String? sourcePeerId}) {
     final requestId = data['request_id'] as String? ?? '';
+    final kind = data['kind'] as String? ?? '';
+    // 队列改动 ACK 用的是 op uuid，不是 turn id：必须在 _pending 早退之前处理。
+    // 「迟到」的 ACK（6s 超时 / 换袋子后 completer 已被摘掉）依然是唯一权威
+    // 收敛源：not_found / noop / already_started 主机不会再广播 session.state，
+    // 所以无论 op 还在不在，snapshot 都先喂给 mirror。
+    final isQueueAck = kind == 'queue_ack' || kind == 'queue_ok';
+    // 先落地权威快照，再看这次 op 还在不在表里。legacy `error` 也可能带
+    // snapshot；普通回合错误没有该字段，`_applyQueueAckSnapshot` 是 no-op。
+    if (isQueueAck || kind == 'error') {
+      _applyQueueAckSnapshot(data['snapshot'], sourcePeerId: sourcePeerId);
+    }
+    final queuedOp = _pendingQueueOps[requestId];
+    if (queuedOp != null && (isQueueAck || kind == 'error')) {
+      _pendingQueueOps.remove(requestId);
+      // resetForPouchSwitch 可能已经以 error 收口过这个 completer。
+      if (!queuedOp.isCompleted) {
+        queuedOp.complete(_queueAckFromEvent(data, kind));
+      }
+      return;
+    }
+    if (isQueueAck && !_pending.containsKey(requestId)) {
+      // 迟到 ACK 的快照已经落地；没有对应的 turn 时到此为止。老主机给
+      // **回合**发的 queue_ok 仍要继续走下面的 completeOn 收口。
+      return;
+    }
+    // 另一台设备删掉了这条排队回合：定向终止，不再等 25 小时队列 watchdog。
+    // 只在主机确实把它排队、而且还没流出任何正文时收口：同一个 request_id
+    // 被复用（一条在跑、一条已删）时，running 那条的流不能被孤儿化。
+    if (kind == 'queue_dropped') {
+      final pending = _pending[requestId];
+      // service 的 releaseQueuedLocalWaits 可能已经先 complete 过：这里仍要
+      // 把 _pending 里的槽位清掉，discardPending 自己对 completed 是 no-op。
+      final safeToDiscard = pending != null &&
+          pending.hostQueued &&
+          (!pending.heardFromHost || pending.receivedContentLength == 0);
+      if (safeToDiscard) {
+        discardPending(requestId);
+        final dropped = _pending.remove(requestId);
+        dropped?.disposeTimers();
+      }
+      return;
+    }
     final pending = _pending[requestId];
     if (pending == null) return;
     pending.heardFromHost = true;
     pending.deliveryProbeTimer?.cancel();
     pending.deliveryProbeTimer = null;
-    final kind = data['kind'] as String? ?? '';
     // 任何回合进度帧（chunk/thinking/tool_*/start/metadata/done）都说明已经
     // 开跑，解除排队标记并重挂 watchdog；只有 error/queued 例外。
     if (kind != 'error' && kind != 'queued') {
@@ -1178,8 +1409,11 @@ class PouchTurnRelay {
       _attachRequests.removeWhere((_, id) => id == requestId);
       _pending.remove(requestId);
       final message = data['message'] as String? ?? '主机回合失败';
+      final Object failure = data['code'] == 'queue_full'
+          ? QueueFullException(message)
+          : StateError(message);
       if (!pending.completer.isCompleted) {
-        pending.completer.completeError(StateError(message));
+        pending.completer.completeError(failure);
       }
       return;
     }
@@ -1261,6 +1495,7 @@ class PouchTurnRelay {
     bool trackLiveTurn = false,
     Duration? timeout,
     void Function(String requestId)? onRequestStarted,
+    void Function()? onQueued,
     Set<String> completeOn = const {'done', 'queued', 'queue_ok'},
   }) async {
     if (trackLiveTurn) _ensureConnectionListener();
@@ -1276,6 +1511,7 @@ class PouchTurnRelay {
       channelId: channelId ?? '',
       trackLiveTurn: trackLiveTurn,
       outgoingFrame: Map<String, dynamic>.from(frame),
+      onQueued: onQueued,
       completeOn: completeOn,
     );
     _pending[id] = pending;
@@ -1445,6 +1681,7 @@ class _PendingTurn {
     required this.channelId,
     this.trackLiveTurn = false,
     this.outgoingFrame,
+    this.onQueued,
     this.completeOn = const {'done', 'queued', 'queue_ok'},
   });
 
@@ -1453,6 +1690,7 @@ class _PendingTurn {
   final String channelId;
   final bool trackLiveTurn;
   final Map<String, dynamic>? outgoingFrame;
+  final void Function()? onQueued;
   final Set<String> completeOn;
   final Completer<void> completer = Completer<void>();
   Map<String, dynamic> done = const {};
@@ -1460,6 +1698,10 @@ class _PendingTurn {
   /// 主机已把这条收进会话队列：排队超过 30 分钟是正常情况（上一轮还没
   /// 跑完），超时上限放宽到 25 小时，避免误判失败后主机又照常执行。
   bool hostQueued = false;
+
+  /// `session_ack{disposition:'queued'}` 是否已经通知过 [onQueued]。
+  /// 主机单播回执可能重复（丢帧后重发），回调只跑一次。
+  bool queuedNotified = false;
 
   /// 已收到该回合的 UTF-16 正文长度，用于断线重连 `turn_attach_req` 断点续传与去重。
   int receivedContentLength = 0;

@@ -1982,6 +1982,61 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chat_queueExpand => 'Expand';
 
   @override
+  String chat_queueBadge(int count) {
+    return 'Queued $count';
+  }
+
+  @override
+  String chat_queueExpandedTitle(int count) {
+    return 'Queued messages ($count)';
+  }
+
+  @override
+  String get chat_queueAutoSendHint => 'Auto-sends after the current reply';
+
+  @override
+  String get chat_queueRetract => 'Withdraw to edit';
+
+  @override
+  String get chat_queuePinTop => 'Pin to top';
+
+  @override
+  String get chat_queueSave => 'Save';
+
+  @override
+  String get chat_queueAlreadyStarted => 'This message has already started';
+
+  @override
+  String get chat_queuePersistWarning =>
+      'Queue updated, but it could not be saved and may return after a restart';
+
+  @override
+  String get chat_queueDeleteFailed => 'Delete failed, please retry';
+
+  @override
+  String get chat_queueEditFailed => 'Edit failed, please retry';
+
+  @override
+  String get chat_queueReorderFailed => 'Reorder failed, please retry';
+
+  @override
+  String get chat_queueFull => 'This session\'s queue is full (50 messages)';
+
+  @override
+  String get chat_queueClearAllShort => 'Clear all';
+
+  @override
+  String get chat_queueQuote => 'Quote';
+
+  @override
+  String get chat_queueInstruction => 'Instruction';
+
+  @override
+  String chat_queueAttachmentCount(int count) {
+    return '📎$count';
+  }
+
+  @override
   String get chat_pendingFormDockTitle => 'Waiting for your answer';
 
   @override

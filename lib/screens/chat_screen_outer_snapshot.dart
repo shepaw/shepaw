@@ -36,6 +36,11 @@ class OuterStructuralSnapshot {
   final String? highlightedMessageId;
   final int queueLength;
 
+  /// 主机 `session.state` 的 revision。编辑 / 重排 / 撤回不会改队列长度，
+  /// 但外层要跟着重建 `ChatQueuePanel`（重新绑定当前会话的 notifier 与回调）。
+  /// 可选字段带默认值，方便直接构造快照的旧测试继续编译。
+  final int sessionStateRevision;
+
   const OuterStructuralSnapshot({
     required this.messageCount,
     required this.streamingMessageId,
@@ -61,6 +66,7 @@ class OuterStructuralSnapshot {
     required this.hasReplyingTo,
     required this.highlightedMessageId,
     required this.queueLength,
+    this.sessionStateRevision = 0,
   });
 
   factory OuterStructuralSnapshot.of(ChatController c) {
@@ -89,6 +95,7 @@ class OuterStructuralSnapshot {
       hasReplyingTo: c.replyingToMessage != null,
       highlightedMessageId: c.highlightedMessageId,
       queueLength: c.messageQueue.length,
+      sessionStateRevision: c.sessionState?.value.revision ?? 0,
     );
   }
 
@@ -120,7 +127,8 @@ class OuterStructuralSnapshot {
         other.sourceDeviceLabel == sourceDeviceLabel &&
         other.hasReplyingTo == hasReplyingTo &&
         other.highlightedMessageId == highlightedMessageId &&
-        other.queueLength == queueLength;
+        other.queueLength == queueLength &&
+        other.sessionStateRevision == sessionStateRevision;
   }
 
   @override
@@ -149,5 +157,6 @@ class OuterStructuralSnapshot {
         hasReplyingTo,
         highlightedMessageId,
         queueLength,
+        sessionStateRevision,
       ]);
 }

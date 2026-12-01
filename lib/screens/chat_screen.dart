@@ -849,6 +849,23 @@ class _ChatScreenState extends State<ChatScreen>
         return l10n.chat_peerTurnStillRunning;
       case 'chat_answerAfterReply':
         return l10n.chat_answerAfterReply;
+      // 队列控制面 ACK：控制器用语义化 key 发 Toast，避免把原始 key 显示给用户。
+      case 'chat_queueAlreadyStarted':
+        return l10n.chat_queueAlreadyStarted;
+      case 'chat_queuePersistWarning':
+        return l10n.chat_queuePersistWarning;
+      case 'chat_queueDeleteFailed':
+        return l10n.chat_queueDeleteFailed;
+      case 'chat_queueEditFailed':
+        return l10n.chat_queueEditFailed;
+      case 'chat_queueReorderFailed':
+        return l10n.chat_queueReorderFailed;
+      case 'chat_queueFull':
+        return l10n.chat_queueFull;
+      // 0ms 乐观排队条还没拿到主机 request_id：此时任何队列改动都会
+      // not_found，用现成的「请稍候」词条轻提示，等权威快照自动收口。
+      case 'chat_queueStillSubmitting':
+        return l10n.pouch_busy;
       case 'osTool_approvalExpired':
         return l10n.osTool_approvalExpired;
       case 'chat_historyLoadFailed':
@@ -2171,8 +2188,7 @@ class _ChatScreenState extends State<ChatScreen>
     }
     // 结构化 metadata 保存本次实际投递的全文（含前缀与补充说明）；
     // 兼容读仍支持旧 String 标题，但新发送一律写结构化对象。
-    final content =
-        pill == null ? note : _instructionSendContent(pill, note);
+    final content = pill == null ? note : _instructionSendContent(pill, note);
     _controller.sendMessage(
       content: content,
       instructionName: _instructionSendMetadata(pill, note, content),
@@ -4307,15 +4323,41 @@ class _ChatScreenState extends State<ChatScreen>
 
             // 唯一的主机会话队列面板：只读提示与可编辑队列已合并。
             // 它自己订阅 SessionRuntimeMirror，状态一变同帧重画。
+            // ValueKey 按会话区分：切换频道时展开态不串到下一个会话。
             if (!c.isViewingGroupBoundMemberSession &&
                 !c.isViewingSheBoundSession)
-              ChatQueuePanel(
-                items: c.messageQueue,
-                state: c.sessionState,
-                onEdit: (id, newContent) => c.editQueuedMessage(id, newContent),
-                onDelete: (id) => c.removeQueuedMessage(id),
-                onMove: (id, delta) => c.moveQueuedMessage(id, delta),
-                onClearAll: () => c.clearQueuedMessages(),
+              AnimatedBuilder(
+                // 审批 / 提问停靠卡由 contentListenable 驱动，不在外层结构
+                // 快照里。这里同口径重算可见性：卡片出现时强制队列面板保持
+                // 单行折叠，避免三重停靠挤压消息视口。
+                animation: c.contentListenable,
+                builder: (context, _) {
+                  final hasPendingInteraction = dockedPendingInteraction(
+                        c.messages,
+                        approvalIsLive: c.isApprovalCardLive,
+                        channelId: c.currentChannelId,
+                      ) !=
+                      null;
+                  return ChatQueuePanel(
+                    key: ValueKey('queue_${c.currentChannelId}'),
+                    items: c.messageQueue,
+                    state: c.sessionState,
+                    optimisticIds: c.optimisticQueueIds,
+                    compactOnly: hasPendingInteraction,
+                    onEdit: (id, newContent) =>
+                        c.editQueuedMessage(id, newContent),
+                    // 等主机 queue_ack 成功再关编辑层 / 回填输入框。
+                    onEditAsync: (id, newContent) =>
+                        c.editQueuedMessageAsync(id, newContent),
+                    onDelete: (id) => c.removeQueuedMessage(id),
+                    onMove: (id, delta) => c.moveQueuedMessage(id, delta),
+                    onClearAll: () => c.clearQueuedMessages(),
+                    onReorder: (id, targetIndex) =>
+                        c.reorderQueuedMessage(id, targetIndex),
+                    onWithdraw: (id) => c.withdrawQueuedMessage(id),
+                    onWithdrawAsync: (id) => c.withdrawQueuedMessageAsync(id),
+                  );
+                },
               ),
 
             // Bound sessions (group member / She relay): input disabled +

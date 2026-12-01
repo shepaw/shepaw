@@ -212,7 +212,6 @@ class ChatService {
   late final GroupDispatchParser _groupDispatchParser =
       GroupDispatchParser(_databaseService);
 
-
   /// Sub-service: session management (create/list DM sessions)
   late final SessionService _sessionService = SessionService(_databaseService);
 
@@ -375,7 +374,6 @@ class ChatService {
       );
     }
   }
-
 
   /// Notifier that emits the set of agent IDs currently typing in 1:1 chats.
   final ValueNotifier<Set<String>> typingAgentIds =
@@ -635,8 +633,7 @@ class ChatService {
   @visibleForTesting
   int Function()? debugNowMs;
 
-  int _nowMs() =>
-      debugNowMs?.call() ?? DateTime.now().millisecondsSinceEpoch;
+  int _nowMs() => debugNowMs?.call() ?? DateTime.now().millisecondsSinceEpoch;
 
   /// 主机权威 idle 信号收口该会话残留的 1:1 在途任务。
   ///
@@ -652,8 +649,7 @@ class ChatService {
   /// `PeerAgentClientService.settleInflightTurnsForHostIdle`）。
   int settleHostIdleTurn(HostIdleSignal signal) {
     final nowMs = _nowMs();
-    final settled = _settleDmTasks((channelId, task) =>
-        hostIdleSettlesDmTask(
+    final settled = _settleDmTasks((channelId, task) => hostIdleSettlesDmTask(
           channelId: channelId,
           task: task,
           signal: signal,
@@ -824,7 +820,8 @@ class ChatService {
     // 排队回合也占着前台引用计数，但故意不在 _activeTasks 里；只收活跃表
     // 会让状态栏图标继续挂着（见 AgentMessagingService 的注释）。
     try {
-      return settled + _agentMessagingService.settleDeferredForegroundTasks(
+      return settled +
+          _agentMessagingService.settleDeferredForegroundTasks(
             shouldSettle: shouldSettle,
           );
     } catch (e) {
@@ -864,7 +861,6 @@ class ChatService {
     }
 
     await _interruptDeadGroupAcpChannels();
-
   }
 
   /// Mark an active task as interrupted by background, save partial content
@@ -1346,7 +1342,6 @@ class ChatService {
     void Function(Map<String, dynamic> metadata)? onMessageMetadata,
     void Function(Map<String, dynamic> historyRequestData)? onRequestHistory,
     CliApprovalHandler? onOsToolConfirmation,
-
     ACPCancellationToken? acpCancellationToken,
     List<AttachmentData>? attachments,
     Message? existingUserMessage,
@@ -1409,6 +1404,44 @@ class ChatService {
   /// 收到该回合第一个帧时调用。
   void activateDeferredDmTask(String channelId, {String? userMessageId}) =>
       _agentMessagingService.activateDeferredDmTask(
+        channelId,
+        userMessageId: userMessageId,
+      );
+
+  /// 误判空闲的乐观 DM 发送前，暂存上一轮占用的 ActiveTask（见
+  /// [AgentMessagingService.stashActiveDmTask]）。
+  void stashActiveDmTask(String channelId, {required String userMessageId}) =>
+      _agentMessagingService.stashActiveDmTask(
+        channelId,
+        userMessageId: userMessageId,
+      );
+
+  /// 主机回 `session_ack{queued}`：把这一条挪进挂起表并还原上一轮任务。
+  void deferQueuedAndRestoreActiveDmTask(
+    String channelId, {
+    required String userMessageId,
+  }) =>
+      _agentMessagingService.deferQueuedAndRestoreActiveDmTask(
+        channelId,
+        userMessageId: userMessageId,
+      );
+
+  /// 队列拒收 / 发送失败：只还原上一轮的 ActiveTask，不挂起被拒的这一条。
+  void restoreStashedActiveDmTask(
+    String channelId, {
+    required String userMessageId,
+  }) =>
+      _agentMessagingService.restoreStashedActiveDmTask(
+        channelId,
+        userMessageId: userMessageId,
+      );
+
+  /// 本回合没有走 queued 分支：丢掉发送前的暂存引用。
+  void discardStashedActiveDmTask(
+    String channelId, {
+    required String userMessageId,
+  }) =>
+      _agentMessagingService.discardStashedActiveDmTask(
         channelId,
         userMessageId: userMessageId,
       );
@@ -1484,11 +1517,10 @@ class ChatService {
     if (newStart >= newEnd) return null; // no more history
 
     final additionalMessages = allMessages.sublist(newStart, newEnd);
-    final chatHistory =
-        additionalMessages
-            .where((m) =>
-                m.type == MessageType.text && ChatHistoryContent.shouldReplay(m))
-            .map((m) {
+    final chatHistory = additionalMessages
+        .where((m) =>
+            m.type == MessageType.text && ChatHistoryContent.shouldReplay(m))
+        .map((m) {
       return {
         'role': m.from.isAgent ? 'assistant' : 'user',
         'content': ChatHistoryContent.replayContent(m),
@@ -2124,7 +2156,8 @@ class ChatService {
 
     final body = provider.showPreview
         ? content
-        : (ChatNavigationService.instance.l10nOrNull?.chat_notificationPreviewOff ??
+        : (ChatNavigationService
+                .instance.l10nOrNull?.chat_notificationPreviewOff ??
             'New message');
     NotificationService().showNotification(
       id: channelId.hashCode,
@@ -2447,6 +2480,7 @@ class ChatService {
 
     /// 引用回复时选中的部分文字（可选）；为空表示引用整条消息。
     String? replyQuoteText,
+    Object? instructionName,
     bool flowMode = false,
     Map<String, dynamic>? userMessageMetadata,
     String? continueOrchestrationId,
@@ -2465,6 +2499,10 @@ class ChatService {
       String interactionType,
       Map<String, dynamic> data,
     )? onInteractionRequest,
+
+    /// 主机 `session_ack{queued}`：误判空闲时让控制器撤回本轮用户气泡。
+    /// 可选参数保持 group_task_executor / group_management_service 等旧调用方不变。
+    void Function()? onHostQueued,
     bool throwIfBusy = false,
   }) async {
     final route = await PouchTurnRelay.currentRoute();
@@ -2479,6 +2517,7 @@ class ChatService {
         mentionedAgentIds: mentionedAgentIds,
         replyToId: replyToId,
         replyQuoteText: replyQuoteText,
+        instructionName: instructionName,
         attachments: attachments,
         onStreamChunk: onStreamChunk,
         onAgentStart: onAgentStart,
@@ -2486,6 +2525,7 @@ class ChatService {
         onAllDone: onAllDone,
         onMessageMetadata: onMessageMetadata,
         onInteractionRequest: onInteractionRequest,
+        onQueued: onHostQueued,
       );
       return;
     }
@@ -2604,7 +2644,6 @@ class ChatService {
     }
   }
 
-
   /// Create a new group session with the same members and name as the original group.
   Future<String> createNewGroupSession({
     required String channelId,
@@ -2702,9 +2741,7 @@ class ChatService {
     // L15: 释放感知 scheduler 的 debounce timer，避免一次性实例泄漏。
     _groupMembershipPerceptionScheduler.dispose();
     _groupEventPerceptionScheduler.dispose();
-
   }
-
 }
 
 class _DeferredEventPerception {

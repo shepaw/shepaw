@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
+import 'package:uuid/uuid.dart';
+
+import 'peer_inflight_turn.dart' show bareMessageId;
 
 /// 主机「本会话已经没有在途回合」的权威信号，交给组合根收口本机 DM 任务。
 ///
@@ -98,22 +101,121 @@ class QueuedItem {
   /// 完整正文。队列编辑面板要用它，`preview` 是截断的，拿来编辑会丢字。
   final String content;
 
+  /// 主机 previews() 的增量元数据；老主机没有这些字段时一律用默认值。
+  final String? userMessageId;
+  final String? replyToId;
+  final String? replyQuote;
+  final int attachmentCount;
+  final List<String> attachmentNames;
+  final String? instructionName;
+  final int? queuedAtMs;
+
+  /// 只由本机乐观入队产生，主机快照里不会出现。
+  final bool optimistic;
+
   const QueuedItem({
     required this.requestId,
     required this.position,
     required this.preview,
     this.content = '',
+    this.userMessageId,
+    this.replyToId,
+    this.replyQuote,
+    this.attachmentCount = 0,
+    this.attachmentNames = const <String>[],
+    this.instructionName,
+    this.queuedAtMs,
+    this.optimistic = false,
   });
 
   factory QueuedItem.fromJson(Map<dynamic, dynamic> json) {
     final preview = (json['preview'] as String?) ?? '';
+    final names = json['attachment_names'] is List
+        ? (json['attachment_names'] as List)
+            .whereType<String>()
+            .toList(growable: false)
+        : const <String>[];
     return QueuedItem(
       requestId: (json['request_id'] as String?) ?? '',
       position: (json['position'] as num?)?.toInt() ?? 0,
       preview: preview,
       content: (json['content'] as String?) ?? preview,
+      userMessageId: json['user_message_id'] as String?,
+      replyToId: json['reply_to_id'] as String?,
+      replyQuote: json['reply_quote'] as String?,
+      attachmentCount:
+          (json['attachment_count'] as num?)?.toInt() ?? names.length,
+      attachmentNames: names,
+      instructionName: json['instruction_name'] as String?,
+      queuedAtMs: (json['queued_at_ms'] as num?)?.toInt(),
     );
   }
+
+  /// 投影用的 copy helper：不传的字段一律保留，绝不伪造主机元数据。
+  QueuedItem copyWith({
+    String? requestId,
+    int? position,
+    String? preview,
+    String? content,
+    String? userMessageId,
+    String? replyToId,
+    String? replyQuote,
+    int? attachmentCount,
+    List<String>? attachmentNames,
+    String? instructionName,
+    int? queuedAtMs,
+    bool? optimistic,
+  }) =>
+      QueuedItem(
+        requestId: requestId ?? this.requestId,
+        position: position ?? this.position,
+        preview: preview ?? this.preview,
+        content: content ?? this.content,
+        userMessageId: userMessageId ?? this.userMessageId,
+        replyToId: replyToId ?? this.replyToId,
+        replyQuote: replyQuote ?? this.replyQuote,
+        attachmentCount: attachmentCount ?? this.attachmentCount,
+        attachmentNames: attachmentNames ?? this.attachmentNames,
+        instructionName: instructionName ?? this.instructionName,
+        queuedAtMs: queuedAtMs ?? this.queuedAtMs,
+        optimistic: optimistic ?? this.optimistic,
+      );
+
+  QueuedItem withContent(String nextContent) => copyWith(
+        content: nextContent,
+        preview: _previewOf(nextContent),
+      );
+
+  QueuedItem withPosition(int nextPosition) => copyWith(position: nextPosition);
+}
+
+String _previewOf(String content) =>
+    content.length <= 80 ? content : content.substring(0, 80);
+
+/// 乐观排队项与主机排队条的统一身份口径。
+///
+/// 本机 `addOptimisticQueuedItem` 用 `opt_<userMessageId>` 当 requestId，
+/// 老主机 / `peerhist_` 壳的 `previews()` 却只有 turn `request_id`（没有
+/// `user_message_id`）。两边都按 `bareMessageId` 归一、乐观项再剥掉本地
+/// `opt_` 前缀后比较，才不会在 8s TTL 里把同一条消息显示两遍。
+Set<String> queueIdentityKeys(QueuedItem item) {
+  String normalized(String? raw) {
+    var id = raw?.trim() ?? '';
+    if (item.optimistic && id.startsWith('opt_')) {
+      id = id.substring('opt_'.length);
+    }
+    return bareMessageId(id);
+  }
+
+  return <String>{
+    normalized(item.requestId),
+    normalized(item.userMessageId),
+  }..remove('');
+}
+
+bool queueItemsOverlap(QueuedItem a, QueuedItem b) {
+  final other = queueIdentityKeys(b);
+  return queueIdentityKeys(a).any(other.contains);
 }
 
 class SessionTerminal {
@@ -164,6 +266,10 @@ class SessionState {
   /// 但 flow 的 per-key revision 会回到 1；epoch 把同一个身份下的两代
   /// revision 空间分开，水位不能跨代比较（A9-1）。老主机没有这个字段时为空。
   final String epoch;
+
+  /// 送出这份状态的配对主机 peerId。`apply(sourcePeerId:)` 记录，供队列控制帧
+  /// 精确路由；多主机配对时不靠「当前连着哪台」猜。
+  final String hostPeerId;
   final SessionTerminal? lastTerminal;
   final List<QueuedItem> queue;
 
@@ -186,6 +292,7 @@ class SessionState {
     this.atMs = 0,
     this.hubId = '',
     this.epoch = '',
+    this.hostPeerId = '',
     this.lastTerminal,
     this.queue = const <QueuedItem>[],
     this.isFlow = false,
@@ -211,6 +318,7 @@ class SessionState {
       atMs: (json['at'] as num?)?.toInt() ?? 0,
       hubId: (json['hub_id'] as String?) ?? '',
       epoch: _parseEpoch(json['epoch']),
+      hostPeerId: (json['host_peer_id'] as String?) ?? '',
       lastTerminal:
           rawTerminal is Map ? SessionTerminal.fromJson(rawTerminal) : null,
       queue: rawQueue is List
@@ -223,28 +331,53 @@ class SessionState {
     );
   }
 
+  /// 保留全部身份 / 时间 / 终态字段的 copy helper；乐观投影只换 queue。
+  SessionState copyWith({
+    String? sessionKey,
+    int? revision,
+    int? generation,
+    bool? isRunning,
+    String? turnId,
+    String? peerId,
+    String? phase,
+    bool? answerSettled,
+    int? startedAtMs,
+    int? lastProgressAtMs,
+    int? atMs,
+    String? hubId,
+    String? epoch,
+    String? hostPeerId,
+    SessionTerminal? lastTerminal,
+    bool clearLastTerminal = false,
+    List<QueuedItem>? queue,
+    bool? isFlow,
+  }) =>
+      SessionState(
+        sessionKey: sessionKey ?? this.sessionKey,
+        revision: revision ?? this.revision,
+        generation: generation ?? this.generation,
+        isRunning: isRunning ?? this.isRunning,
+        turnId: turnId ?? this.turnId,
+        peerId: peerId ?? this.peerId,
+        phase: phase ?? this.phase,
+        answerSettled: answerSettled ?? this.answerSettled,
+        startedAtMs: startedAtMs ?? this.startedAtMs,
+        lastProgressAtMs: lastProgressAtMs ?? this.lastProgressAtMs,
+        atMs: atMs ?? this.atMs,
+        hubId: hubId ?? this.hubId,
+        epoch: epoch ?? this.epoch,
+        hostPeerId: hostPeerId ?? this.hostPeerId,
+        lastTerminal:
+            clearLastTerminal ? null : (lastTerminal ?? this.lastTerminal),
+        queue: queue ?? this.queue,
+        isFlow: isFlow ?? this.isFlow,
+      );
+
   /// 只换队列内容，revision 保持不变。
   ///
   /// 本机删掉排队条时用：不伪造主机 revision，后续更高 revision 的
   /// `session.state` 仍能覆盖这次乐观更新。
-  SessionState withQueue(List<QueuedItem> queue) => SessionState(
-        sessionKey: sessionKey,
-        revision: revision,
-        generation: generation,
-        isRunning: isRunning,
-        turnId: turnId,
-        peerId: peerId,
-        phase: phase,
-        answerSettled: answerSettled,
-        startedAtMs: startedAtMs,
-        lastProgressAtMs: lastProgressAtMs,
-        atMs: atMs,
-        hubId: hubId,
-        epoch: epoch,
-        lastTerminal: lastTerminal,
-        queue: queue,
-        isFlow: isFlow,
-      );
+  SessionState withQueue(List<QueuedItem> queue) => copyWith(queue: queue);
 
   /// 保留 key / revision 等身份信息，只把回合收成 idle。
   /// 重连保留的 running 条目超时收尾用；不伪造 revision。
@@ -256,6 +389,7 @@ class SessionState {
         atMs: atMs,
         hubId: hubId,
         epoch: epoch,
+        hostPeerId: hostPeerId,
       );
 
   /// 气泡的「正在输出」态。只有主机说 idle 才会变成 null。
@@ -312,6 +446,9 @@ SessionState reduceSessionState(SessionState current, SessionState incoming) {
   return incoming;
 }
 
+/// 本地乐观队列操作类型。护盾只在 ACK / 超时之前投影它，不改主机 revision。
+enum QueueMutationKind { enqueue, remove, clear, edit, reorder }
+
 /// 每个会话一个 [ValueNotifier]，UI 直接订阅自己那段会话。
 /// 这样排队条等外层控件不必依赖整页 `setState`，
 /// `OuterStructuralSnapshot` 门控挡不住它。
@@ -320,7 +457,35 @@ class QueueSnapshot {
   final String key;
   final SessionState state;
 
-  const QueueSnapshot(this.key, this.state);
+  /// 这次乐观操作登记出的护盾 id；回滚时只解除本批操作。
+  final List<String> opIds;
+
+  const QueueSnapshot(
+    this.key,
+    this.state, {
+    this.opIds = const <String>[],
+  });
+}
+
+class _PendingQueueOp {
+  _PendingQueueOp({
+    required this.opId,
+    required this.sessionKey,
+    required this.kind,
+    required this.targetIds,
+    required this.payload,
+    required this.optimisticItem,
+    required this.seq,
+  });
+
+  final String opId;
+  final String sessionKey;
+  final QueueMutationKind kind;
+  final List<String> targetIds;
+  final Map<String, dynamic>? payload;
+  final QueuedItem? optimisticItem;
+  final int seq;
+  Timer? timer;
 }
 
 class SessionRuntimeMirror {
@@ -342,6 +507,14 @@ class SessionRuntimeMirror {
   HostIdleCallback? onHostIdle;
 
   final Map<String, ValueNotifier<SessionState>> _notifiers = {};
+
+  /// 主机权威状态（未被乐观护盾投影）。revision / hub 身份只认这一份。
+  final Map<String, SessionState> _rawStates = {};
+
+  /// opId → 在途乐观队列操作。ACK 成功 / 失败 / 8 秒兜底都从这里摘除。
+  final Map<String, _PendingQueueOp> _pendingOps = {};
+  final Uuid _queueOpUuid = const Uuid();
+  int _queueOpSeq = 0;
 
   /// 本批 `session.state` 帧里主机通过 `last_terminal.turn_id` 宣告终态的
   /// request id，按会话累积。[flushHostIdle] 用它精确认领，不猜时间。
@@ -374,6 +547,12 @@ class SessionRuntimeMirror {
   /// Test seam：实际分配过几个 retention Timer。大量 chunk 不该让它增长。
   @visibleForTesting
   int debugRetentionTimerAllocations = 0;
+
+  /// Test seam：是否还有护盾的过期 Timer 处于 active。
+  /// [dispose] / [reconcileTo] / [resetForPouchSwitch] 之后必须为 false。
+  @visibleForTesting
+  bool get debugHasActiveQueueTimer =>
+      _pendingOps.values.any((op) => op.timer?.isActive ?? false);
 
   /// 任何会话状态跃迁都会通知。订阅方用 [lastChangedKey] + [peek] 判断
   /// 这次变化是不是自己那段会话，不必为每个会话单独管理订阅生命周期。
@@ -454,35 +633,321 @@ class SessionRuntimeMirror {
       _notifiers[sessionKey];
 
   /// 只知道本地 channel id、不确定 agentId 时，按 session_id 后缀找。
-  /// 主机 key 是 `agent:<agentId>:<sessionId>`，App 本地 agent id 有时是
-  /// 另一套 id；按后缀匹配比硬拼 key 稳健。多个会话撞后缀时不猜，返回 null。
-  ValueNotifier<SessionState>? notifierForChannel(String channelId) {
+  /// 主机 key 是 `agent:<agentId>:<sessionId>`，pouch / 群回合则常用裸
+  /// `channel_id`（含原样 `psess_` 壳）；三种形态都要命中。
+  /// 多个 `agent:<id>:<bare>` 撞后缀时，优先用 [remoteAgentId] 消歧；
+  /// 仍无法唯一确定就不猜，返回 null。
+  ValueNotifier<SessionState>? notifierForChannel(
+    String channelId, {
+    String? remoteAgentId,
+  }) {
     const prefix = 'psess_';
     final bare = channelId.startsWith(prefix)
         ? channelId.substring(prefix.length)
         : channelId;
     if (bare.isEmpty) return null;
-    ValueNotifier<SessionState>? found;
+    final candidates = <MapEntry<String, ValueNotifier<SessionState>>>[];
     for (final entry in _notifiers.entries) {
-      // 主机对 pouch / 群回合用裸 channel_id 作 session_key（无冒号），
-      // agent_chat 才是 `agent:<id>:<session>`。两种都要能命中。
-      final matchesKey = entry.key == bare || entry.key.endsWith(':$bare');
-      if (!matchesKey) {
-        continue;
+      if (entry.key == channelId ||
+          entry.key == bare ||
+          entry.key.endsWith(':$bare')) {
+        candidates.add(entry);
       }
-      if (found != null) return null;
-      found = entry.value;
     }
-    return found;
+    if (candidates.isEmpty) return null;
+    if (candidates.length == 1) return candidates.single.value;
+    final agentId = remoteAgentId?.trim() ?? '';
+    if (agentId.isNotEmpty) {
+      final wanted = <String>{
+        'agent:$agentId:$bare',
+        'agent:$agentId:$channelId',
+        sessionKey(agentId: agentId, channelId: channelId),
+      };
+      for (final entry in candidates) {
+        if (wanted.contains(entry.key)) return entry.value;
+      }
+    }
+    // 原样 key（尤其 `psess_xxx`）是这台主机自己的会话，不算后缀歧义。
+    final exact = _notifiers[channelId];
+    if (exact != null) return exact;
+    return null;
   }
 
   SessionState stateFor(String sessionKey) => notifierFor(sessionKey).value;
 
+  /// 登记一条乐观队列操作。返回 opId 给控制面 ACK / 超时精确收敛。
+  ///
+  /// `_rawStates` 只存主机权威快照；[notifierFor] 暴露的是
+  /// `applyPendingOps(raw)` 的投影。投影绝不伪造 revision。
+  String registerQueueMutation({
+    required String sessionKey,
+    required QueueMutationKind kind,
+    List<String> targetIds = const <String>[],
+    Map<String, dynamic>? payload,
+    Duration ttl = const Duration(seconds: 8),
+  }) {
+    final notifier = notifierFor(sessionKey);
+    _rawStates.putIfAbsent(sessionKey, () => notifier.value);
+    final rawItem = payload?['item'];
+    final opId = _queueOpUuid.v4();
+    final op = _PendingQueueOp(
+      opId: opId,
+      sessionKey: sessionKey,
+      kind: kind,
+      targetIds: List<String>.unmodifiable(
+        <String>[
+          for (final id in targetIds)
+            if (id.isNotEmpty) id
+        ],
+      ),
+      payload: payload == null ? null : Map<String, dynamic>.from(payload),
+      optimisticItem: rawItem is QueuedItem ? rawItem : null,
+      seq: ++_queueOpSeq,
+    );
+    _pendingOps[opId] = op;
+    op.timer = Timer(ttl, () => settleQueueMutation(opId, success: false));
+    if (kind == QueueMutationKind.enqueue) {
+      _autoSettleEnqueueDuplicates(sessionKey);
+    }
+    _reproject(sessionKey);
+    return opId;
+  }
+
+  /// ACK 成功且带 [snapshot] 时先落地主机权威快照再摘护盾；失败 / 超时只
+  /// 摘护盾并从最新 raw 重新投影，条目精准回滚，不影响其它在途操作。
+  /// [sourcePeerId] 是 ACK 来自哪台配对主机：即便快照因 revision 相同被
+  /// `apply` 幂等拒掉，也要把 `hostPeerId` 补上，否则下一次队列控制帧会
+  /// 退回按「当前连着哪台」猜路由。
+  void settleQueueMutation(
+    String opId, {
+    required bool success,
+    Map<dynamic, dynamic>? snapshot,
+    String? sourcePeerId,
+  }) {
+    final op = _pendingOps[opId];
+    if (op == null) return;
+    op.timer?.cancel();
+    op.timer = null;
+    if (success && snapshot != null) {
+      // 权威快照可能在投影里自动去重掉 enqueue op；下面照常 reproject。
+      // 顺序很重要：护盾还挂着的时候应用快照，条目不会闪回。
+      final applied = apply(snapshot, sourcePeerId: sourcePeerId);
+      final peer = sourcePeerId?.trim() ?? '';
+      final rawHubId = snapshot['hub_id'];
+      // 别用补丁绕过 apply 的 hub 身份闸门：旧主机 / 别只袋子的迟到 ACK
+      // 即使 revision 相同被幂等拒掉，也不能改掉本机的路由归属。
+      final sameHub = rawHubId is! String ||
+          rawHubId.isEmpty ||
+          _hubId == null ||
+          rawHubId == _hubId;
+      if (peer.isNotEmpty &&
+          sameHub &&
+          (applied || _hubPeerId == null || _hubPeerId == peer)) {
+        final raw = _rawStates[op.sessionKey];
+        if (raw != null && raw.hostPeerId != peer) {
+          _rawStates[op.sessionKey] = raw.copyWith(hostPeerId: peer);
+        }
+      }
+    }
+    _pendingOps.remove(opId);
+    _reproject(op.sessionKey);
+  }
+
+  /// 排队发送时 0ms 显示一条本地乐观队列项，等主机快照按
+  /// `user_message_id` 认领后自动去重。
+  String addOptimisticQueuedItem({
+    required String sessionKey,
+    required String requestId,
+    required String content,
+    String? userMessageId,
+  }) {
+    final notifier = notifierFor(sessionKey);
+    final raw = _rawStates.putIfAbsent(sessionKey, () => notifier.value);
+    final item = QueuedItem(
+      requestId: requestId,
+      position: _project(sessionKey, raw).queue.length + 1,
+      preview: _previewOf(content),
+      content: content,
+      userMessageId: userMessageId,
+      optimistic: true,
+    );
+    return registerQueueMutation(
+      sessionKey: sessionKey,
+      kind: QueueMutationKind.enqueue,
+      targetIds: <String>[requestId],
+      payload: <String, dynamic>{'item': item},
+    );
+  }
+
+  void _reproject(String sessionKey) {
+    final notifier = _notifiers[sessionKey];
+    final raw = _rawStates[sessionKey];
+    if (notifier == null || raw == null) return;
+    final projected = _project(sessionKey, raw);
+    if (identical(notifier.value, projected)) return;
+    notifier.value = projected;
+    lastChangedKey = sessionKey;
+    changes.value++;
+  }
+
+  /// 全量对账 / 换 hub 的直接复位：同步 raw 和投影，但不额外通知
+  /// [changes]（调用方已经按自己的跃迁计数）。
+  void _writeState(
+    String sessionKey,
+    ValueNotifier<SessionState> notifier,
+    SessionState state,
+  ) {
+    _rawStates[sessionKey] = state;
+    notifier.value = _project(sessionKey, state);
+  }
+
+  SessionState _project(String sessionKey, SessionState raw) {
+    final ops = _pendingOps.values
+        .where((op) => op.sessionKey == sessionKey)
+        .toList(growable: true)
+      ..sort((a, b) => a.seq.compareTo(b.seq));
+    if (ops.isEmpty) return raw;
+    var queue = List<QueuedItem>.from(raw.queue);
+    for (final op in ops) {
+      final targetIds = op.targetIds.toSet();
+      switch (op.kind) {
+        case QueueMutationKind.remove:
+          if (targetIds.isEmpty) break;
+          queue = <QueuedItem>[
+            for (final item in queue)
+              if (!targetIds.contains(item.requestId)) item,
+          ];
+        case QueueMutationKind.clear:
+          queue = targetIds.isEmpty
+              ? <QueuedItem>[]
+              : <QueuedItem>[
+                  for (final item in queue)
+                    if (!targetIds.contains(item.requestId)) item,
+                ];
+        case QueueMutationKind.edit:
+          final content = op.payload?['content'] as String?;
+          if (content == null) break;
+          final ids = <String>{
+            ...targetIds,
+            if (op.payload?['item_id'] is String)
+              op.payload?['item_id'] as String,
+          };
+          if (ids.isEmpty) break;
+          queue = <QueuedItem>[
+            for (final item in queue)
+              if (ids.contains(item.requestId))
+                item.withContent(content)
+              else
+                item,
+          ];
+        case QueueMutationKind.reorder:
+          final order = op.payload?['item_ids'] is List
+              ? (op.payload?['item_ids'] as List)
+                  .whereType<String>()
+                  .toList(growable: false)
+              : const <String>[];
+          if (order.isNotEmpty) {
+            final byId = <String, QueuedItem>{
+              for (final item in queue) item.requestId: item,
+            };
+            final ordered = <QueuedItem>[
+              for (final id in order)
+                if (byId.containsKey(id)) byId.remove(id)!,
+            ];
+            ordered.addAll(byId.values);
+            queue = <QueuedItem>[
+              for (var i = 0; i < ordered.length; i++)
+                ordered[i].withPosition(i + 1),
+            ];
+          } else {
+            final targetIndex = (op.payload?['target_index'] as num?)?.toInt();
+            final itemId = op.payload?['item_id'] as String? ??
+                (op.targetIds.isNotEmpty ? op.targetIds.first : '');
+            if (targetIndex == null || itemId.isEmpty) break;
+            final from = queue.indexWhere((item) => item.requestId == itemId);
+            if (from < 0) break;
+            final moved = queue.removeAt(from);
+            queue.insert(targetIndex.clamp(0, queue.length).toInt(), moved);
+            queue = <QueuedItem>[
+              for (var i = 0; i < queue.length; i++)
+                queue[i].withPosition(i + 1),
+            ];
+          }
+        case QueueMutationKind.enqueue:
+          final item = op.optimisticItem;
+          if (item == null) break;
+          // 老主机快照可能只有 turn `request_id`，没有 `user_message_id`；
+          // `peerhist_` 壳也要按同一口径剥掉，否则 8s TTL 里会出现两条。
+          final duplicate =
+              queue.any((queued) => queueItemsOverlap(item, queued));
+          if (!duplicate) queue.add(item.withPosition(queue.length + 1));
+      }
+    }
+    if (_sameQueue(queue, raw.queue)) return raw;
+    return raw.withQueue(List<QueuedItem>.unmodifiable(queue));
+  }
+
+  bool _sameQueue(List<QueuedItem> a, List<QueuedItem> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
+  void _autoSettleEnqueueDuplicates(String sessionKey) {
+    final raw = _rawStates[sessionKey];
+    if (raw == null) return;
+    // 主机权威条目的身份集合：request_id 与 user_message_id 都归一后参与
+    // 匹配（老主机只有前者，`peerhist_` 壳也在这里剥掉）。
+    final hostIds = <String>{
+      for (final item in raw.queue) ...queueIdentityKeys(item),
+    }..remove('');
+    final toRemove = <String>[];
+    for (final entry in _pendingOps.entries) {
+      final op = entry.value;
+      if (op.sessionKey != sessionKey || op.kind != QueueMutationKind.enqueue) {
+        continue;
+      }
+      final item = op.optimisticItem;
+      if (item == null) continue;
+      if (queueIdentityKeys(item).any(hostIds.contains)) {
+        toRemove.add(entry.key);
+      }
+    }
+    for (final opId in toRemove) {
+      _pendingOps.remove(opId)?.timer?.cancel();
+    }
+  }
+
+  /// 全量对账 / 换袋子 / dispose 会一次性作废所有护盾。
+  ///
+  /// 只 cancel Timer + clear 是不够的：`notifier.value` 还停在带乐观项的
+  /// 投影副本上。快照里缺席的会话常因 raw 是 idle+空队列而走 `continue`，
+  /// 于是幽灵排队条永远留在 notifier 里，`flushHostIdle` 也永远不发信号。
+  /// 这里对每个曾有护盾的 key 从主机权威 raw 重新投影（必要时补齐 notifier）。
+  /// [reproject] 为 false 只给 dispose / 换袋子的整体复位用：那两条路径会
+  /// 直接覆盖或销毁 notifier，没必要在拆卸过程中再通知一次监听者。
+  void _clearQueueOps({bool reproject = true}) {
+    if (_pendingOps.isEmpty) return;
+    final affected = <String>{
+      for (final op in _pendingOps.values) op.sessionKey,
+    };
+    for (final op in _pendingOps.values) {
+      op.timer?.cancel();
+    }
+    _pendingOps.clear();
+    if (!reproject) return;
+    for (final sessionKey in affected) {
+      _reproject(sessionKey);
+    }
+  }
+
   /// 从镜像里拿掉这些还没开跑的排队条，并返回改之前的状态。
   ///
-  /// 面板不等主机回执：点删除 / 清空后马上消失。主机随后的更高 revision
-  /// 快照会覆盖这里。发送失败时用 [restoreQueueSnapshots] 按原 revision 还原，
-  /// 避免主机其实没删掉、界面却先空了。
+  /// 面板不等主机回执：点删除 / 清空后马上消失。这里委托护盾登记 remove op，
+  /// 主机的在途旧快照仍会更新 raw，但投影会继续挡住刚删掉的条目。
+  /// [restoreQueueSnapshots] 解除本批护盾时只精准回滚这一批。
   List<QueueSnapshot> dropQueuedRequests(Iterable<String> requestIds) {
     final drop = <String>{
       for (final id in requestIds)
@@ -490,26 +955,28 @@ class SessionRuntimeMirror {
     };
     if (drop.isEmpty) return const [];
     final saved = <QueueSnapshot>[];
-    for (final entry in _notifiers.entries) {
-      final current = entry.value.value;
-      if (!current.queue.any((item) => drop.contains(item.requestId))) {
-        continue;
-      }
-      saved.add(QueueSnapshot(entry.key, current));
-      entry.value.value = current.withQueue(<QueuedItem>[
-        for (final item in current.queue)
-          if (!drop.contains(item.requestId)) item,
-      ]);
-      lastChangedKey = entry.key;
-      changes.value++;
+    for (final entry in _notifiers.entries.toList()) {
+      final visible = entry.value.value;
+      final idsHere = <String>{
+        for (final item in visible.queue)
+          if (drop.contains(item.requestId)) item.requestId,
+      }.toList(growable: false);
+      if (idsHere.isEmpty) continue;
+      final raw = _rawStates.putIfAbsent(entry.key, () => visible);
+      final opId = registerQueueMutation(
+        sessionKey: entry.key,
+        kind: QueueMutationKind.remove,
+        targetIds: idsHere,
+      );
+      saved.add(QueueSnapshot(entry.key, raw, opIds: <String>[opId]));
     }
     return saved;
   }
 
-  /// 主机没收下这次删除时，只把这次拿掉的条目放回去。
+  /// 主机没收下这次删除时，只解除这次登记的护盾并从最新 raw 重新投影。
   ///
-  /// 不整份覆盖：两次删除叠在一起时，失败的那次不能把后一次已经删掉的
-  /// 条目复活。更高 revision 的主机快照到达后以主机为准。
+  /// 两次删除叠在一起时，失败的那次不能把后一次已经删掉的条目复活；
+  /// 更高 revision 的主机快照到达后以主机为准。
   void restoreQueueSnapshots(
     List<QueueSnapshot> saved,
     Iterable<String> requestIds,
@@ -522,34 +989,82 @@ class SessionRuntimeMirror {
     for (final item in saved) {
       final notifier = _notifiers[item.key];
       if (notifier == null) continue;
-      final current = notifier.value;
-      if (current.revision != item.state.revision) continue;
-      final have = <String, QueuedItem>{
-        for (final queued in current.queue) queued.requestId: queued,
-      };
-      final merged = <QueuedItem>[];
-      final seen = <String>{};
-      for (final queued in item.state.queue) {
-        final id = queued.requestId;
-        if (want.contains(id) && !have.containsKey(id)) {
-          merged.add(queued);
-          seen.add(id);
-        } else if (have.containsKey(id)) {
-          merged.add(have[id]!);
-          seen.add(id);
+      final raw = _rawStates[item.key] ?? notifier.value;
+      if (item.opIds.isEmpty) {
+        if (raw.revision == item.state.revision) {
+          _restoreLegacySnapshot(item, want, raw);
         }
-      }
-      for (final queued in current.queue) {
-        if (seen.add(queued.requestId)) merged.add(queued);
-      }
-      if (merged.length == current.queue.length &&
-          merged.every((queued) => have.containsKey(queued.requestId))) {
         continue;
       }
-      notifier.value = current.withQueue(merged);
-      lastChangedKey = item.key;
-      changes.value++;
+      final live = item.opIds.where(_pendingOps.containsKey).toList();
+      final toSettle = <String>{...live};
+      // 旧 saved / 主机已推进 revision：不能让同 id 的新护盾再挂 8 秒。
+      // 投影仍从当前 raw 出发，因此不会凭空复活已被主机删掉的条目。
+      if (raw.revision != item.state.revision || live.isEmpty) {
+        for (final entry in _pendingOps.entries) {
+          if (entry.value.sessionKey == item.key &&
+              _opTouches(entry.value, want)) {
+            toSettle.add(entry.key);
+          }
+        }
+      }
+      for (final opId in toSettle) {
+        settleQueueMutation(opId, success: false);
+      }
     }
+  }
+
+  bool _opTouches(_PendingQueueOp op, Set<String> want) {
+    switch (op.kind) {
+      case QueueMutationKind.remove:
+        return op.targetIds.any(want.contains);
+      case QueueMutationKind.clear:
+        return op.targetIds.isEmpty || op.targetIds.any(want.contains);
+      case QueueMutationKind.enqueue:
+        final item = op.optimisticItem;
+        return item != null && want.contains(item.requestId);
+      case QueueMutationKind.edit:
+      case QueueMutationKind.reorder:
+        return false;
+    }
+  }
+
+  /// 兼容外部手工构造、没带 opIds 的旧 QueueSnapshot。
+  void _restoreLegacySnapshot(
+    QueueSnapshot item,
+    Set<String> want,
+    SessionState raw,
+  ) {
+    final notifier = _notifiers[item.key];
+    if (notifier == null) return;
+    final current = notifier.value;
+    final have = <String, QueuedItem>{
+      for (final queued in current.queue) queued.requestId: queued,
+    };
+    final merged = <QueuedItem>[];
+    final seen = <String>{};
+    for (final queued in item.state.queue) {
+      final id = queued.requestId;
+      if (want.contains(id) && !have.containsKey(id)) {
+        merged.add(queued);
+        seen.add(id);
+      } else if (have.containsKey(id)) {
+        merged.add(have[id]!);
+        seen.add(id);
+      }
+    }
+    for (final queued in current.queue) {
+      if (seen.add(queued.requestId)) merged.add(queued);
+    }
+    if (merged.length == current.queue.length &&
+        merged.every((queued) => have.containsKey(queued.requestId))) {
+      return;
+    }
+    final restored = raw.withQueue(merged);
+    _rawStates[item.key] = restored;
+    notifier.value = _project(item.key, restored);
+    lastChangedKey = item.key;
+    changes.value++;
   }
 
   /// 主机队列里是否排着这条 request。session_ack 是单播直发、可能丢帧；
@@ -616,11 +1131,21 @@ class SessionRuntimeMirror {
       if (_isStaleRunningFlowFrame(incoming, fromPeer)) return false;
     }
     final notifier = notifierFor(incoming.sessionKey);
-    final current = notifier.value;
-    final next =
+    // 乐观护盾只改投影；revision / hub 身份一律以主机权威 raw 为准。
+    final current = _rawStates[incoming.sessionKey] ?? notifier.value;
+    final reduced =
         (force || isFlow) ? incoming : reduceSessionState(current, incoming);
-    if (identical(next, current)) return false;
-    notifier.value = next;
+    if (identical(reduced, current)) return false;
+    var next = reduced;
+    final recordedPeerId = fromPeer.isNotEmpty
+        ? fromPeer
+        : (next.hostPeerId.isNotEmpty ? next.hostPeerId : current.hostPeerId);
+    if (recordedPeerId != next.hostPeerId) {
+      next = next.copyWith(hostPeerId: recordedPeerId);
+    }
+    _rawStates[incoming.sessionKey] = next;
+    _autoSettleEnqueueDuplicates(incoming.sessionKey);
+    notifier.value = _project(incoming.sessionKey, next);
     if (isFlow) _rememberFlowFrame(next, fromPeer);
     lastChangedKey = incoming.sessionKey;
     changes.value++;
@@ -926,7 +1451,9 @@ class SessionRuntimeMirror {
       final notifier = _notifiers[sessionKey];
       if (notifier == null || !notifier.value.isRunning) continue;
       // 到期仍没有任何 flow 活动：按 idle 收尾，回落到 revision 基线重来。
-      notifier.value = notifier.value.asIdle();
+      final idle = (_rawStates[sessionKey] ?? notifier.value).asIdle();
+      _rawStates[sessionKey] = idle;
+      notifier.value = _project(sessionKey, idle);
       // 这是 App 自己的兜底收尾，不是主机宣告的权威终态：清掉水位，别拿它
       // 挡住主机重启后从 1 重新计数的新回合（A4-1 / A8-2）。
       _flowWatermarks.remove(sessionKey);
@@ -981,6 +1508,8 @@ class SessionRuntimeMirror {
     String? sourcePeerId,
     String? epoch,
   }) {
+    // 全量对账是权威收敛点：旧主机 / 旧袋子的乐观护盾一并失效。
+    _clearQueueOps();
     final seen = <String>{};
     final parsed = <Map<dynamic, dynamic>>[];
     String? effectiveHub = (hubId == null || hubId.isEmpty) ? null : hubId;
@@ -1020,7 +1549,7 @@ class SessionRuntimeMirror {
         if (!_isFlowSessionKey(entry.key)) continue;
         final before = entry.value.value;
         if (!before.isRunning && before.queue.isEmpty) continue;
-        entry.value.value = SessionState.empty(entry.key);
+        _writeState(entry.key, entry.value, SessionState.empty(entry.key));
         lastChangedKey = entry.key;
         changes.value++;
       }
@@ -1047,7 +1576,7 @@ class SessionRuntimeMirror {
             before.turnId.isNotEmpty) {
           _rememberRetiredFlowTurn(before.turnId);
         }
-        entry.value.value = SessionState.empty(entry.key);
+        _writeState(entry.key, entry.value, SessionState.empty(entry.key));
         // 复位本身也是一次状态跃迁：必须通知监听者，否则 ChatController 的
         // running→idle 清理与整页 _notify() 不会执行，气泡会一直挂着。
         lastChangedKey = entry.key;
@@ -1057,8 +1586,7 @@ class SessionRuntimeMirror {
         // 快照里仍带着这个 key 时不能登记：下面 apply(force) 会按新 hub 的
         // 最终状态决定（running 不发、idle 发），提前收掉会把新 hub 正在跑
         // 的回合连同排队任务一起误清。
-        if (!seen.contains(entry.key) &&
-            !_isFlowSessionKey(entry.key)) {
+        if (!seen.contains(entry.key) && !_isFlowSessionKey(entry.key)) {
           _pendingHostIdle[entry.key] = true;
         }
       }
@@ -1069,11 +1597,11 @@ class SessionRuntimeMirror {
     final peer = sourcePeerId?.trim() ?? '';
     if (peer.isNotEmpty) _hubPeerId = peer;
     for (final snapshot in parsed) {
-      apply(snapshot, force: true);
+      apply(snapshot, force: true, sourcePeerId: sourcePeerId);
     }
     for (final entry in _notifiers.entries.toList()) {
       if (seen.contains(entry.key)) continue;
-      final current = entry.value.value;
+      final current = _rawStates[entry.key] ?? entry.value.value;
       // 节点会话不归 hub 运行时会话表管，重连快照里天然缺席。正在跑的
       // flow_ 条目先保留原状态（尤其是 turnId，停止按钮要靠它），但保留
       // 必须有边界：断线期间丢掉的 idle 帧不会再有别的路径补回来。给一个
@@ -1094,7 +1622,7 @@ class SessionRuntimeMirror {
       if (!current.isRunning && current.queue.isEmpty) continue;
       // 重置到 revision 0：既不伪造递增，也让新 hub 的任何真实快照收敛。
       _cancelFlowRetention(entry.key);
-      entry.value.value = SessionState.empty(entry.key);
+      _writeState(entry.key, entry.value, SessionState.empty(entry.key));
       lastChangedKey = entry.key;
       changes.value++;
     }
@@ -1102,6 +1630,7 @@ class SessionRuntimeMirror {
 
   /// 换袋子时清掉上一只主机的会话快照，但不拆掉 [changes]（界面还拿着它）。
   void resetForPouchSwitch() {
+    _clearQueueOps(reproject: false);
     _flowLastActivity.clear();
     _cancelFlowSweep();
     _flowWatermarks.clear();
@@ -1114,11 +1643,13 @@ class SessionRuntimeMirror {
     for (final entry in _notifiers.entries) {
       entry.value.value = SessionState.empty(entry.key);
     }
+    _rawStates.clear();
     _notifiers.clear();
     changes.value++;
   }
 
   void dispose() {
+    _clearQueueOps(reproject: false);
     _flowLastActivity.clear();
     _cancelFlowSweep();
     _flowWatermarks.clear();
@@ -1131,6 +1662,7 @@ class SessionRuntimeMirror {
     for (final notifier in _notifiers.values) {
       notifier.dispose();
     }
+    _rawStates.clear();
     _notifiers.clear();
     changes.dispose();
   }

@@ -27,6 +27,7 @@ void main() {
     bool hasReplyingTo = false,
     String? highlightedMessageId,
     int queueLength = 0,
+    int sessionStateRevision = 0,
   }) {
     return OuterStructuralSnapshot(
       messageCount: messageCount,
@@ -53,6 +54,7 @@ void main() {
       hasReplyingTo: hasReplyingTo,
       highlightedMessageId: highlightedMessageId,
       queueLength: queueLength,
+      sessionStateRevision: sessionStateRevision,
     );
   }
 
@@ -94,11 +96,20 @@ void main() {
         snap(hasReplyingTo: true),
         snap(highlightedMessageId: 'm1'),
         snap(queueLength: 1),
+        snap(sessionStateRevision: 8),
       ];
       for (final v in variants) {
-        expect(v == base, isFalse,
-            reason: '字段变化必须让快照失配，否则外层 UI 会卡旧值');
+        expect(v == base, isFalse, reason: '字段变化必须让快照失配，否则外层 UI 会卡旧值');
       }
+    });
+
+    test('队列长度不变但主机 revision 前进时快照失配（编辑/重排要刷新面板）', () {
+      // 编辑正文、拖拽重排都不改 messageQueue.length，旧快照会挡住外层重建。
+      final before = snap(queueLength: 2, sessionStateRevision: 7);
+      final after = snap(queueLength: 2, sessionStateRevision: 8);
+      expect(after == before, isFalse);
+      // 直接构造（不传新字段）的旧用例仍与默认 0 等价。
+      expect(snap() == snap(sessionStateRevision: 0), isTrue);
     });
 
     test('气泡内容增长不改变任何快照字段（chunk 被正确门控掉）', () {

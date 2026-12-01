@@ -18,6 +18,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../models/attachment_data.dart';
+import '../../models/instruction_message.dart';
 import '../../models/client_device_info.dart';
 import '../../models/channel.dart';
 import '../../models/agent_node.dart';
@@ -3205,30 +3206,6 @@ class PeerAgentClientService {
     return null;
   }
 
-  /// 通知主机取消还没开跑的排队消息。不结束本机等待。
-  ///
-  /// 帧没写进连接就返回 false。已经开跑的回合不发取消。调用方确认主机
-  /// 至少收下一种删除（取消帧或队列改动）之后，再调 [releaseQueuedLocalWaits]。
-  Future<bool> cancelQueuedOnHost({
-    required String peerId,
-    required Iterable<String> requestIds,
-  }) async {
-    if (peerId.isEmpty) return false;
-    final ids = _queuedIdsToDrop(requestIds);
-    if (ids.isEmpty) return false;
-    final send = debugSendControlOverride ??
-        PeerConnectionManager.instance.sendControl;
-    var sentCount = 0;
-    for (final id in ids) {
-      final sent = await send(peerId, <String, dynamic>{
-        'type': 'agent_cancel',
-        'request_id': id,
-      });
-      if (sent) sentCount++;
-    }
-    return sentCount == ids.length;
-  }
-
   /// 主机已答应不再跑这些排队消息：结束本机还在等的那次发送。
   ///
   /// 已经开跑的不碰。本地没有对应等待时只解开 relay 侧的挂起。
@@ -3916,6 +3893,9 @@ class PeerAgentClientService {
     /// 引用时选中的那段文字，被引用的那条不在本地时靠它兜底。
     String? replyQuoteText,
 
+    /// 指令展示标题。结构化 Map 只取标题字符串写进帧。
+    Object? instructionName,
+
     /// 主机 `session_ack` 判定 queued 时回调一次。
     void Function()? onQueued,
   }) async {
@@ -3993,6 +3973,8 @@ class PeerAgentClientService {
         'reply_to_id': bareMessageId(replyToId),
       if (replyQuoteText != null && replyQuoteText.isNotEmpty)
         'reply_quote_text': replyQuoteText,
+      if (instructionWireTitle(instructionName) case final title?)
+        'instruction_name': title,
       // 把本端会话 id 透传给对端，使对端按会话隔离历史：本端「新开会话」
       // 在对端也得到一条干净、无历史的新会话。
       if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
@@ -4855,13 +4837,25 @@ class PeerAgentClientService {
         } else if (disposition == 'rejected') {
           _onError(<String, dynamic>{
             'request_id': ackRequestId,
+            'code': event.data['code'],
             'message': event.data['message'] as String? ?? '主机会话队列已满',
           });
         }
         PouchTurnRelay.instance.onSessionAck(event.data);
         break;
       case 'pouch_turn_event':
-        PouchTurnRelay.instance.onEvent(event.data);
+        if (event.data['kind'] == 'queue_dropped') {
+          final droppedId = event.data['request_id'] as String? ?? '';
+          if (droppedId.isNotEmpty) {
+            releaseQueuedLocalWaits([droppedId]);
+          }
+        }
+        // 队列 ACK 的随帧快照要记住回执来自哪台配对主机；多主机配对时
+        // `hostPeerId` 不能退回「当前连着哪台」猜路由。
+        PouchTurnRelay.instance.onEvent(
+          event.data,
+          sourcePeerId: event.peerId,
+        );
         break;
       case 'pouch_file_ack':
         PouchTurnRelay.instance.onFileAck(event.data);
@@ -12116,9 +12110,11 @@ class PeerAgentClientService {
     _clearPersistedTurn(requestId);
     _closeCardsOfRequest(requestId, 'turn_ended');
     unawaited(_persistTurnCardsClosed(p, requestId, 'turn_ended'));
-    p.completer.completeError(
-      Exception(data['message'] as String? ?? 'Peer agent error'),
-    );
+    final message = data['message'] as String? ?? 'Peer agent error';
+    final Object failure = data['code'] == 'queue_full'
+        ? QueueFullException(message)
+        : Exception(message);
+    p.completer.completeError(failure);
   }
 
   /// 主机队列满 / 限流回 `peer_busy`（尤其密封帧 `pouch_sealed` 场景）：

@@ -3602,6 +3602,102 @@ abstract class AppLocalizations {
   /// **'展开'**
   String get chat_queueExpand;
 
+  /// No description provided for @chat_queueBadge.
+  ///
+  /// In zh, this message translates to:
+  /// **'排队 {count}'**
+  String chat_queueBadge(int count);
+
+  /// No description provided for @chat_queueExpandedTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'待发送队列 ({count})'**
+  String chat_queueExpandedTitle(int count);
+
+  /// No description provided for @chat_queueAutoSendHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'回复完成后自动发送'**
+  String get chat_queueAutoSendHint;
+
+  /// No description provided for @chat_queueRetract.
+  ///
+  /// In zh, this message translates to:
+  /// **'撤回编辑'**
+  String get chat_queueRetract;
+
+  /// No description provided for @chat_queuePinTop.
+  ///
+  /// In zh, this message translates to:
+  /// **'置顶'**
+  String get chat_queuePinTop;
+
+  /// No description provided for @chat_queueSave.
+  ///
+  /// In zh, this message translates to:
+  /// **'保存'**
+  String get chat_queueSave;
+
+  /// No description provided for @chat_queueAlreadyStarted.
+  ///
+  /// In zh, this message translates to:
+  /// **'该消息已开始回复'**
+  String get chat_queueAlreadyStarted;
+
+  /// No description provided for @chat_queuePersistWarning.
+  ///
+  /// In zh, this message translates to:
+  /// **'队列已更新，但未能写入磁盘，重启后可能恢复'**
+  String get chat_queuePersistWarning;
+
+  /// No description provided for @chat_queueDeleteFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'删除失败，请重试'**
+  String get chat_queueDeleteFailed;
+
+  /// No description provided for @chat_queueEditFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'编辑失败，请重试'**
+  String get chat_queueEditFailed;
+
+  /// No description provided for @chat_queueReorderFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'调整顺序失败，请重试'**
+  String get chat_queueReorderFailed;
+
+  /// No description provided for @chat_queueFull.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前会话排队已达上限（50 条）'**
+  String get chat_queueFull;
+
+  /// No description provided for @chat_queueClearAllShort.
+  ///
+  /// In zh, this message translates to:
+  /// **'清空全部'**
+  String get chat_queueClearAllShort;
+
+  /// No description provided for @chat_queueQuote.
+  ///
+  /// In zh, this message translates to:
+  /// **'引用'**
+  String get chat_queueQuote;
+
+  /// No description provided for @chat_queueInstruction.
+  ///
+  /// In zh, this message translates to:
+  /// **'指令'**
+  String get chat_queueInstruction;
+
+  /// No description provided for @chat_queueAttachmentCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'📎{count}'**
+  String chat_queueAttachmentCount(int count);
+
   /// No description provided for @chat_pendingFormDockTitle.
   ///
   /// In zh, this message translates to:

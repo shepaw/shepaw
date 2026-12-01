@@ -1904,6 +1904,60 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chat_queueExpand => '展开';
 
   @override
+  String chat_queueBadge(int count) {
+    return '排队 $count';
+  }
+
+  @override
+  String chat_queueExpandedTitle(int count) {
+    return '待发送队列 ($count)';
+  }
+
+  @override
+  String get chat_queueAutoSendHint => '回复完成后自动发送';
+
+  @override
+  String get chat_queueRetract => '撤回编辑';
+
+  @override
+  String get chat_queuePinTop => '置顶';
+
+  @override
+  String get chat_queueSave => '保存';
+
+  @override
+  String get chat_queueAlreadyStarted => '该消息已开始回复';
+
+  @override
+  String get chat_queuePersistWarning => '队列已更新，但未能写入磁盘，重启后可能恢复';
+
+  @override
+  String get chat_queueDeleteFailed => '删除失败，请重试';
+
+  @override
+  String get chat_queueEditFailed => '编辑失败，请重试';
+
+  @override
+  String get chat_queueReorderFailed => '调整顺序失败，请重试';
+
+  @override
+  String get chat_queueFull => '当前会话排队已达上限（50 条）';
+
+  @override
+  String get chat_queueClearAllShort => '清空全部';
+
+  @override
+  String get chat_queueQuote => '引用';
+
+  @override
+  String get chat_queueInstruction => '指令';
+
+  @override
+  String chat_queueAttachmentCount(int count) {
+    return '📎$count';
+  }
+
+  @override
   String get chat_pendingFormDockTitle => '等待你的回答';
 
   @override
