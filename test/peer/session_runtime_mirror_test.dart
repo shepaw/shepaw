@@ -149,7 +149,12 @@ void main() {
 
     mirror.restoreQueueSnapshots(savedSecond, ['q2']);
     expect(
-      mirror.notifierFor('agent:a:s1').value.queue.map((e) => e.requestId).toSet(),
+      mirror
+          .notifierFor('agent:a:s1')
+          .value
+          .queue
+          .map((e) => e.requestId)
+          .toSet(),
       {'q1', 'q2'},
     );
 
@@ -1281,5 +1286,38 @@ void main() {
     // 沉默一个窗口后仍会自动回 idle（刷新语义不变）。
     await Future<void>.delayed(const Duration(milliseconds: 220));
     expect(mirror.stateFor(key).isRunning, isFalse);
+  });
+
+  test('全量对账缺席的会话会清掉乐观护盾并重新投影，不留幽灵排队条', () {
+    const missingKey = 'agent:a:s1';
+    final mirror = SessionRuntimeMirror();
+    addTearDown(mirror.dispose);
+    mirror.reconcileTo(<Map<String, dynamic>>[
+      snap(key: missingKey, revision: 3, state: 'idle', turnId: ''),
+    ], hubId: 'hub-a');
+    mirror.addOptimisticQueuedItem(
+      sessionKey: missingKey,
+      requestId: 'opt_u-1',
+      content: '冷启动刚发的消息',
+      userMessageId: 'u-1',
+    );
+    expect(mirror.stateFor(missingKey).queue.single.requestId, 'opt_u-1');
+    final idleSignals = <HostIdleSignal>[];
+    mirror.onHostIdle = idleSignals.add;
+
+    // sessions 只报别的 key：raw 是 idle + 空队列，reconcileTo 的
+    // `continue` 早退不能再让 notifier 停在带乐观项的投影副本上。
+    mirror.reconcileTo(<Map<String, dynamic>>[
+      snap(key: 'agent:a:s2', revision: 1, state: 'idle', turnId: ''),
+    ], hubId: 'hub-a');
+    expect(mirror.stateFor(missingKey).queue, isEmpty);
+    expect(mirror.stateFor(missingKey).revision, 3,
+        reason: '缺席的 idle 会话保留 raw revision，只是把投影重算回权威态');
+    mirror.flushHostIdle();
+    expect(
+      idleSignals.map((signal) => signal.sessionKey),
+      contains(missingKey),
+      reason: '幽灵排队条清掉后 host idle 才能收口 ActiveTask',
+    );
   });
 }

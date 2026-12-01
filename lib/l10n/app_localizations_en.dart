@@ -1982,6 +1982,57 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chat_queueExpand => 'Expand';
 
   @override
+  String chat_queueBadge(int count) {
+    return 'Queued $count';
+  }
+
+  @override
+  String chat_queueExpandedTitle(int count) {
+    return 'Queued messages ($count)';
+  }
+
+  @override
+  String get chat_queueAutoSendHint => 'Auto-sends after the current reply';
+
+  @override
+  String get chat_queueRetract => 'Withdraw to edit';
+
+  @override
+  String get chat_queuePinTop => 'Pin to top';
+
+  @override
+  String get chat_queueSave => 'Save';
+
+  @override
+  String get chat_queueAlreadyStarted => 'This message has already started';
+
+  @override
+  String get chat_queueDeleteFailed => 'Delete failed, please retry';
+
+  @override
+  String get chat_queueEditFailed => 'Edit failed, please retry';
+
+  @override
+  String get chat_queueReorderFailed => 'Reorder failed, please retry';
+
+  @override
+  String get chat_queueFull => 'This session\'s queue is full (50 messages)';
+
+  @override
+  String get chat_queueClearAllShort => 'Clear all';
+
+  @override
+  String get chat_queueQuote => 'Quote';
+
+  @override
+  String get chat_queueInstruction => 'Instruction';
+
+  @override
+  String chat_queueAttachmentCount(int count) {
+    return '📎$count';
+  }
+
+  @override
   String get chat_pendingFormDockTitle => 'Waiting for your answer';
 
   @override
@@ -11605,12 +11656,8 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get search_unknown => 'Unknown';
 
-  // P1-2 本机自装
   @override
   String get miniapp_myApps => 'My Apps';
-
-  @override
-  String get miniapp_myAppsSub => 'AI apps installed on this host';
 
   @override
   String get miniapp_installToDevice => 'Install on this device';
@@ -11628,13 +11675,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get miniapp_installTrust => 'Local install · trust_tier = self';
 
   @override
-  String get miniapp_installNoShare => 'Local installs cannot be shared or submitted to channel';
+  String get miniapp_installNoShare =>
+      'Local installs cannot be shared or submitted to channel';
 
   @override
   String get miniapp_installFailed => 'Install failed';
 
   @override
   String get miniapp_installDone => 'Installed on this host';
+
+  @override
+  String get miniapp_myAppsSub => 'AI apps installed on this host';
 
   @override
   String get miniapp_empty => 'No installed apps';

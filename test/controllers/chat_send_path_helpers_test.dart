@@ -1,10 +1,20 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shepaw/controllers/chat_attachment_coordinator.dart';
 import 'package:shepaw/controllers/chat_send_planner.dart';
+import 'package:shepaw/controllers/chat_streaming_text.dart';
+import 'package:shepaw/controllers/dm_send_turn_planner.dart';
 import 'package:shepaw/controllers/inbound_file_message_parser.dart';
 import 'package:shepaw/controllers/streaming_action_confirmation.dart';
+import 'package:shepaw/models/attachment_data.dart';
 import 'package:shepaw/models/message.dart';
+import 'package:shepaw/peer/services/session_runtime_mirror.dart';
+import 'package:shepaw/services/messaging/host_attachment_sync.dart'
+    show hostAttachmentRefs;
 
-Message _agent(String id, {Map<String, dynamic>? metadata, String content = ''}) {
+Message _agent(String id,
+    {Map<String, dynamic>? metadata, String content = ''}) {
   return Message(
     id: id,
     content: content,
@@ -15,6 +25,14 @@ Message _agent(String id, {Map<String, dynamic>? metadata, String content = ''})
     metadata: metadata,
   );
 }
+
+Message _bubble(String id, {String content = 'hello'}) => Message(
+      id: id,
+      content: content,
+      timestampMs: 1,
+      from: MessageFrom(id: 'u', type: 'user', name: 'U'),
+      type: MessageType.text,
+    );
 
 void main() {
   group('ChatSendPlanner', () {
@@ -83,12 +101,14 @@ void main() {
       bool localProcessing = false,
       bool localStreaming = false,
       bool hasInflightTurn = false,
+      bool hostQueueNonEmpty = false,
     }) =>
         ChatSendPlanner.deferTurnUi(
           hostRunning: hostRunning,
           localProcessing: localProcessing,
           localStreaming: localStreaming,
           hasInflightTurn: hasInflightTurn,
+          hostQueueNonEmpty: hostQueueNonEmpty,
         );
 
     test('会话空闲 → 立即接管 UI，保持原来的乐观流式气泡', () {
@@ -111,6 +131,33 @@ void main() {
           hasInflightTurn: false,
         ),
         isTrue,
+      );
+    });
+
+    test('主机队列非空（running 快照未到）也必须延迟：排队期零气泡', () {
+      expect(
+        defer(
+          hostRunning: false,
+          localProcessing: false,
+          localStreaming: false,
+          hasInflightTurn: false,
+          hostQueueNonEmpty: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('新参数可选：旧调用方四个信号不变', () {
+      expect(defer(), isFalse);
+      expect(defer(hasInflightTurn: true), isTrue);
+      expect(
+        ChatSendPlanner.deferTurnUi(
+          hostRunning: false,
+          localProcessing: false,
+          localStreaming: false,
+          hasInflightTurn: false,
+        ),
+        isFalse,
       );
     });
 
@@ -208,6 +255,173 @@ void main() {
       expect(
         (bubble.metadata?['action_confirmation'] as Map)['confirmation_id'],
         'c1',
+      );
+    });
+  });
+
+  group('DmSendTurnPlanner 撤回 / 流式锚点 / 编辑正文', () {
+    test('占位被外部 reload 顶掉时仍撤回用户气泡与 messageIdMap', () {
+      final messages = <Message>[
+        _bubble('user-1'),
+        _bubble('att-1', content: '[File]'),
+        // 没有 streaming-1：外部刷新把空占位整体移除了。
+      ];
+      final map = <String, Message>{for (final m in messages) m.id: m};
+
+      expect(
+        DmSendTurnPlanner.inspectStreamingPlaceholder(
+          messages: messages,
+          streamingId: 'streaming-1',
+        ),
+        StreamingPlaceholderState.absent,
+      );
+      final withdrawn = DmSendTurnPlanner.withdrawQueuedOnHostAck(
+        messages: messages,
+        messageIdMap: map,
+        userMessageId: 'user-1',
+        streamingId: 'streaming-1',
+        attachmentMessageIds: const <String>['att-1'],
+      );
+
+      expect(withdrawn, <String>['user-1', 'att-1']);
+      expect(messages, isEmpty);
+      expect(map, isEmpty);
+    });
+
+    test('占位三态：absent / empty / hasContent', () {
+      expect(
+        DmSendTurnPlanner.inspectStreamingPlaceholder(
+          messages: <Message>[],
+          streamingId: 's',
+        ),
+        StreamingPlaceholderState.absent,
+      );
+      expect(
+        DmSendTurnPlanner.inspectStreamingPlaceholder(
+          messages: <Message>[_bubble('s', content: '  ')],
+          streamingId: 's',
+        ),
+        StreamingPlaceholderState.empty,
+      );
+      expect(
+        DmSendTurnPlanner.inspectStreamingPlaceholder(
+          messages: <Message>[_bubble('s', content: '正在回答')],
+          streamingId: 's',
+        ),
+        StreamingPlaceholderState.hasContent,
+      );
+    });
+
+    test('撤回时把流式锚点原样交还上一轮，没有上一轮就清空', () {
+      final streaming = ChatStreamingSession();
+      streaming.begin('streaming-P', fromId: 'a1');
+      streaming.append('上半段');
+      final previous = DmSendTurnPlanner.snapshotStreamingAnchor(streaming);
+      expect(previous?.content, '上半段');
+
+      streaming.begin('streaming-Q', fromId: 'a1');
+      DmSendTurnPlanner.restoreStreamingAnchor(
+        streaming,
+        previous: previous,
+        replacedId: 'streaming-Q',
+      );
+      expect(streaming.messageId, 'streaming-P');
+      expect(streaming.fromId, 'a1');
+      expect(streaming.content, '上半段');
+      expect(streaming.beganAtMs, previous?.beganAtMs);
+
+      // 已经回到 P 的锚点时不能再写一次旧 content（P 可能又收到了 chunk）。
+      streaming.append('+新');
+      DmSendTurnPlanner.restoreStreamingAnchor(
+        streaming,
+        previous: previous,
+        replacedId: 'streaming-Q',
+      );
+      expect(streaming.content, '上半段+新');
+
+      // 没有上一轮：撤回的回合不能留下幽灵「...」锚点。
+      final alone = ChatStreamingSession();
+      alone.begin('streaming-Q', fromId: 'a1');
+      DmSendTurnPlanner.restoreStreamingAnchor(
+        alone,
+        previous: null,
+        replacedId: 'streaming-Q',
+      );
+      expect(alone.isActive, isFalse);
+    });
+
+    test('latestQueuedContent 按 user_message_id 取编辑后正文（含裸 id）', () {
+      final queue = <QueuedItem>[
+        const QueuedItem(
+          requestId: 'other',
+          position: 1,
+          preview: '别的',
+          content: '别的全文',
+          userMessageId: 'other-id',
+        ),
+        const QueuedItem(
+          requestId: 'q1',
+          position: 2,
+          preview: '编辑后…',
+          content: '编辑后的完整正文',
+          userMessageId: 'u1',
+        ),
+      ];
+      expect(
+        DmSendTurnPlanner.latestQueuedContent(
+          queue: queue,
+          userMessageId: 'peerhist_u1',
+          bareId: 'u1',
+        ),
+        '编辑后的完整正文',
+      );
+      expect(
+        DmSendTurnPlanner.latestQueuedContent(
+          queue: queue,
+          userMessageId: 'peerhist_missing',
+          bareId: 'missing',
+        ),
+        isNull,
+      );
+    });
+  });
+
+  group('activatedBubbleAttachmentRefs', () {
+    test('只收 pouch:// 引用并输出主机兼容形状', () {
+      final refs = activatedBubbleAttachmentRefs(
+        attachments: <AttachmentData>[
+          AttachmentData(
+            fileName: 'report.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 42,
+            bytes: Uint8List(0),
+            semanticType: 'document',
+            extraMetadata: <String, dynamic>{
+              'pouch_uri': 'pouch://files/report.pdf',
+            },
+          ),
+          AttachmentData(
+            fileName: 'local.tmp',
+            mimeType: 'text/plain',
+            sizeBytes: 1,
+            bytes: Uint8List(0),
+            semanticType: 'file',
+            extraMetadata: <String, dynamic>{
+              'pouch_uri': '/tmp/local.tmp',
+            },
+          ),
+        ],
+      );
+      expect(refs.length, 1);
+      expect(refs.single['pouch_uri'], 'pouch://files/report.pdf');
+      expect(refs.single['file_name'], 'report.pdf');
+      expect(refs.single['mime_type'], 'application/pdf');
+      expect(refs.single['size'], 42);
+      expect(refs.single['type'], 'document');
+      expect(
+        hostAttachmentRefs(refs).length,
+        1,
+        reason: '主机侧的 hostAttachmentRefs 必须能直接读到这批引用',
       );
     });
   });

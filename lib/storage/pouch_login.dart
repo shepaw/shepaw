@@ -55,6 +55,7 @@ class PouchChannel {
   /// Hub 收到后走独立快车道，不被慢历史同步/文件读写队头阻塞。
   static const Set<String> _priorityControlTypes = {
     'agent_cancel',
+    'pouch_session_queue',
     'agent_approval_resp',
     'agent_form_resp',
     'pouch_interaction_resp',
@@ -124,7 +125,8 @@ class PouchChannel {
     );
     final reqId = json['request_id'];
     final type = json['type'];
-    final isPriorityControl = type is String && _priorityControlTypes.contains(type);
+    final isPriorityControl =
+        type is String && _priorityControlTypes.contains(type);
     return <String, dynamic>{
       'type': 'pouch_sealed',
       'sid': session.sessionId,

@@ -1,26 +1,61 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'
+    show HardwareKeyboard, KeyDownEvent, LogicalKeyboardKey;
+
 import '../../l10n/app_localizations.dart';
 import '../../models/queued_message.dart';
 import '../../peer/services/session_runtime_mirror.dart';
-import '../../theme/app_theme.dart';
 
-/// 主机会话队列面板：折叠态显示条数与首条预览，展开态逐条列出，
-/// 支持逐条上移/下移/编辑/删除以及一键清空。
+const Duration _queueAnimDuration = Duration(milliseconds: 220);
+const double _queueExpandedMaxHeight = 220;
+const Key _queueBadgeKey = Key('chat_queue_badge');
+const Key _queueCollapsedRowKey = Key('chat_queue_collapsed_row');
+const Key _queueExpandedTitleKey = Key('chat_queue_expanded_title');
+
+/// 主机会话队列面板：折叠态只有一行（状态点 + 计数 + 队首全文 + 元信息 +
+/// 单条快捷操作），展开态是可拖拽排序的列表。
 ///
 /// 直接订阅 [SessionRuntimeMirror] 的 ValueNotifier，`session_ack` /
 /// `session.state` 一到达同帧重画，不经过整页 `setState` 门控——旧实现要
 /// 手滑一下才看得到排队条，就是被外层结构快照挡住了。
 /// UI 局部状态（展开/折叠）用本地 `setState`，符合状态管理约定。
+///
+/// 视觉语言与 `PendingInteractionDock` / `ChatReplyPreview` / `ChatInputArea`
+/// 对齐：中性浮层、1px outlineVariant 边框、6px 柔和状态点，危险色只用于
+/// 展开态的「清空全部」。
 class ChatQueuePanel extends StatefulWidget {
   /// 没有 [state] 时的兜底列表（如旧调用方 / 测试）。
   final List<QueuedMessage> items;
+
   /// 传了就以主机镜像为准，[items] 不参与渲染。
   final ValueListenable<SessionState>? state;
   final void Function(String id, String newContent) onEdit;
   final void Function(String id) onDelete;
   final void Function(String id, int delta) onMove;
   final VoidCallback onClearAll;
+
+  /// 有 ACK 闭环的编辑：返回 true 才关闭编辑层，false / 抛错内联提示。
+  /// 未提供时退回同步 [onEdit] 并立即关闭。
+  final Future<bool> Function(String id, String content)? onEditAsync;
+
+  /// 拖拽 / 置顶：把 [id] 挪到 0-based 的绝对位置 [targetIndex]。
+  /// 旧调用方不传时安全 no-op（拖拽依然可交互，但不会发帧）。
+  final void Function(String id, int targetIndex)? onReorder;
+
+  /// 撤回至输入框：控制器在 ACK 成功后发 `RestoreQueueToComposerEvent`。
+  final void Function(String id)? onWithdraw;
+  final Future<bool> Function(String id)? onWithdrawAsync;
+
+  /// 审批 / 提问停靠卡可见时强制单行折叠并隐藏展开箭头，避免三重停靠
+  /// 挤压消息视口。
+  final bool compactOnly;
+
+  /// 0ms 本地乐观排队项的 id。它们的 `opt_` requestId 只是本机合成的，
+  /// 主机还没有可操作的 `request_id`；这些行在权威快照到达前不可编辑。
+  final Set<String> optimisticIds;
 
   const ChatQueuePanel({
     super.key,
@@ -30,6 +65,12 @@ class ChatQueuePanel extends StatefulWidget {
     required this.onDelete,
     required this.onMove,
     required this.onClearAll,
+    this.onEditAsync,
+    this.onReorder,
+    this.onWithdraw,
+    this.onWithdrawAsync,
+    this.compactOnly = false,
+    this.optimisticIds = const <String>{},
   });
 
   @override
@@ -39,176 +80,386 @@ class ChatQueuePanel extends StatefulWidget {
 class _ChatQueuePanelState extends State<ChatQueuePanel> {
   bool _expanded = false;
 
+  /// 同步 void 删除回调没有 ACK 可等：本帧内锁住对应行，避免连点重复发帧。
+  /// 主机快照把条目移走后自动清理；microtask 解锁也不会留下挂起的 Timer。
+  final Set<String> _pendingDeletes = <String>{};
+
+  bool get _showExpanded => !widget.compactOnly && _expanded;
+
+  void _toggleExpanded() {
+    if (widget.compactOnly) return;
+    setState(() => _expanded = !_expanded);
+  }
+
   @override
   Widget build(BuildContext context) {
     final listenable = widget.state;
-    if (listenable == null) return _buildPanel(context, widget.items);
+    if (listenable == null) {
+      return _buildPanel(context, [
+        for (final item in widget.items)
+          _QueueView.fromQueuedMessage(
+            item,
+            optimistic: item.id.startsWith('opt_') ||
+                widget.optimisticIds.contains(item.id),
+          ),
+      ]);
+    }
     return ValueListenableBuilder<SessionState>(
       valueListenable: listenable,
-      builder: (context, snapshot, _) {
-        final items = <QueuedMessage>[
-          for (final item in snapshot.queue)
-            QueuedMessage(
-              id: item.requestId,
-              content: item.content,
-              hostOwned: true,
-            ),
-        ];
-        return _buildPanel(context, items);
-      },
+      builder: (context, snapshot, _) => _buildPanel(context, [
+        for (final item in snapshot.queue)
+          _QueueView.fromQueuedItem(
+            item,
+            optimistic: item.optimistic ||
+                item.requestId.startsWith('opt_') ||
+                widget.optimisticIds.contains(item.requestId),
+          ),
+      ]),
     );
   }
 
-  Widget _buildPanel(BuildContext context, List<QueuedMessage> items) {
+  Widget _buildPanel(BuildContext context, List<_QueueView> items) {
     if (items.isEmpty) return const SizedBox.shrink();
+    final alive = items.map((item) => item.id).toSet();
+    _pendingDeletes.retainWhere(alive.contains);
 
-    final l10n = AppLocalizations.of(context);
     final colorScheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final background = isDark
+        ? colorScheme.surfaceContainerHigh
+        : colorScheme.surfaceContainerLow;
+    final expanded = _showExpanded;
 
     return Container(
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: colorScheme.primaryContainer,
-        border: const Border(
-            top: BorderSide(color: AppColors.primaryLight, width: 1)),
+        color: background,
+        border: Border.all(color: colorScheme.outlineVariant, width: 1),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // ---- 折叠态/标题行 ----
-          InkWell(
-            onTap: () => setState(() => _expanded = !_expanded),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
-                children: [
-                  const Icon(Icons.queue, size: 16, color: AppColors.primary),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      l10n.chat_hostQueueNotice(items.length),
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: colorScheme.onPrimaryContainer,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    icon: Icon(
-                      _expanded ? Icons.expand_less : Icons.expand_more,
-                      size: 18,
-                    ),
-                    tooltip: _expanded
-                        ? l10n.chat_queueCollapse
-                        : l10n.chat_queueExpand,
-                    onPressed: () =>
-                        setState(() => _expanded = !_expanded),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(),
-                  ),
-                  const SizedBox(width: 4),
-                  TextButton.icon(
-                    onPressed: () => _confirmClear(context),
-                    style: TextButton.styleFrom(
-                      foregroundColor: Colors.red[400],
-                      visualDensity: VisualDensity.compact,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      minimumSize: const Size(0, 32),
-                    ),
-                    icon: const Icon(Icons.delete_sweep_outlined, size: 16),
-                    label: Text(
-                      l10n.chat_queueClearAll,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          expanded
+              ? _buildExpandedHeader(context, items.length)
+              : _buildCollapsedRow(context, items),
+          AnimatedSize(
+            duration: _queueAnimDuration,
+            curve: Curves.easeOut,
+            alignment: Alignment.topCenter,
+            child: expanded
+                ? _buildExpandedBody(context, items)
+                : const SizedBox(width: double.infinity, height: 0),
           ),
-          // ---- 折叠态：首条预览 ----
-          if (!_expanded && items.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(left: 36, right: 12, bottom: 6),
-              child: Align(
-                alignment: Alignment.centerLeft,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCollapsedRow(BuildContext context, List<_QueueView> items) {
+    final l10n = AppLocalizations.of(context);
+    final colorScheme = Theme.of(context).colorScheme;
+    final first = items.first;
+    final single = items.length == 1;
+
+    return InkWell(
+      key: _queueCollapsedRowKey,
+      onTap: _toggleExpanded,
+      child: SizedBox(
+        height: 40,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              _statusDot(context),
+              const SizedBox(width: 8),
+              Container(
+                key: _queueBadgeKey,
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: colorScheme.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
                 child: Text(
-                  items.first.content,
-                  style: const TextStyle(fontSize: 11, color: AppColors.primary),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  l10n.chat_queueBadge(items.length),
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.primary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        // 主机 preview 是截断的摘要；折叠态也要展示完整正文，
+                        // 编辑过的内容不能丢字（省略由 ellipsis 在渲染层做）。
+                        first.content,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                    ),
+                    ..._queueMetadataPills(context, first, compact: true),
+                  ],
+                ),
+              ),
+              if (first.optimistic)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Text(
+                    l10n.pouch_busy,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              if (single && !first.optimistic) ...[
+                IconButton(
+                  key: const Key('chat_queue_collapsed_withdraw'),
+                  icon: const Icon(Icons.reply, size: 16),
+                  tooltip: l10n.chat_queueRetract,
+                  onPressed: () => unawaited(_withdraw(first.id)),
+                  color: colorScheme.onSurfaceVariant,
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 28, minHeight: 28),
+                  visualDensity: VisualDensity.compact,
+                ),
+                IconButton(
+                  key: const Key('chat_queue_collapsed_delete'),
+                  icon: const Icon(Icons.close, size: 16),
+                  tooltip: l10n.common_delete,
+                  onPressed: () => _delete(first.id),
+                  color: colorScheme.onSurfaceVariant,
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 28, minHeight: 28),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ],
+              if (!widget.compactOnly)
+                IconButton(
+                  key: const Key('chat_queue_expand'),
+                  icon: const Icon(Icons.expand_more, size: 18),
+                  tooltip: l10n.chat_queueExpand,
+                  onPressed: _toggleExpanded,
+                  color: colorScheme.onSurfaceVariant,
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 28, minHeight: 28),
+                  visualDensity: VisualDensity.compact,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildExpandedHeader(BuildContext context, int count) {
+    final l10n = AppLocalizations.of(context);
+    final colorScheme = Theme.of(context).colorScheme;
+    return SizedBox(
+      height: 40,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          children: [
+            _statusDot(context),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '${l10n.chat_queueExpandedTitle(count)} · ${l10n.chat_queueAutoSendHint}',
+                key: _queueExpandedTitleKey,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: colorScheme.onSurface,
                 ),
               ),
             ),
-          // ---- 展开态：逐条列表 ----
-          if (_expanded)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 200),
-              child: ListView.builder(
-                shrinkWrap: true,
-                padding: const EdgeInsets.only(bottom: 4),
-                itemCount: items.length,
-                itemBuilder: (context, index) {
-                  final item = items[index];
-                  final isFirst = index == 0;
-                  final isLast = index == items.length - 1;
-                  return _QueueRow(
-                    item: item,
-                    canMoveUp: !isFirst,
-                    canMoveDown: !isLast,
-                    onMoveUp: () => widget.onMove(item.id, -1),
-                    onMoveDown: () => widget.onMove(item.id, 1),
-                    onEdit: () => _editItem(context, item),
-                    onDelete: () => _confirmDelete(context, item),
-                  );
-                },
+            if (count >= 2)
+              TextButton(
+                key: const Key('chat_queue_clear_all'),
+                onPressed: () => unawaited(_confirmClear(context)),
+                style: TextButton.styleFrom(
+                  foregroundColor: colorScheme.error,
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  minimumSize: const Size(0, 28),
+                  textStyle: const TextStyle(fontSize: 11),
+                ),
+                child: Text(l10n.chat_queueClearAllShort),
               ),
+            IconButton(
+              icon: const Icon(Icons.expand_less, size: 18),
+              tooltip: l10n.chat_queueCollapse,
+              onPressed: _toggleExpanded,
+              color: colorScheme.onSurfaceVariant,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              visualDensity: VisualDensity.compact,
             ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
-  Future<void> _editItem(BuildContext context, QueuedMessage item) async {
-    final result = await showDialog<String>(
-      context: context,
-      builder: (_) => _QueueEditDialog(initialContent: item.content),
+  Widget _buildExpandedBody(BuildContext context, List<_QueueView> items) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Divider(height: 1, thickness: 1, color: colorScheme.outlineVariant),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: _queueExpandedMaxHeight),
+          child: ReorderableListView.builder(
+            shrinkWrap: true,
+            primary: false,
+            buildDefaultDragHandles: false,
+            padding: const EdgeInsets.only(bottom: 4),
+            itemCount: items.length,
+            onReorder: (oldIndex, newIndex) =>
+                _handleReorder(items, oldIndex, newIndex),
+            itemBuilder: (context, index) {
+              final item = items[index];
+              final deleting = _pendingDeletes.contains(item.id);
+              return _QueueExpandedRow(
+                key: ValueKey('chat_queue_row_${item.id}'),
+                index: index,
+                item: item,
+                optimistic: item.optimistic,
+                onPin: item.optimistic || index == 0
+                    ? null
+                    : () => widget.onReorder?.call(item.id, 0),
+                onEdit: item.optimistic
+                    ? null
+                    : () => unawaited(_editItem(context, item)),
+                onWithdraw: item.optimistic
+                    ? null
+                    : () => unawaited(_withdraw(item.id)),
+                onDelete:
+                    deleting || item.optimistic ? null : () => _delete(item.id),
+                deleting: deleting,
+              );
+            },
+          ),
+        ),
+      ],
     );
-    if (result != null && result.trim().isNotEmpty && mounted) {
-      widget.onEdit(item.id, result);
+  }
+
+  Widget _statusDot(BuildContext context) => Container(
+        width: 6,
+        height: 6,
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.primary,
+          shape: BoxShape.circle,
+        ),
+      );
+
+  void _handleReorder(List<_QueueView> items, int oldIndex, int newIndex) {
+    final reorder = widget.onReorder;
+    if (reorder == null || oldIndex < 0 || oldIndex >= items.length) return;
+    // 0ms 乐观行不对应任何主机 request_id；它还在列表里时可见位置与主机
+    // 的真实队列下标也不一致，重排一律等权威快照到达后再说。
+    if (items.any((item) => item.optimistic)) return;
+    // ReorderableListView 的 newIndex 是「插入点」，向下拖时要减一换算成
+    // 最终的 0-based 绝对位置；只发一次 reorder 帧。
+    final targetIndex = (newIndex > oldIndex ? newIndex - 1 : newIndex)
+        .clamp(0, items.length - 1);
+    if (targetIndex == oldIndex) return;
+    reorder(items[oldIndex].id, targetIndex);
+  }
+
+  void _delete(String id) {
+    if (_pendingDeletes.contains(id)) return;
+    setState(() => _pendingDeletes.add(id));
+    widget.onDelete(id);
+    // 回调是同步 void，没有 ACK Future：本帧防双击，下一微任务解锁。
+    // 真正失败时由主机快照回滚条目并弹 Toast，这里不留下挂起 Timer。
+    unawaited(Future<void>.microtask(() {
+      if (mounted) setState(() => _pendingDeletes.remove(id));
+    }));
+  }
+
+  Future<void> _withdraw(String id) async {
+    final async = widget.onWithdrawAsync;
+    if (async == null) {
+      widget.onWithdraw?.call(id);
+      return;
+    }
+    final failure = AppLocalizations.of(context).chat_queueDeleteFailed;
+    bool ok;
+    try {
+      ok = await async(id);
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(failure)));
     }
   }
 
-  Future<void> _confirmDelete(BuildContext context, QueuedMessage item) async {
-    final l10n = AppLocalizations.of(context);
-    final ok = await showDialog<bool>(
+  Future<bool> _submitEdit(String id, String content) async {
+    final async = widget.onEditAsync;
+    if (async == null) {
+      widget.onEdit(id, content);
+      return true;
+    }
+    try {
+      return await async(id, content);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _editItem(BuildContext context, _QueueView item) async {
+    final isWide = MediaQuery.sizeOf(context).width >= 600;
+    final sheet = _QueueEditSheet(
+      initialContent: item.content,
+      onSubmit: (content) => _submitEdit(item.id, content),
+    );
+    if (isWide) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => Dialog(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: sheet,
+          ),
+        ),
+      );
+      return;
+    }
+    await showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(l10n.common_delete),
-        content: Text(l10n.chat_queueDeleteConfirm),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(l10n.common_cancel),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(
-              l10n.common_delete,
-              style: TextStyle(color: Colors.red[400]),
-            ),
-          ),
-        ],
+      isScrollControlled: true,
+      useSafeArea: true,
+      // 移动端自适应高度：键盘弹出时把 sheet 顶上去。
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+        child: sheet,
       ),
     );
-    if (ok == true && mounted) widget.onDelete(item.id);
   }
 
   Future<void> _confirmClear(BuildContext context) async {
     final l10n = AppLocalizations.of(context);
+    final colorScheme = Theme.of(context).colorScheme;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -223,7 +474,7 @@ class _ChatQueuePanelState extends State<ChatQueuePanel> {
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(
               l10n.common_delete,
-              style: TextStyle(color: Colors.red[400]),
+              style: TextStyle(color: colorScheme.error),
             ),
           ),
         ],
@@ -233,110 +484,279 @@ class _ChatQueuePanelState extends State<ChatQueuePanel> {
   }
 }
 
-class _QueueRow extends StatelessWidget {
-  final QueuedMessage item;
-  final bool canMoveUp;
-  final bool canMoveDown;
-  final VoidCallback onMoveUp;
-  final VoidCallback onMoveDown;
-  final VoidCallback onEdit;
-  final VoidCallback onDelete;
-
-  const _QueueRow({
-    required this.item,
-    required this.canMoveUp,
-    required this.canMoveDown,
-    required this.onMoveUp,
-    required this.onMoveDown,
-    required this.onEdit,
-    required this.onDelete,
+/// 面板内部统一视图：同时接主机 `QueuedItem`（含 §4 增量元数据）与旧调用方
+/// 传入的 `QueuedMessage`，避免把 int 附件数硬凑成 `AttachmentData` 列表。
+class _QueueView {
+  const _QueueView({
+    required this.id,
+    required this.content,
+    this.attachmentCount = 0,
+    this.hasQuote = false,
+    this.quoteText,
+    this.instructionName,
+    this.optimistic = false,
   });
+
+  final String id;
+  final String content;
+  final int attachmentCount;
+  final bool hasQuote;
+  final String? quoteText;
+  final String? instructionName;
+
+  /// 本机 0ms 乐观排队项：主机还没认领，任何队列操作都会 `not_found`。
+  final bool optimistic;
+
+  factory _QueueView.fromQueuedItem(
+    QueuedItem item, {
+    bool optimistic = false,
+  }) {
+    // 主机没下发这些字段时（老主机 / 老模型）按缺省处理，不留死图标。
+    final quote = _asText(item.replyQuote);
+    final replyTo = _asText(item.replyToId);
+    return _QueueView(
+      id: item.requestId,
+      content: item.content,
+      attachmentCount: _asCount(item.attachmentCount),
+      hasQuote: (replyTo?.isNotEmpty ?? false) || (quote?.isNotEmpty ?? false),
+      quoteText: quote,
+      instructionName: _asText(item.instructionName),
+      optimistic: optimistic,
+    );
+  }
+
+  factory _QueueView.fromQueuedMessage(
+    QueuedMessage item, {
+    bool optimistic = false,
+  }) =>
+      _QueueView(
+        id: item.id,
+        content: item.content,
+        attachmentCount: item.attachments?.length ?? 0,
+        hasQuote: item.replyToId != null ||
+            (item.replyQuoteText?.isNotEmpty ?? false),
+        quoteText: item.replyQuoteText,
+        instructionName: _asText(item.instructionName),
+        optimistic: optimistic,
+      );
+}
+
+/// 元数据字段都是「可选 + 缺省」，用 Object? 承接以兼容 int/int?、String/String?。
+int _asCount(Object? raw) => raw is num ? raw.toInt() : 0;
+String? _asText(Object? raw) => raw?.toString();
+
+class _QueueExpandedRow extends StatelessWidget {
+  const _QueueExpandedRow({
+    super.key,
+    required this.index,
+    required this.item,
+    required this.onPin,
+    required this.onEdit,
+    required this.onWithdraw,
+    required this.onDelete,
+    required this.deleting,
+    this.optimistic = false,
+  });
+
+  final int index;
+  final _QueueView item;
+  final VoidCallback? onPin;
+  final VoidCallback? onEdit;
+  final VoidCallback? onWithdraw;
+  final VoidCallback? onDelete;
+  final bool deleting;
+  final bool optimistic;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final hasAttachments =
-        item.attachments != null && item.attachments!.isNotEmpty;
-
+    final colorScheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          _queueIconButton(
-            icon: Icons.arrow_upward,
-            tooltip: l10n.chat_queueMoveUp,
-            onPressed: canMoveUp ? onMoveUp : null,
+          optimistic
+              ? const SizedBox(width: 20, height: 16)
+              : ReorderableDragStartListener(
+                  index: index,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: Icon(
+                      Icons.drag_handle,
+                      size: 16,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+          Text(
+            '[${index + 1}]',
+            style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
           ),
-          _queueIconButton(
-            icon: Icons.arrow_downward,
-            tooltip: l10n.chat_queueMoveDown,
-            onPressed: canMoveDown ? onMoveDown : null,
-          ),
+          const SizedBox(width: 6),
           Expanded(
-            child: Text(
-              item.content,
-              style: const TextStyle(fontSize: 12),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  item.content,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: colorScheme.onSurface),
+                ),
+                if (item.attachmentCount > 0 ||
+                    item.hasQuote ||
+                    item.instructionName?.isNotEmpty == true)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Row(
+                      children:
+                          _queueMetadataPills(context, item, compact: false),
+                    ),
+                  ),
+              ],
             ),
           ),
-          if (item.replyToId != null)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 2),
-              child: Icon(Icons.reply, size: 12, color: Colors.grey),
+          if (optimistic)
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Text(
+                l10n.pouch_busy,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            )
+          else ...[
+            if (onPin != null)
+              _compactTextAction(context, l10n.chat_queuePinTop, onPin!),
+            _compactTextAction(context, l10n.common_edit, onEdit!),
+            IconButton(
+              icon: const Icon(Icons.reply, size: 16),
+              tooltip: l10n.chat_queueRetract,
+              onPressed: onWithdraw,
+              color: colorScheme.onSurfaceVariant,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              visualDensity: VisualDensity.compact,
             ),
-          if (hasAttachments)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 2),
-              child: Icon(Icons.attach_file, size: 12, color: Colors.grey),
-            ),
-          _queueIconButton(
-            icon: Icons.edit_outlined,
-            tooltip: l10n.common_edit,
-            onPressed: onEdit,
-          ),
-          _queueIconButton(
-            icon: Icons.delete_outline,
-            tooltip: l10n.common_delete,
-            onPressed: onDelete,
-          ),
+            deleting
+                ? const SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: Center(
+                      child: SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 1.5),
+                      ),
+                    ),
+                  )
+                : IconButton(
+                    icon: const Icon(Icons.close, size: 16),
+                    tooltip: l10n.common_delete,
+                    onPressed: onDelete,
+                    color: colorScheme.onSurfaceVariant,
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints(minWidth: 28, minHeight: 28),
+                    visualDensity: VisualDensity.compact,
+                  ),
+          ],
         ],
       ),
     );
   }
 }
 
-Widget _queueIconButton({
-  required IconData icon,
-  required String tooltip,
-  required VoidCallback? onPressed,
-}) {
-  return IconButton(
-    icon: Icon(icon, size: 18),
-    tooltip: tooltip,
-    onPressed: onPressed,
-    style: IconButton.styleFrom(
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      minimumSize: const Size(32, 32),
-      padding: EdgeInsets.zero,
-      visualDensity: VisualDensity.compact,
+Widget _compactTextAction(
+    BuildContext context, String label, VoidCallback onTap) {
+  return Padding(
+    padding: const EdgeInsets.only(left: 2),
+    child: TextButton(
+      onPressed: onTap,
+      style: TextButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+        minimumSize: const Size(0, 26),
+        textStyle: const TextStyle(fontSize: 11),
+      ),
+      child: Text(label),
     ),
   );
 }
 
-/// 编辑待发送消息内容的对话框。内容为空时禁用保存。
-class _QueueEditDialog extends StatefulWidget {
-  final String initialContent;
+/// 元信息微标：折叠态跟在队首全文后面，展开态跟在正文第二行。
+/// 数据来自主机 §4 的 attachment_count / reply_quote / instruction_name。
+List<Widget> _queueMetadataPills(
+  BuildContext context,
+  _QueueView item, {
+  required bool compact,
+}) {
+  final l10n = AppLocalizations.of(context);
+  final colorScheme = Theme.of(context).colorScheme;
+  Widget pill(String label, [String? tooltip]) {
+    final child = Container(
+      margin: const EdgeInsets.only(left: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: compact ? 10 : 11,
+          color: colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+    return tooltip == null || tooltip.isEmpty
+        ? child
+        : Tooltip(message: tooltip, child: child);
+  }
 
-  const _QueueEditDialog({required this.initialContent});
-
-  @override
-  State<_QueueEditDialog> createState() => _QueueEditDialogState();
+  return [
+    if (item.attachmentCount > 0)
+      pill(l10n.chat_queueAttachmentCount(item.attachmentCount)),
+    if (item.hasQuote)
+      pill(
+        '↩ ${l10n.chat_queueQuote}',
+        item.quoteText?.isNotEmpty == true
+            ? item.quoteText
+            : l10n.chat_queueQuote,
+      ),
+    if (item.instructionName?.isNotEmpty == true)
+      pill('⚡ ${item.instructionName!}', l10n.chat_queueInstruction),
+  ];
 }
 
-class _QueueEditDialogState extends State<_QueueEditDialog> {
+/// 自适应编辑层：移动端是底部 sheet，桌面端居中弹层。
+/// minLines 3 / maxLines 8、Cmd/Ctrl+Enter 保存、保存中 spinner，
+/// 只有 onEditAsync 回 true 才关闭，失败保留输入并内联报错。
+class _QueueEditSheet extends StatefulWidget {
+  const _QueueEditSheet({
+    required this.initialContent,
+    required this.onSubmit,
+  });
+
+  final String initialContent;
+  final Future<bool> Function(String content) onSubmit;
+
+  @override
+  State<_QueueEditSheet> createState() => _QueueEditSheetState();
+}
+
+class _QueueEditSheetState extends State<_QueueEditSheet> {
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
+  bool _saving = false;
+  String? _error;
 
   @override
   void initState() {
@@ -345,7 +765,17 @@ class _QueueEditDialogState extends State<_QueueEditDialog> {
       ..selection = TextSelection.collapsed(
         offset: widget.initialContent.length,
       );
-    _focusNode = FocusNode();
+    // 输入框本身处理 Cmd/Ctrl+Enter，避免被多行 TextField 的换行处理吞掉。
+    _focusNode = FocusNode(onKeyEvent: (node, event) {
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.enter &&
+          (HardwareKeyboard.instance.isMetaPressed ||
+              HardwareKeyboard.instance.isControlPressed)) {
+        unawaited(_save());
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    });
   }
 
   @override
@@ -355,37 +785,102 @@ class _QueueEditDialogState extends State<_QueueEditDialog> {
     super.dispose();
   }
 
+  Future<void> _save() async {
+    if (_saving || _controller.text.trim().isEmpty) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    bool ok;
+    try {
+      ok = await widget.onSubmit(_controller.text);
+    } catch (_) {
+      ok = false;
+    }
+    if (!mounted) return;
+    if (ok) {
+      Navigator.of(context).pop();
+      return;
+    }
+    setState(() {
+      _saving = false;
+      _error = AppLocalizations.of(context).chat_queueEditFailed;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    return AlertDialog(
-      title: Text(l10n.chat_queueEditTitle),
-      content: TextField(
-        controller: _controller,
-        focusNode: _focusNode,
-        autofocus: true,
-        maxLines: 3,
-        minLines: 1,
-        // 输入变化时重建 actions，让「保存」随空内容实时禁用。
-        onChanged: (_) => setState(() {}),
-        decoration: InputDecoration(
-          hintText: l10n.chat_queueEditHint,
-          border: const OutlineInputBorder(),
-          isDense: true,
+    final colorScheme = Theme.of(context).colorScheme;
+    // 焦点落在按钮等其它节点时也支持快捷键保存。
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.enter, control: true): () =>
+            unawaited(_save()),
+        const SingleActivator(LogicalKeyboardKey.enter, meta: true): () =>
+            unawaited(_save()),
+      },
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              l10n.chat_queueEditTitle,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _controller,
+              focusNode: _focusNode,
+              autofocus: true,
+              minLines: 3,
+              maxLines: 8,
+              onChanged: (_) {
+                // 输入变化时刷新「保存」的禁用态并清掉上一次内联报错。
+                setState(() => _error = null);
+              },
+              decoration: InputDecoration(
+                hintText: l10n.chat_queueEditHint,
+                border: const OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  _error!,
+                  style: TextStyle(fontSize: 12, color: colorScheme.error),
+                ),
+              ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: _saving ? null : () => Navigator.of(context).pop(),
+                  child: Text(l10n.common_cancel),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _saving || _controller.text.trim().isEmpty
+                      ? null
+                      : () => unawaited(_save()),
+                  child: _saving
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Text(l10n.chat_queueSave),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(l10n.common_cancel),
-        ),
-        TextButton(
-          onPressed: _controller.text.trim().isEmpty
-              ? null
-              : () => Navigator.pop(context, _controller.text),
-          child: Text(l10n.common_edit),
-        ),
-      ],
     );
   }
 }

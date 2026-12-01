@@ -50,6 +50,33 @@ bool _isAsyncPendingSentinel(Message? m) =>
 
 final Expando<bool> _dmForegroundReleased = Expando<bool>();
 
+/// 主机 `session_ack{disposition:'rejected', code:'queue_full'}` 的拒收。
+///
+/// 新链路抛 `QueueFullException`（relay / peer 服务都保留了 `code`）；旧链路
+/// 可能直接把带 `code` 字段的主机帧/对象交上来。**只认显式 code**：用户正文、
+/// 普通异常 message 里出现「队列已满 / queue_full」时绝不能误判成队列满，
+/// 否则失败提示、草稿回填、系统错误气泡都会被错误地吞掉。
+bool isQueueFullRejection(Object error) {
+  if (error is QueueFullException) return true;
+  Object? code;
+  if (error is Map) {
+    code = error['code'];
+  } else {
+    try {
+      code = (error as dynamic).code as Object?;
+    } catch (_) {
+      code = null;
+    }
+  }
+  if (code != null && code.toString() == 'queue_full') return true;
+  // 老主机把 agent_error 帧拍成字符串时，必须能看到 code 字段本身。
+  final text = error.toString();
+  return text.contains("'code': 'queue_full'") ||
+      text.contains('"code":"queue_full"') ||
+      text.contains('"code": "queue_full"') ||
+      text.contains('code=queue_full');
+}
+
 /// 同一条任务只释放一次前台占用。停止和正常收尾可能叠在一起。
 void releaseDmForegroundOnce(
   ActiveTask task,
@@ -196,7 +223,6 @@ class AgentTaskCompletion {
   });
 }
 
-
 /// Handles sending messages to individual (non-group) agents.
 ///
 /// Extracted from [ChatService] to isolate the 1:1 agent messaging paths:
@@ -205,10 +231,12 @@ class AgentMessagingService {
   final LocalDatabaseService _db;
   final Uuid _uuid;
   final Map<String, ActiveTask> _activeTasks;
-  final Future<void> Function(Message message, String agentId, {String? channelId}) saveMessageToChannel;
+  final Future<void> Function(Message message, String agentId,
+      {String? channelId}) saveMessageToChannel;
   final void Function() updateTypingAgentIds;
   final void Function(String agentName) releaseForegroundTask;
-  final Future<List<Message>> Function(String channelId, {int limit}) loadChannelMessages;
+  final Future<List<Message>> Function(String channelId, {int limit})
+      loadChannelMessages;
   final Future<Message?> Function(String id) getMessageById;
 
   AgentMessagingService({
@@ -224,13 +252,15 @@ class AgentMessagingService {
         _uuid = uuid,
         _activeTasks = activeTasks;
 
-  final Map<String, ({
-    PeerInflightTurnRecord rec,
-    RemoteAgent agent,
-    StreamContentSplitter splitter,
-    StreamingFlushHelper flushHelper,
-    ActiveTask activeTask,
-  })> _restoredPeerCtx = {};
+  final Map<
+      String,
+      ({
+        PeerInflightTurnRecord rec,
+        RemoteAgent agent,
+        StreamContentSplitter splitter,
+        StreamingFlushHelper flushHelper,
+        ActiveTask activeTask,
+      })> _restoredPeerCtx = {};
 
   /// Channels whose DM task was finalized early by an explicit user stop.
   /// Guards background send / async-finalize paths against duplicate DB saves.
@@ -245,7 +275,8 @@ class AgentMessagingService {
 
   /// 每个 1:1 agent 回合到达终态（成功/失败/停止，最终消息已落库）后广播。
   /// 编排方（DispatchService）订阅此流闭环；无监听时零开销。
-  Stream<AgentTaskCompletion> get completionStream => _completionController.stream;
+  Stream<AgentTaskCompletion> get completionStream =>
+      _completionController.stream;
 
   void _emitCompletion({
     required String channelId,
@@ -436,8 +467,8 @@ class AgentMessagingService {
     final agent = ctx.agent;
 
     try {
-      final result = await PeerAgentClientService.instance
-          .awaitPendingTurn(rec.requestId);
+      final result =
+          await PeerAgentClientService.instance.awaitPendingTurn(rec.requestId);
       // 即使已被「主机 idle」提前收口（isComplete=true），也必须把最终消息
       // 落库与 completion 跑完：settle 只负责摘表 / typing / 前台计数 / 删
       // partial，`result.content` 里的终稿和 `_emitCompletion` 才是编排闭环。
@@ -542,6 +573,84 @@ class AgentMessagingService {
     _deferredActiveTasks.putIfAbsent(channelId, () => <ActiveTask>[]).add(task);
   }
 
+  /// 误判空闲的乐观发送在登记自己的 ActiveTask **之前**暂存上一轮的任务。
+  /// 按 (channelId, userMessageId) 记账：同频道并发发送互不覆盖，且
+  /// `onHostQueued` 只认领自己那一回合的暂存。
+  final Map<String, ActiveTask?> _stashedActiveDmTasks = {};
+
+  String _dmStashKey(String channelId, String userMessageId) =>
+      '$channelId\u0000$userMessageId';
+
+  /// 发送前调用：记下 `_activeTasks[channelId]` 里原本属于上一轮的任务。
+  /// 没有上一轮时也登记（值为 null），这样 [deferQueuedAndRestoreActiveDmTask]
+  /// 才敢把槽位清空。
+  void stashActiveDmTask(String channelId, {required String userMessageId}) {
+    if (channelId.isEmpty || userMessageId.isEmpty) return;
+    _stashedActiveDmTasks[_dmStashKey(channelId, userMessageId)] =
+        _activeTasks[channelId];
+  }
+
+  /// 本回合没有走 queued 分支（或已经收口）：丢掉暂存，避免长期持有任务引用。
+  void discardStashedActiveDmTask(
+    String channelId, {
+    required String userMessageId,
+  }) {
+    _stashedActiveDmTasks.remove(_dmStashKey(channelId, userMessageId));
+  }
+
+  /// 回合被队列拒收 / 发送失败：这一条不会开跑，只还原上一轮任务。
+  /// 与 [deferQueuedAndRestoreActiveDmTask] 的差别是不把本回合挂进排队表。
+  void restoreStashedActiveDmTask(
+    String channelId, {
+    required String userMessageId,
+  }) {
+    if (channelId.isEmpty || userMessageId.isEmpty) return;
+    final previous = _stashedActiveDmTasks.remove(
+      _dmStashKey(channelId, userMessageId),
+    );
+    if (previous == null) return;
+    final current = _activeTasks[channelId];
+    // 槽位已经被更新的回合接管时绝不顶掉它。
+    if (current != null && current.userMessageId != userMessageId) return;
+    _activeTasks[channelId] = previous;
+    updateTypingAgentIds();
+  }
+
+  /// 主机把 App 以为「马上开跑」的回合收进队列：把这一回合的 ActiveTask
+  /// 从当前槽位移到挂起表，并还原上一轮的任务。
+  ///
+  /// 前台服务引用计数两边都不动：Q 还等着开跑，P 还在跑；只换归属表。
+  /// 之后 `activateDeferredDmTask` 按 userMessageId 精确把 Q 提回槽位，
+  /// 停止按钮 / 输入中 / reattach 就不会误停在仍排队的那一条上。
+  void deferQueuedAndRestoreActiveDmTask(
+    String channelId, {
+    required String userMessageId,
+  }) {
+    if (channelId.isEmpty || userMessageId.isEmpty) return;
+    final previous = _stashedActiveDmTasks.remove(
+      _dmStashKey(channelId, userMessageId),
+    );
+    final current = _activeTasks[channelId];
+    final queued = (current != null && current.userMessageId == userMessageId)
+        ? current
+        : _ownedTasksByUserMessageId[userMessageId];
+    if (queued != null) {
+      if (identical(current, queued)) {
+        _activeTasks.remove(channelId);
+      }
+      final held = _deferredActiveTasks[channelId] ?? const <ActiveTask>[];
+      if (!held.any((task) => identical(task, queued))) {
+        _holdDeferredActiveTask(channelId, queued);
+      }
+    }
+    if (previous != null) {
+      _activeTasks[channelId] = previous;
+    } else if (identical(current, queued) && queued != null) {
+      _activeTasks.remove(channelId);
+    }
+    updateTypingAgentIds();
+  }
+
   /// 主机明确 idle / 恢复票据收口时，把排队（deferred）回合的前台占用也放掉。
   ///
   /// 这些任务在发送时已经 `acquireTask`，但故意没进 `_activeTasks`（那张表只
@@ -625,6 +734,7 @@ class AgentMessagingService {
   void debugClearDeferredTasks() {
     _deferredActiveTasks.clear();
     _ownedTasksByUserMessageId.clear();
+    _stashedActiveDmTasks.clear();
   }
 
   /// 构造一条从磁盘 inflight 行恢复出来的任务。
@@ -832,8 +942,8 @@ class AgentMessagingService {
     Object? instructionName,
     String? replyQuoteText,
   }) {
-    Map<String, dynamic>? meta =
-        MessageImplicitPrompt.metadataForTurn(text: content, attachments: attachments);
+    Map<String, dynamic>? meta = MessageImplicitPrompt.metadataForTurn(
+        text: content, attachments: attachments);
     meta = instructionMessageMetadata(instructionName, meta);
     // 引用回复：选中部分文字随落库 metadata 持久化，气泡引用块优先展示。
     if (replyQuoteText != null && replyQuoteText.isNotEmpty) {
@@ -850,9 +960,11 @@ class AgentMessagingService {
     required String userName,
     String? channelId,
     String? replyToId,
+
     /// 引用回复时选中的部分文字（可选）；为空表示引用整条消息。
     String? replyQuoteText,
     String? dmSystemPrompt,
+
     /// 推理日志的 `executionMode` 标记（如事件感知回合 `event_perception`）；
     /// 为空时维持默认的 `local_multi_round`。
     String? executionMode,
@@ -866,6 +978,7 @@ class AgentMessagingService {
     void Function(Map<String, dynamic> metadata)? onMessageMetadata,
     void Function(Map<String, dynamic> historyRequestData)? onRequestHistory,
     CliApprovalHandler? onOsToolConfirmation,
+
     /// 只有用户手动发的纯文本 DM 才启用「断连不写历史、恢复票据补回」。
     /// 服务侧派发（She / 定时任务 / 玉简唤醒）和带附件的消息一律保持原有
     /// 失败闭环：它们有各自的编排状态机，补回结果无法可靠回灌。
@@ -873,11 +986,14 @@ class AgentMessagingService {
     ACPCancellationToken? acpCancellationToken,
     List<AttachmentData>? attachments,
     Message? existingUserMessage,
+
     /// Optional pre-generated id for the persisted user message (so optimistic
     /// UI bubble, local DB row, and host `user_message_id` share one UUID).
     String? userMessageId,
+
     /// 指令集标题：写入用户消息 metadata，气泡只展示标题、内容隐式投递。
     Object? instructionName,
+
     /// 排队回合：不在发送当下登记 ActiveTask，等主机真正开跑再接管。
     bool deferredTurn = false,
 
@@ -889,14 +1005,18 @@ class AgentMessagingService {
     /// - `attempt == 0`：重连流程结束（连上或彻底失败），UI 可隐藏进度提示。
     /// 仅在 ACP 协议下、首次建连/复用失败进入重试循环时触发。
     void Function(int attempt, int total)? onReconnecting,
+
     /// When true (default), thinking/tool text is folded into
     /// `metadata.progress_content` and only the answer is streamed as content.
     /// Peer host relay must set false so the phone client can split once.
     bool foldProgressContent = true,
+
     /// Extra OpenAI/Claude tool defs (e.g. group_dispatch for peer-hosted admin).
     List<Map<String, dynamic>>? extraTools,
   }) async {
-    LoggerService().debug('sendMessageToAgent: agentId=${agent.id}, name=${agent.name}, protocol=${agent.protocol}, status=${agent.status}, endpoint=${agent.endpoint}', tag: 'AgentMessagingService');
+    LoggerService().debug(
+        'sendMessageToAgent: agentId=${agent.id}, name=${agent.name}, protocol=${agent.protocol}, status=${agent.status}, endpoint=${agent.endpoint}',
+        tag: 'AgentMessagingService');
 
     try {
       // 主机上的惜宝不走 agent_chat：CLI 只在储物袋回合里认她。
@@ -923,6 +1043,9 @@ class AgentMessagingService {
           userMessageId: userMessageId,
           instructionName: instructionName,
           deferredTurn: deferredTurn,
+          // 惜宝 DM / 储物袋回合也要接竞态 queued 回执：误判空闲时撤回
+          // 乐观用户气泡和空流式占位，避免卡住界面（A2）。
+          onHostQueued: onHostQueued,
         );
       }
 
@@ -941,7 +1064,8 @@ class AgentMessagingService {
 
       // Check if agent has valid endpoint
       if (agent.endpoint.isEmpty) {
-        LoggerService().error('Agent ${agent.name} has no valid endpoint', tag: 'AgentMessagingService');
+        LoggerService().error('Agent ${agent.name} has no valid endpoint',
+            tag: 'AgentMessagingService');
         throw Exception('Agent ${agent.name} has no valid endpoint');
       }
       LoggerService().info('Endpoint is valid', tag: 'AgentMessagingService');
@@ -950,7 +1074,8 @@ class AgentMessagingService {
       Message userMessage;
       if (existingUserMessage != null) {
         userMessage = existingUserMessage;
-        LoggerService().debug('Using existing user message: ${userMessage.id}', tag: 'AgentMessagingService');
+        LoggerService().debug('Using existing user message: ${userMessage.id}',
+            tag: 'AgentMessagingService');
       } else {
         userMessage = Message(
           id: (userMessageId != null && userMessageId.isNotEmpty)
@@ -978,11 +1103,17 @@ class AgentMessagingService {
           ),
         );
 
-        LoggerService().debug('Created user message: ${userMessage.id}', tag: 'AgentMessagingService');
+        LoggerService().debug('Created user message: ${userMessage.id}',
+            tag: 'AgentMessagingService');
 
-        // Save user message to database
-        await saveMessageToChannel(userMessage, agent.id, channelId: channelId);
-        LoggerService().debug('User message saved to database', tag: 'AgentMessagingService');
+        // 排队回合（deferUi）不提前落库：主机只在真正出队开跑时写用户行。
+        // 提前写会在排队期间留下孤儿气泡，编辑后的正文也对不上。
+        if (!deferredTurn) {
+          await saveMessageToChannel(userMessage, agent.id,
+              channelId: channelId);
+          LoggerService().debug('User message saved to database',
+              tag: 'AgentMessagingService');
+        }
       }
 
       // Resolve quoted message content so agent understands reply context
@@ -994,7 +1125,8 @@ class AgentMessagingService {
           final quoteText = userMessage.replyQuoteText ?? quotedMsg.content;
           messageToSend = Message(
             id: userMessage.id,
-            content: '[引用 ${quotedMsg.from.name} 的消息: "$quoteText"]\n\n${userMessage.content}',
+            content:
+                '[引用 ${quotedMsg.from.name} 的消息: "$quoteText"]\n\n${userMessage.content}',
             timestampMs: userMessage.timestampMs,
             from: userMessage.from,
             to: userMessage.to,
@@ -1007,12 +1139,16 @@ class AgentMessagingService {
 
       // Send message to agent based on protocol
       Message? agentResponse;
-      LoggerService().debug('Preparing to send message via ${agent.protocol} protocol', tag: 'AgentMessagingService');
+      LoggerService().debug(
+          'Preparing to send message via ${agent.protocol} protocol',
+          tag: 'AgentMessagingService');
 
       if (agent.protocol == ProtocolType.peer) {
-        LoggerService().debug('Using peer protocol', tag: 'AgentMessagingService');
+        LoggerService()
+            .debug('Using peer protocol', tag: 'AgentMessagingService');
         agentResponse = await _sendViaPeerProtocol(
-          messageToSend, agent,
+          messageToSend,
+          agent,
           onStreamChunk: onStreamChunk,
           onActionConfirmation: onActionConfirmation,
           onForm: onForm,
@@ -1033,11 +1169,11 @@ class AgentMessagingService {
           'ACP agent is unreachable (protocol retired): ${agent.id}',
           tag: 'AgentMessagingService',
         );
-        agentResponse =
-            _systemNotice('这个 Agent 已不可用，请改用 Hub 配对后添加');
+        agentResponse = _systemNotice('这个 Agent 已不可用，请改用 Hub 配对后添加');
       } else {
         // For other protocols, use generic HTTP POST
-        LoggerService().debug('Using generic protocol', tag: 'AgentMessagingService');
+        LoggerService()
+            .debug('Using generic protocol', tag: 'AgentMessagingService');
         agentResponse = await _sendViaGenericProtocol(messageToSend, agent);
       }
 
@@ -1074,17 +1210,21 @@ class AgentMessagingService {
 
       final alreadyMirrored = _isAlreadyMirroredReply(agentResponse);
       if (agentResponse != null && !alreadyMirrored) {
-        LoggerService().info('Received agent response: ${agentResponse.id}', tag: 'AgentMessagingService');
-        LoggerService().debug('Response content: ${agentResponse.content}', tag: 'AgentMessagingService');
+        LoggerService().info('Received agent response: ${agentResponse.id}',
+            tag: 'AgentMessagingService');
+        LoggerService().debug('Response content: ${agentResponse.content}',
+            tag: 'AgentMessagingService');
         await _saveAgentResponse(agentResponse, agent.id, channelId);
-        LoggerService().debug('Agent response saved to database', tag: 'AgentMessagingService');
+        LoggerService().debug('Agent response saved to database',
+            tag: 'AgentMessagingService');
       } else if (alreadyMirrored) {
         LoggerService().info(
           'Peer reply already stored by host mirror — skipping a second insert',
           tag: 'AgentMessagingService',
         );
       } else {
-        LoggerService().warning('No agent response received', tag: 'AgentMessagingService');
+        LoggerService().warning('No agent response received',
+            tag: 'AgentMessagingService');
       }
 
       // Signal the active task that DB save is done, then clean up
@@ -1135,7 +1275,8 @@ class AgentMessagingService {
       }
       rethrow;
     } catch (e, stackTrace) {
-      LoggerService().error('Failed to send message', tag: 'AgentMessagingService', error: e, stackTrace: stackTrace);
+      LoggerService().error('Failed to send message',
+          tag: 'AgentMessagingService', error: e, stackTrace: stackTrace);
 
       // 本回合以失败收尾，走不到上面的「用户停止」消费点，必须自己把标记带走；
       // 否则它会残留到该频道下一回合，新回复被误判成「已被停止」而丢弃。
@@ -1148,10 +1289,14 @@ class AgentMessagingService {
       // 这类抖动是过程状态，不是对话内容 —— 不写系统消息，否则回复补回后
       // 聊天里会永久挂着一条「失败，请重新发送」，还诱导重复执行。
       final recoverable = isRecoverableSendError(e);
-      if (!recoverable) {
+      final queueFull = isQueueFullRejection(e);
+      // 队列满只给 Toast + 草稿回填（发送路径负责），绝不写系统错误气泡：
+      // 这条消息根本没进主机队列，聊天记录里不该留下失败行。
+      if (!recoverable && !queueFull) {
         final errorMessage = Message(
           id: _uuid.v4(),
-          content: 'Error: Failed to send message to ${agent.name}. Details: $e',
+          content:
+              'Error: Failed to send message to ${agent.name}. Details: $e',
           timestampMs: DateTime.now().millisecondsSinceEpoch,
           from: MessageFrom(
             id: 'system',
@@ -1160,7 +1305,8 @@ class AgentMessagingService {
           ),
           type: MessageType.system,
         );
-        await saveMessageToChannel(errorMessage, agent.id, channelId: channelId);
+        await saveMessageToChannel(errorMessage, agent.id,
+            channelId: channelId);
       } else {
         LoggerService().info(
           'recoverable send failure — no system message persisted',
@@ -1186,8 +1332,9 @@ class AgentMessagingService {
         updateTypingAgentIds();
         // 可恢复失败不发终态完成事件：这条流是给派发/编排方闭环用的，
         // 发一条 error 会把同一频道里无关的 running 派发任务误判成失败。
+        // 队列满同理：被拒收的回合没有任务可失败。
         // 用户手动 DM 的 UI 收尾由 send 路径的 catch/finally 完成。
-        if (!recoverable) {
+        if (!recoverable && !queueFull) {
           _emitCompletion(
             channelId: channelId,
             agent: agent,
@@ -1442,7 +1589,8 @@ class AgentMessagingService {
     // Strip the prefix so the bare remote sessionId is what reaches the peer,
     // hitting acp-proxy's pre-seeded mapping and resuming the exact upstream
     // session (no crossing). Regular channels pass their channelId as-is.
-    final boundRemoteSessionId = remoteSessionIdFromChannelId(effectiveChannelId);
+    final boundRemoteSessionId =
+        remoteSessionIdFromChannelId(effectiveChannelId);
     final peerSessionId = boundRemoteSessionId ??
         (effectiveChannelId.isNotEmpty ? effectiveChannelId : null);
 
@@ -1652,7 +1800,8 @@ class AgentMessagingService {
         activeTask.recordInterruption('user_cancelled');
       }
 
-      infLogPeer.endRound(traceId, stopReason: wasCancelled ? 'cancelled' : 'stop');
+      infLogPeer.endRound(traceId,
+          stopReason: wasCancelled ? 'cancelled' : 'stop');
       infLogPeer.endSession(
         traceId,
         wasCancelled ? InferenceStatus.cancelled : InferenceStatus.completed,
@@ -1753,8 +1902,7 @@ class AgentMessagingService {
       // so the persisted message keeps the selected state across reloads.
       final liveAc =
           activeTask.metadata?['action_confirmation'] as Map<String, dynamic>?;
-      final relayedAc =
-          meta['action_confirmation'] as Map<String, dynamic>?;
+      final relayedAc = meta['action_confirmation'] as Map<String, dynamic>?;
       if (liveAc != null) {
         meta['action_confirmation'] = liveAc;
       } else if (actionConfirmationData != null) {
@@ -1810,7 +1958,8 @@ class AgentMessagingService {
   }
 
   /// Send message via generic HTTP protocol
-  Future<Message?> _sendViaGenericProtocol(Message userMessage, RemoteAgent agent) async {
+  Future<Message?> _sendViaGenericProtocol(
+      Message userMessage, RemoteAgent agent) async {
     try {
       // This is a placeholder for custom protocol implementations
       // For now, return a simple response
@@ -1855,14 +2004,20 @@ class AgentMessagingService {
     String? userMessageId,
     Object? instructionName,
     bool deferredTurn = false,
+
+    /// 主机 `session_ack{queued}`：透传给 `forwardDm(onQueued:)`，让控制器
+    /// 在误判空闲时原子撤回乐观气泡 / 空占位 / 共用状态。
+    void Function()? onHostQueued,
   }) async {
     LoggerService().info('Relaying turn to host', tag: 'AgentMessagingService');
 
-    // Create and save user message (skip if pre-existing attachment message provided)
+    // Create user message (skip if pre-existing attachment message provided).
+    // 排队回合不提前落库：主机只在出队开跑时写这一行。
     Message userMessage;
     if (existingUserMessage != null) {
       userMessage = existingUserMessage;
-      LoggerService().debug('Using existing user message: ${userMessage.id}', tag: 'AgentMessagingService');
+      LoggerService().debug('Using existing user message: ${userMessage.id}',
+          tag: 'AgentMessagingService');
     } else {
       userMessage = Message(
         id: (userMessageId != null && userMessageId.isNotEmpty)
@@ -1881,8 +2036,11 @@ class AgentMessagingService {
           replyQuoteText: replyQuoteText,
         ),
       );
-      await saveMessageToChannel(userMessage, agent.id, channelId: channelId);
-      LoggerService().debug('User message saved', tag: 'AgentMessagingService');
+      if (!deferredTurn) {
+        await saveMessageToChannel(userMessage, agent.id, channelId: channelId);
+        LoggerService()
+            .debug('User message saved', tag: 'AgentMessagingService');
+      }
     }
 
     final route = await PouchTurnRelay.currentRoute();
@@ -1949,9 +2107,8 @@ class AgentMessagingService {
             task.metadata = merged;
           },
           hostPeerId: route.hostPeerId!,
-          agentId: relaysHostSheTurn(agent)
-              ? hostSheTurnAgentId(agent)
-              : agent.id,
+          agentId:
+              relaysHostSheTurn(agent) ? hostSheTurnAgentId(agent) : agent.id,
           content: content,
           userId: userId,
           userName: userName,
@@ -1966,6 +2123,8 @@ class AgentMessagingService {
             final delta = splitter.progressMetadataDelta();
             if (delta != null) publishMetadata(delta);
           },
+          // 主机把这条收进队列时撤回本机误判空闲时抢先建的 UI。
+          onQueued: onHostQueued,
           onStreamChunk: (chunk) {
             if (task == null) {
               onStreamChunk?.call(chunk);
@@ -1976,53 +2135,54 @@ class AgentMessagingService {
             task.onStreamChunk?.call(chunk);
             flush?.schedule();
           },
-        onInteractionRequest: (agentId, agentName, interactionType, data) async {
-          if (interactionType != 'os_tool' || onOsToolConfirmation == null) {
-            return null;
-          }
-          final riskName = data['risk'] as String? ?? '';
-          final risk = os_exec.RiskLevel.values.asNameMap()[riskName] ??
-              os_exec.RiskLevel.highRisk;
-          final args = data['args'];
-          final approved = await onOsToolConfirmation(
-            data['tool_name'] as String? ?? '',
-            args is Map ? args.cast<String, dynamic>() : <String, dynamic>{},
-            risk,
-            channelId: channelId,
-            agentId: agent.id,
-          );
-          return {'approved': approved};
-        },
-      );
-      await flush?.deletePartial();
-      // 主机 idle 收口（live done 丢了）没有终稿：durable message.created
-      // 会落完整回复，恢复票据兜底。这里绝不能拿空 content 存一条随机
-      // UUID 的空气泡，否则和 durable 正文变成两条。
-      if (result.hostIdle) {
-        return null;
-      }
-      final progressMeta = splitter.finalProgressMetadata();
-      final agentResponse = Message(
-        id: result.agentMessageId ?? _uuid.v4(),
-        content: result.text,
-        timestampMs: DateTime.now().millisecondsSinceEpoch,
-        from: MessageFrom(id: agent.id, type: 'agent', name: agent.name),
-        to: MessageFrom(id: userId, type: 'user', name: userName),
-        type: MessageType.text,
-        metadata: progressMeta.isEmpty ? null : progressMeta,
-      );
-      try {
-        await saveMessageToChannel(
-          agentResponse,
-          agent.id,
-          channelId: channelId,
+          onInteractionRequest:
+              (agentId, agentName, interactionType, data) async {
+            if (interactionType != 'os_tool' || onOsToolConfirmation == null) {
+              return null;
+            }
+            final riskName = data['risk'] as String? ?? '';
+            final risk = os_exec.RiskLevel.values.asNameMap()[riskName] ??
+                os_exec.RiskLevel.highRisk;
+            final args = data['args'];
+            final approved = await onOsToolConfirmation(
+              data['tool_name'] as String? ?? '',
+              args is Map ? args.cast<String, dynamic>() : <String, dynamic>{},
+              risk,
+              channelId: channelId,
+              agentId: agent.id,
+            );
+            return {'approved': approved};
+          },
         );
-      } catch (error) {
-        final duplicate = result.agentMessageId != null &&
-            error.toString().contains('UNIQUE');
-        if (!duplicate) rethrow;
-      }
-      return agentResponse;
+        await flush?.deletePartial();
+        // 主机 idle 收口（live done 丢了）没有终稿：durable message.created
+        // 会落完整回复，恢复票据兜底。这里绝不能拿空 content 存一条随机
+        // UUID 的空气泡，否则和 durable 正文变成两条。
+        if (result.hostIdle) {
+          return null;
+        }
+        final progressMeta = splitter.finalProgressMetadata();
+        final agentResponse = Message(
+          id: result.agentMessageId ?? _uuid.v4(),
+          content: result.text,
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          from: MessageFrom(id: agent.id, type: 'agent', name: agent.name),
+          to: MessageFrom(id: userId, type: 'user', name: userName),
+          type: MessageType.text,
+          metadata: progressMeta.isEmpty ? null : progressMeta,
+        );
+        try {
+          await saveMessageToChannel(
+            agentResponse,
+            agent.id,
+            channelId: channelId,
+          );
+        } catch (error) {
+          final duplicate = result.agentMessageId != null &&
+              error.toString().contains('UNIQUE');
+          if (!duplicate) rethrow;
+        }
+        return agentResponse;
       } catch (e) {
         await flush?.deletePartial();
         rethrow;
@@ -2058,7 +2218,6 @@ class AgentMessagingService {
   // Helpers
   // ---------------------------------------------------------------------------
 
-
   /// 主机不可达 / 正忙时落在会话里的系统消息。
   ///
   /// 以前这种情况会把消息加密投进 Channel 信箱，等主机上线来取。主机常开之后
@@ -2071,4 +2230,3 @@ class AgentMessagingService {
         type: MessageType.system,
       );
 }
-

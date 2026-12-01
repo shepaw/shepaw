@@ -34,6 +34,36 @@ import 'peer_storage_service.dart';
 import 'session_runtime_mirror.dart';
 import 'warm_ready_registry.dart';
 
+/// 本机「出队时才 materialize」的乐观用户行标记。
+///
+/// 排队期间不写库，激活时按镜像里的最新编辑正文先落一行待对齐的本地气泡；
+/// 主机随后下发的 `message.created` 带权威正文（含用户在队列里做的编辑），
+/// 必须能覆盖这一行。普通本机用户行没有这个标记，仍受 `senderType != 'user'`
+/// 的保护，主机隐式前缀盖不掉用户原文。
+const String pendingHostUserContentMetaKey = 'pending_host_user_content';
+
+/// 这一行是不是本地 pending 用户气泡（DB 行 metadata 是 JSON 字符串；
+/// 内存里拼出来的行可能还是 Map）。兼容旧版 `pending` / `optimistic`
+/// 标记；覆盖一次后置 false，旧代回放不再改。
+bool isPendingHostUserRow(Map<String, dynamic>? row) {
+  final raw = row?['metadata'];
+  Map<dynamic, dynamic>? decoded;
+  if (raw is Map) {
+    decoded = Map<dynamic, dynamic>.from(raw);
+  } else if (raw is String && raw.isNotEmpty) {
+    try {
+      final value = jsonDecode(raw);
+      if (value is Map) decoded = value;
+    } catch (_) {
+      return false;
+    }
+  }
+  if (decoded == null) return false;
+  return decoded[pendingHostUserContentMetaKey] == true ||
+      decoded['pending'] == true ||
+      decoded['optimistic'] == true;
+}
+
 /// 跟着储物袋把主机事件补到这台客户端。
 ///
 /// 登录之后循环 `events_sync_req` 直到追上 `head_seq`，再吃实时 `hub_event`。
@@ -83,6 +113,7 @@ class HubEventClient {
   final Future<bool> Function(String peerId, Map<String, dynamic> frame)? send;
   final HubSeqStore seqStore;
   final Future<String> Function(String peerId)? fingerprintOf;
+
   /// 测试注入：返回非 null 时**直接裁决**本回合是否已被别的路径接管；
   /// 线上保持 null，由下面的真实在途检查（PouchTurnRelay /
   /// PeerAgentClientService）决定。用 bool? 区分「没注入」和「注入了 false」，
@@ -1644,19 +1675,34 @@ class HubEventClient {
       // ConflictAlgorithm.ignore 丢掉，气泡永远停在半段（看起来被截断）。
       // 终态行按事件 seq 分代：新的一代取胜（哪怕更短，例如主机订正 / 脱敏），
       // 重置后回放的旧一代一律不收；没有版本标记的老行仍按长度只升不降。
-      // 用户消息不参与：本机发出的原文可能比主机回带回隐式前缀的版本更干净。
+      // 排队消息出队时本机才 materialize 的用户行是 pending 行：主机
+      // message.created 的正文是编辑后的权威版本，必须能覆盖它。普通本机
+      // 用户行仍不参与（主机回传的用户行可能带隐式前缀，比本机原文脏）。
       final existingContent = existing['content'] as String? ?? '';
-      final takeIncoming = senderType != 'user' &&
-          shouldReplaceHubContent(
-            existingLength: existingContent.length,
-            incomingLength: incomingContent.length,
-            existingSeq: _contentSeqOf(existing),
-            incomingSeq: event.seq,
-            finalSnapshot: true,
-          );
+      final pendingLocalUser =
+          senderType == 'user' && isPendingHostUserRow(existing);
+      // 主机正文就是编辑后的权威版本：pending 行无条件让位（空正文不算
+      // 订正，不能把用户气泡擦成空气泡）。普通本机用户行仍不参与。
+      final takeIncoming = (pendingLocalUser && incomingContent.isNotEmpty) ||
+          (senderType != 'user' &&
+              shouldReplaceHubContent(
+                existingLength: existingContent.length,
+                incomingLength: incomingContent.length,
+                existingSeq: _contentSeqOf(existing),
+                incomingSeq: event.seq,
+                finalSnapshot: true,
+              ));
       if (takeIncoming) {
         await db.updateMessage(messageId: id, content: incomingContent);
-        await _stampContentSeq(db, id, event.seq);
+        if (pendingLocalUser) {
+          // 只认一次：老一代 message.created 回放不该再盖掉权威正文。
+          await db.mergeMessageMetadata(
+            id,
+            <String, dynamic>{pendingHostUserContentMetaKey: false},
+          );
+        } else {
+          await _stampContentSeq(db, id, event.seq);
+        }
       }
     }
     await db.deleteMessagesByIds(collapse.deleteIds);
@@ -1854,9 +1900,8 @@ class HubEventClient {
     if (content is! String) return;
     final db = getIt<LocalDatabaseService>();
     final isPlaceholder = id.startsWith(liveTurnPlaceholderPrefix);
-    final turnId = isPlaceholder
-        ? id.substring(liveTurnPlaceholderPrefix.length)
-        : '';
+    final turnId =
+        isPlaceholder ? id.substring(liveTurnPlaceholderPrefix.length) : '';
     // 冷启动后内存里的 settled 集合是空的，但库里带 `finalized` 标记的占位行
     // 仍然是「已收尾保留的半段」。不能让 events_sync 回放的 durable 进度走
     // 常规分支：metadataPreservingProgress 的白名单不含 finalized，会把这行
@@ -1977,9 +2022,8 @@ class HubEventClient {
     if (takeIncoming) await _stampContentSeq(db, id, event.seq);
     if (isPlaceholder) {
       _markPlaceholderChannel(notifyChannel);
-      final rowChannel = notifyChannel.isNotEmpty
-          ? notifyChannel
-          : event.channelId;
+      final rowChannel =
+          notifyChannel.isNotEmpty ? notifyChannel : event.channelId;
       if (rowChannel.isNotEmpty) {
         _liveChannels.putIfAbsent(turnId, () => rowChannel);
       }

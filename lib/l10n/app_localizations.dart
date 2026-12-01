@@ -3602,6 +3602,96 @@ abstract class AppLocalizations {
   /// **'展开'**
   String get chat_queueExpand;
 
+  /// No description provided for @chat_queueBadge.
+  ///
+  /// In zh, this message translates to:
+  /// **'排队 {count}'**
+  String chat_queueBadge(int count);
+
+  /// No description provided for @chat_queueExpandedTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'待发送队列 ({count})'**
+  String chat_queueExpandedTitle(int count);
+
+  /// No description provided for @chat_queueAutoSendHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'回复完成后自动发送'**
+  String get chat_queueAutoSendHint;
+
+  /// No description provided for @chat_queueRetract.
+  ///
+  /// In zh, this message translates to:
+  /// **'撤回编辑'**
+  String get chat_queueRetract;
+
+  /// No description provided for @chat_queuePinTop.
+  ///
+  /// In zh, this message translates to:
+  /// **'置顶'**
+  String get chat_queuePinTop;
+
+  /// No description provided for @chat_queueSave.
+  ///
+  /// In zh, this message translates to:
+  /// **'保存'**
+  String get chat_queueSave;
+
+  /// No description provided for @chat_queueAlreadyStarted.
+  ///
+  /// In zh, this message translates to:
+  /// **'该消息已开始回复'**
+  String get chat_queueAlreadyStarted;
+
+  /// No description provided for @chat_queueDeleteFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'删除失败，请重试'**
+  String get chat_queueDeleteFailed;
+
+  /// No description provided for @chat_queueEditFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'编辑失败，请重试'**
+  String get chat_queueEditFailed;
+
+  /// No description provided for @chat_queueReorderFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'调整顺序失败，请重试'**
+  String get chat_queueReorderFailed;
+
+  /// No description provided for @chat_queueFull.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前会话排队已达上限（50 条）'**
+  String get chat_queueFull;
+
+  /// No description provided for @chat_queueClearAllShort.
+  ///
+  /// In zh, this message translates to:
+  /// **'清空全部'**
+  String get chat_queueClearAllShort;
+
+  /// No description provided for @chat_queueQuote.
+  ///
+  /// In zh, this message translates to:
+  /// **'引用'**
+  String get chat_queueQuote;
+
+  /// No description provided for @chat_queueInstruction.
+  ///
+  /// In zh, this message translates to:
+  /// **'指令'**
+  String get chat_queueInstruction;
+
+  /// No description provided for @chat_queueAttachmentCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'📎{count}'**
+  String chat_queueAttachmentCount(int count);
+
   /// No description provided for @chat_pendingFormDockTitle.
   ///
   /// In zh, this message translates to:
@@ -11549,47 +11639,112 @@ abstract class AppLocalizations {
   /// **'指令加载失败，请重试'**
   String get chat_instructionLoadFailed;
 
-  /// Shown when a cached instruction has no locally cached body.
+  /// No description provided for @chat_instructionBodyNotCached.
+  ///
+  /// In zh, this message translates to:
+  /// **'指令正文未缓存，请联网后再试'**
   String get chat_instructionBodyNotCached;
 
-  /// Shown when the Hub role gate forbids managing instruction sets.
+  /// No description provided for @instructionSet_permissionDenied.
+  ///
+  /// In zh, this message translates to:
+  /// **'只读：当前设备无权管理指令集'**
   String get instructionSet_permissionDenied;
 
-  /// Shown when offline instruction edits have not been uploaded.
+  /// No description provided for @instructionSet_syncFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'离线修改尚未上传：{error}'**
   String instructionSet_syncFailed(String error);
 
-  /// Instruction picker management entry.
+  /// No description provided for @chat_instructionManage.
+  ///
+  /// In zh, this message translates to:
+  /// **'管理全部指令'**
   String get chat_instructionManage;
 
-  /// Instruction group in the slash palette.
+  /// No description provided for @chat_instructionGroup.
+  ///
+  /// In zh, this message translates to:
+  /// **'指令'**
   String get chat_instructionGroup;
 
-  /// Hint for the note that accompanies an attached instruction.
+  /// No description provided for @chat_instructionPillHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'补充说明…'**
   String get chat_instructionPillHint;
 
-  /// Shown when required instruction variables are still empty.
+  /// No description provided for @chat_instructionVariablesRequired.
+  ///
+  /// In zh, this message translates to:
+  /// **'请先填写指令变量'**
   String get chat_instructionVariablesRequired;
 
+  /// No description provided for @instructionSet_builtin.
+  ///
+  /// In zh, this message translates to:
+  /// **'内置'**
   String get instructionSet_builtin;
 
+  /// No description provided for @instructionSet_history.
+  ///
+  /// In zh, this message translates to:
+  /// **'历史版本'**
   String get instructionSet_history;
 
+  /// No description provided for @instructionSet_historyEmpty.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂无历史版本'**
   String get instructionSet_historyEmpty;
 
+  /// No description provided for @instructionSet_restore.
+  ///
+  /// In zh, this message translates to:
+  /// **'恢复此版本'**
   String get instructionSet_restore;
 
+  /// No description provided for @instructionSet_restored.
+  ///
+  /// In zh, this message translates to:
+  /// **'已恢复版本'**
   String get instructionSet_restored;
 
+  /// No description provided for @instructionSet_saveNewVersion.
+  ///
+  /// In zh, this message translates to:
+  /// **'保存新版本'**
   String get instructionSet_saveNewVersion;
 
+  /// No description provided for @instructionSet_copyContent.
+  ///
+  /// In zh, this message translates to:
+  /// **'复制正文'**
   String get instructionSet_copyContent;
 
+  /// No description provided for @instructionSet_editOriginal.
+  ///
+  /// In zh, this message translates to:
+  /// **'编辑原指令'**
   String get instructionSet_editOriginal;
 
+  /// No description provided for @instructionSet_distill.
+  ///
+  /// In zh, this message translates to:
+  /// **'沉淀为指令'**
   String get instructionSet_distill;
 
+  /// No description provided for @instructionSet_expandInstruction.
+  ///
+  /// In zh, this message translates to:
+  /// **'展开指令正文'**
   String get instructionSet_expandInstruction;
 
+  /// No description provided for @instructionSet_collapseInstruction.
+  ///
+  /// In zh, this message translates to:
+  /// **'收起指令正文'**
   String get instructionSet_collapseInstruction;
 
   /// No description provided for @storage_settingsEntrySub.
@@ -20196,23 +20351,106 @@ abstract class AppLocalizations {
   /// **'未知'**
   String get search_unknown;
 
-  // P1-2 本机自装
+  /// No description provided for @miniapp_myApps.
+  ///
+  /// In zh, this message translates to:
+  /// **'我的应用'**
   String get miniapp_myApps;
-  String get miniapp_myAppsSub;
+
+  /// No description provided for @miniapp_installToDevice.
+  ///
+  /// In zh, this message translates to:
+  /// **'安装到本机'**
   String get miniapp_installToDevice;
+
+  /// No description provided for @miniapp_installConfirm.
+  ///
+  /// In zh, this message translates to:
+  /// **'确认安装'**
   String get miniapp_installConfirm;
+
+  /// No description provided for @miniapp_installUpgrade.
+  ///
+  /// In zh, this message translates to:
+  /// **'升级'**
   String get miniapp_installUpgrade;
+
+  /// No description provided for @miniapp_installPermissions.
+  ///
+  /// In zh, this message translates to:
+  /// **'权限授权'**
   String get miniapp_installPermissions;
+
+  /// No description provided for @miniapp_installTrust.
+  ///
+  /// In zh, this message translates to:
+  /// **'本机自装 · trust_tier = self'**
   String get miniapp_installTrust;
+
+  /// No description provided for @miniapp_installNoShare.
+  ///
+  /// In zh, this message translates to:
+  /// **'本机自装不支持分享或提交 channel'**
   String get miniapp_installNoShare;
+
+  /// No description provided for @miniapp_installFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'安装失败'**
   String get miniapp_installFailed;
+
+  /// No description provided for @miniapp_installDone.
+  ///
+  /// In zh, this message translates to:
+  /// **'已安装到本机'**
   String get miniapp_installDone;
+
+  /// No description provided for @miniapp_myAppsSub.
+  ///
+  /// In zh, this message translates to:
+  /// **'装在这台主机上的 AI 应用'**
+  String get miniapp_myAppsSub;
+
+  /// No description provided for @miniapp_empty.
+  ///
+  /// In zh, this message translates to:
+  /// **'还没有安装应用'**
   String get miniapp_empty;
+
+  /// No description provided for @miniapp_open.
+  ///
+  /// In zh, this message translates to:
+  /// **'打开'**
   String get miniapp_open;
+
+  /// No description provided for @miniapp_cancel.
+  ///
+  /// In zh, this message translates to:
+  /// **'取消'**
   String get miniapp_cancel;
+
+  /// No description provided for @miniapp_resident.
+  ///
+  /// In zh, this message translates to:
+  /// **'常驻能力'**
   String get miniapp_resident;
+
+  /// No description provided for @miniapp_version.
+  ///
+  /// In zh, this message translates to:
+  /// **'版本'**
   String get miniapp_version;
+
+  /// No description provided for @miniapp_installing.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在安装…'**
   String get miniapp_installing;
+
+  /// No description provided for @miniapp_permissionDenied.
+  ///
+  /// In zh, this message translates to:
+  /// **'已拒绝'**
   String get miniapp_permissionDenied;
 }
 
