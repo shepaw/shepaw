@@ -11155,12 +11155,8 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get search_unknown => '未知';
 
-  // P1-2 本机自装
   @override
   String get miniapp_myApps => '我的应用';
-
-  @override
-  String get miniapp_myAppsSub => '装在这台主机上的 AI 应用';
 
   @override
   String get miniapp_installToDevice => '安装到本机';
@@ -11185,6 +11181,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get miniapp_installDone => '已安装到本机';
+
+  @override
+  String get miniapp_myAppsSub => '装在这台主机上的 AI 应用';
 
   @override
   String get miniapp_empty => '还没有安装应用';
