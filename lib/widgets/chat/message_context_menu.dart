@@ -150,7 +150,7 @@ OverlayEntry showMessageContextMenu(
       }),
     ),
     MessageMenuAction(
-      label: qc('convertToSlip'),
+      label: qc(menuL10n, 'convertToSlip'),
       onTap: () => closeMenu(afterClose: () {
         final selected = getSelectedContent?.call()?.plainText;
         final text = (selected == null || selected.trim().isEmpty)

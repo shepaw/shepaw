@@ -85,7 +85,7 @@ void main() {
     expect(find.byKey(ValueKey('slip-badge-review-$reviewId')), findsOneWidget);
     expect(find.byKey(ValueKey('slip-badge-blocked-$reviewId')), findsOneWidget);
     expect(find.byKey(ValueKey('slip-badge-gaps-$reviewId')), findsOneWidget);
-    expect(find.text('${qc('badgeReview')} 1'), findsOneWidget);
+    expect(find.text('${qc(lookupAppLocalizations(const Locale('zh')), 'badgeReview')} 1'), findsOneWidget);
     expect(find.byKey(ValueKey('slip-badge-review-$plainId')), findsNothing);
     expect(find.byKey(ValueKey('slip-badge-gaps-$plainId')), findsNothing);
   });

@@ -20801,6 +20801,270 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'退回：{reason}'**
   String jadeSlip_returnReason(String reason);
+
+  /// No description provided for @quickCreateIntentStep.
+  ///
+  /// In zh, this message translates to:
+  /// **'说意图'**
+  String get quickCreateIntentStep;
+
+  /// No description provided for @quickCreateConfirmStep.
+  ///
+  /// In zh, this message translates to:
+  /// **'5 秒确认发车'**
+  String get quickCreateConfirmStep;
+
+  /// No description provided for @quickCreateIntentHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'说说你想做什么、有什么要求…'**
+  String get quickCreateIntentHint;
+
+  /// No description provided for @quickCreateAiDraft.
+  ///
+  /// In zh, this message translates to:
+  /// **'AI 整理成玉简'**
+  String get quickCreateAiDraft;
+
+  /// No description provided for @quickCreateBlankSlip.
+  ///
+  /// In zh, this message translates to:
+  /// **'直接建空白玉简'**
+  String get quickCreateBlankSlip;
+
+  /// No description provided for @quickCreateBlankForm.
+  ///
+  /// In zh, this message translates to:
+  /// **'切到空白表单'**
+  String get quickCreateBlankForm;
+
+  /// No description provided for @quickCreatePickFromPouch.
+  ///
+  /// In zh, this message translates to:
+  /// **'从储物袋选附件'**
+  String get quickCreatePickFromPouch;
+
+  /// No description provided for @quickCreateAttachmentCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'已带附件'**
+  String get quickCreateAttachmentCount;
+
+  /// No description provided for @quickCreateSkipDraft.
+  ///
+  /// In zh, this message translates to:
+  /// **'跳过整理'**
+  String get quickCreateSkipDraft;
+
+  /// No description provided for @quickCreateDegradedNotice.
+  ///
+  /// In zh, this message translates to:
+  /// **'主机未返回草稿，已用本地规则整理'**
+  String get quickCreateDegradedNotice;
+
+  /// No description provided for @quickCreateEmptyIntent.
+  ///
+  /// In zh, this message translates to:
+  /// **'先写一句想做什么'**
+  String get quickCreateEmptyIntent;
+
+  /// No description provided for @quickCreateCreateAndDispatch.
+  ///
+  /// In zh, this message translates to:
+  /// **'创建并派发'**
+  String get quickCreateCreateAndDispatch;
+
+  /// No description provided for @quickCreateSaveDraftOnly.
+  ///
+  /// In zh, this message translates to:
+  /// **'仅保存草稿'**
+  String get quickCreateSaveDraftOnly;
+
+  /// No description provided for @quickCreateTitleLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'标题'**
+  String get quickCreateTitleLabel;
+
+  /// No description provided for @quickCreateGoalLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'目标'**
+  String get quickCreateGoalLabel;
+
+  /// No description provided for @quickCreateConstraintsLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'约束'**
+  String get quickCreateConstraintsLabel;
+
+  /// No description provided for @quickCreateDoneWhenLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'完成标准'**
+  String get quickCreateDoneWhenLabel;
+
+  /// No description provided for @quickCreateChecklistLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'清单'**
+  String get quickCreateChecklistLabel;
+
+  /// No description provided for @quickCreateDeliverablesLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'交付物'**
+  String get quickCreateDeliverablesLabel;
+
+  /// No description provided for @quickCreateExecutorLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'建议执行者'**
+  String get quickCreateExecutorLabel;
+
+  /// No description provided for @quickCreateNone.
+  ///
+  /// In zh, this message translates to:
+  /// **'未指定'**
+  String get quickCreateNone;
+
+  /// No description provided for @quickCreateEditDialogTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'轻改一下'**
+  String get quickCreateEditDialogTitle;
+
+  /// No description provided for @quickCreateEditDialogHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'改完点保存'**
+  String get quickCreateEditDialogHint;
+
+  /// No description provided for @quickCreateSave.
+  ///
+  /// In zh, this message translates to:
+  /// **'保存'**
+  String get quickCreateSave;
+
+  /// No description provided for @quickCreateCancel.
+  ///
+  /// In zh, this message translates to:
+  /// **'取消'**
+  String get quickCreateCancel;
+
+  /// No description provided for @quickCreateBack.
+  ///
+  /// In zh, this message translates to:
+  /// **'返回'**
+  String get quickCreateBack;
+
+  /// No description provided for @quickCreateErrorPrefix.
+  ///
+  /// In zh, this message translates to:
+  /// **'创建失败'**
+  String get quickCreateErrorPrefix;
+
+  /// No description provided for @quickCreateConvertToSlip.
+  ///
+  /// In zh, this message translates to:
+  /// **'转为玉简'**
+  String get quickCreateConvertToSlip;
+
+  /// No description provided for @quickCreateConvertDiscussion.
+  ///
+  /// In zh, this message translates to:
+  /// **'将当前讨论转为玉简'**
+  String get quickCreateConvertDiscussion;
+
+  /// No description provided for @quickCreateReviewFilter.
+  ///
+  /// In zh, this message translates to:
+  /// **'待验收'**
+  String get quickCreateReviewFilter;
+
+  /// No description provided for @quickCreateAgentFilter.
+  ///
+  /// In zh, this message translates to:
+  /// **'归属 Agent'**
+  String get quickCreateAgentFilter;
+
+  /// No description provided for @quickCreateAgentFilterAll.
+  ///
+  /// In zh, this message translates to:
+  /// **'全部 Agent'**
+  String get quickCreateAgentFilterAll;
+
+  /// No description provided for @quickCreateAgentFilterUnassigned.
+  ///
+  /// In zh, this message translates to:
+  /// **'未指派'**
+  String get quickCreateAgentFilterUnassigned;
+
+  /// No description provided for @quickCreateBadgeReview.
+  ///
+  /// In zh, this message translates to:
+  /// **'待验收'**
+  String get quickCreateBadgeReview;
+
+  /// No description provided for @quickCreateBadgeBlocked.
+  ///
+  /// In zh, this message translates to:
+  /// **'阻塞'**
+  String get quickCreateBadgeBlocked;
+
+  /// No description provided for @quickCreateBadgeGaps.
+  ///
+  /// In zh, this message translates to:
+  /// **'有 gaps'**
+  String get quickCreateBadgeGaps;
+
+  /// No description provided for @quickCreateChangeSession.
+  ///
+  /// In zh, this message translates to:
+  /// **'更改会话'**
+  String get quickCreateChangeSession;
+
+  /// No description provided for @quickCreateSessionReuse.
+  ///
+  /// In zh, this message translates to:
+  /// **'会话：复用原会话'**
+  String get quickCreateSessionReuse;
+
+  /// No description provided for @quickCreateSessionFresh.
+  ///
+  /// In zh, this message translates to:
+  /// **'会话：新开任务会话'**
+  String get quickCreateSessionFresh;
+
+  /// No description provided for @quickCreateDraftSaved.
+  ///
+  /// In zh, this message translates to:
+  /// **'草稿已保存'**
+  String get quickCreateDraftSaved;
+
+  /// No description provided for @quickCreateNewSlipTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'新玉简'**
+  String get quickCreateNewSlipTitle;
+
+  /// No description provided for @quickCreateDiscussionPrefix.
+  ///
+  /// In zh, this message translates to:
+  /// **'讨论片段：'**
+  String get quickCreateDiscussionPrefix;
+
+  /// No description provided for @quickCreateAttachmentsPrefix.
+  ///
+  /// In zh, this message translates to:
+  /// **'附件：'**
+  String get quickCreateAttachmentsPrefix;
+
+  /// No description provided for @quickCreateDegradedSuffix.
+  ///
+  /// In zh, this message translates to:
+  /// **'（reason）'**
+  String get quickCreateDegradedSuffix;
 }
 
 class _AppLocalizationsDelegate

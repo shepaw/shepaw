@@ -64,8 +64,8 @@ void main() {
 
     expect(find.byKey(const ValueKey('slip-dispatch-session-summary')),
         findsOneWidget);
-    expect(find.text(qc('sessionReuse')), findsOneWidget);
-    expect(find.text(qc('changeSession')), findsOneWidget);
+    expect(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'sessionReuse')), findsOneWidget);
+    expect(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'changeSession')), findsOneWidget);
     expect(find.text('当前会话'), findsNothing);
     expect(find.text('新开会话'), findsNothing);
     expect(find.text('指定会话'), findsNothing);
@@ -112,8 +112,8 @@ void main() {
     await tester.pumpWidget(app(slip(sourceChannelId: '')));
     await open(tester);
 
-    expect(find.text(qc('sessionFresh')), findsOneWidget);
-    expect(find.text(qc('sessionReuse')), findsNothing);
+    expect(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'sessionFresh')), findsOneWidget);
+    expect(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'sessionReuse')), findsNothing);
   });
 
   testWidgets('collapseSessions:false 可强制展开', (tester) async {

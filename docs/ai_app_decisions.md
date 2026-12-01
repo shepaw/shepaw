@@ -832,7 +832,7 @@ D4 只说“grant 以 `(app_id, capability, scope)` 为主键”，没有说每�
 1. **主机常开是 Phase 0–3 的部署前提。** 应用注册、求值、持久化、Agent/Flow、发布与安装都以主机可达为前提。主机不可达时按 D12/D15 降级：设备能力走租约，主机能力只读缓存或排队，首次安装必须在线。手机独立运行应用不在本 RFC 范围，另立本地运行时项目。
 
 2. **系统应用与普通应用同属 `app` scope kind，并使用相同的反向域名 id 格式。** 系统应用使用 Shepaw 保留的 `com.shepaw.*` 命名空间；当前清单：
-   - `com.shepaw.slip`：玉简；
+   - ~~`com.shepaw.slip`：玉简~~（Phase 5.3 修订：删去，玉简保持原生工作台，见本节修订说明）；
    - `com.shepaw.flow`：Flow / 工作流；
    - `com.shepaw.file`：文件 / 储物袋；
    - `com.shepaw.instruction`：指令集。

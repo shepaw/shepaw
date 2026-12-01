@@ -24,12 +24,13 @@ class JadeSlipQuickCreateActions {
   /// follow-up `update` (same slip id) only adds fields `create` has no
   /// parameter for: source channel, pouch inputs and deliverables.
   static Future<JadeSlip> createSlip(SlipDraft draft) async {
+  final l10n = qcFallbackL10n();
     final service = JadeSlipService.instance;
     final executor = draft.suggestedExecutor;
     final agent = executor != null &&
         (executor.kind.isEmpty || executor.kind == 'agent');
     final slip = await service.create(
-      title: draft.title.trim().isEmpty ? qc('newSlipTitle') : draft.title,
+      title: draft.title.trim().isEmpty ? qc(l10n, 'newSlipTitle') : draft.title,
       body: draft.body,
       goal: draft.goal,
       constraints: draft.constraints,
@@ -38,6 +39,9 @@ class JadeSlipQuickCreateActions {
         for (final text in draft.items)
           JadeSlipItem(id: JadeSlipItem.newId(), text: text),
       ],
+      // 清单已在第 2 步预览卡里被用户改过，不能再从原始粘贴正文里
+      // 重新解析 `- [ ]` 把删掉的项加回来。
+      parseMarkdownItems: false,
       assigneeAgentId: agent ? executor.id : '',
       assigneeAgentName: agent ? executor.name : '',
     );

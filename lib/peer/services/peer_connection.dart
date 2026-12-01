@@ -430,6 +430,10 @@ class PeerConnection {
     'flow.node.changed',
     // 工作流运行结束时主机回写了玉简，通知 App 重读那一条（不做载荷传输）。
     'slip.changed',
+    // 白话起草的请求/响应对：响应不列入会被当成未知控制帧静默丢掉，
+    // SlipDraftClient 只能等 12 秒超时后降级（Phase 4.1）。
+    'slip_draft_req',
+    'slip_draft_resp',
     'device.hello',
     'device.welcome',
     // 袋子协议帧（docs/storage_protocol_spec.md，载荷内含 ns/op 子路由）。

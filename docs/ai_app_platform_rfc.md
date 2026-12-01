@@ -898,7 +898,7 @@ pouch://<pouch_id>/app:<app_id>/
 - 应用只能访问 `app:<app_id>` scope 和 manifest 声明的共享 scope；`storage.*` 只操作该 scope 的 `data/`（决策 D13）。
 - 可授权 scope 按 capability 白名单校验（决策 D17）：`pouch.*` 只允许自己的 `app:<app_id>` 或具体 `group:<gid>:shared`；`net.request` 只允许精确域名/`*.domain`；`system` / `agent:*` / `session:*` / `files` / `flow:*` 等一律拒绝；普通应用不能通过 `pouch.*` 访问系统分区。
 - 自己的 `app:<app_id>` 是隐式允许，不进入 grant；共享 scope 才逐项授权。校验失败返回 `E_SCOPE_NOT_GRANTABLE`。
-- 系统应用（`com.shepaw.slip` / `com.shepaw.flow` / `com.shepaw.file` / `com.shepaw.instruction`）使用同一 `app` scope kind 和标准反向域名 id，但旧 surface 数据走宿主内部能力映射，不通过普通应用的 `pouch.*` 白名单；普通应用不能声明 `com.shepaw.*` 命名空间（决策 D20）。
+- 系统应用（`com.shepaw.flow` / `com.shepaw.file` / `com.shepaw.instruction`；Phase 5.3 修订删去 `com.shepaw.slip`，见 §15 修订）使用同一 `app` scope kind 和标准反向域名 id，但旧 surface 数据走宿主内部能力映射，不通过普通应用的 `pouch.*` 白名单；普通应用不能声明 `com.shepaw.*` 命名空间（决策 D20）。
 
 **更新与升级（决策 D4）：**
 

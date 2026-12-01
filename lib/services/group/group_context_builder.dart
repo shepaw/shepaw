@@ -211,7 +211,7 @@ class GroupContextBuilder {
             'Jade slips (玉简) are namespace "slip": submit --summary "..." '
             'is the real submission (rev+1 invalidates acceptance); the person '
             'accepts, and accept/return/decide/conclude/cancel/gap are person-only. '
-            'Writes are brief by default: slip get --contract for the contract view '
+            'Writes are brief by default: slip get --id <id> for the contract view '
             'or --full for everything; slip report --items ... --text ... records '
             'one comment across several items. '
             'The system skill is the pouch://tools/.../SKILL.md URI on the scope card; '

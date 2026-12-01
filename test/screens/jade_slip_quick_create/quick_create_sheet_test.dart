@@ -1,3 +1,4 @@
+import 'package:shepaw/l10n/app_localizations.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -12,6 +13,9 @@ import 'package:shepaw/widgets/jade_slip_quick_create/slip_draft.dart';
 /// 也不依赖另一个 agent 正在改的编辑页。
 void main() {
   Widget app(_FakeCreate fake, JadeSlipQuickCreateSeed seed) => MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: const Locale('zh'),
         home: Scaffold(
           body: Builder(
             builder: (context) => Center(
@@ -55,11 +59,11 @@ void main() {
     final fake = _FakeCreate();
     await openSheet(tester, fake);
 
-    expect(find.text(qc('intentStep')), findsOneWidget);
+    expect(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'intentStep')), findsOneWidget);
     expect(find.byKey(const ValueKey('quick-create-input')), findsOneWidget);
-    expect(find.text(qc('aiDraft')), findsOneWidget);
-    expect(find.text(qc('blankSlip')), findsOneWidget);
-    expect(find.text(qc('blankForm')), findsOneWidget);
+    expect(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'aiDraft')), findsOneWidget);
+    expect(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'blankSlip')), findsOneWidget);
+    expect(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'blankForm')), findsOneWidget);
     expect(fake.createCalls, 0);
   });
 
@@ -212,7 +216,7 @@ void main() {
       find.byKey(const ValueKey('quick-create-edit-title')),
       '改过的标题',
     );
-    await tester.tap(find.text(qc('save')));
+    await tester.tap(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'save')));
     await pumpAsync(tester);
     await tester.pump(const Duration(milliseconds: 300));
 

@@ -438,6 +438,19 @@ class MiniAppSession extends ChangeNotifier {
     }
   }
 
+  /// 主机主动推来的 `app_event`（如 `slip.changed`）。宿主屏按 app_id 过滤后
+  /// 调这里，交给运行时页面声明的 `onEvent` 处理器，让派生看板局部刷新。
+  /// 和 UI 事件共用同一条 `_apply` 串行队列，避免与用户在途操作打架。
+  Future<void> dispatchHostAppEvent(
+    String name,
+    Map<String, Object?> payload,
+  ) {
+    if (name.isEmpty || _disposed) return Future<void>.value();
+    return _apply(
+      MiniAppAppEvent(name: name, payload: Map<String, Object?>.of(payload)),
+    );
+  }
+
   Future<void> _refreshHostBindings() {
     final page = snapshot.page;
     if (page == null) return Future<void>.value();

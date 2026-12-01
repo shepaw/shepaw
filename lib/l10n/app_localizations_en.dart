@@ -11930,4 +11930,138 @@ class AppLocalizationsEn extends AppLocalizations {
   String jadeSlip_returnReason(String reason) {
     return 'Returned: $reason';
   }
+
+  @override
+  String get quickCreateIntentStep => 'Describe intent';
+
+  @override
+  String get quickCreateConfirmStep => 'Confirm & launch';
+
+  @override
+  String get quickCreateIntentHint =>
+      'What do you want to do, and any requirements…';
+
+  @override
+  String get quickCreateAiDraft => 'Draft with AI';
+
+  @override
+  String get quickCreateBlankSlip => 'Create blank slip';
+
+  @override
+  String get quickCreateBlankForm => 'Open blank form';
+
+  @override
+  String get quickCreatePickFromPouch => 'Pick from pouch';
+
+  @override
+  String get quickCreateAttachmentCount => 'Attachments';
+
+  @override
+  String get quickCreateSkipDraft => 'Skip drafting';
+
+  @override
+  String get quickCreateDegradedNotice =>
+      'Host returned no draft; used local rules';
+
+  @override
+  String get quickCreateEmptyIntent => 'Write what you want to do first';
+
+  @override
+  String get quickCreateCreateAndDispatch => 'Create & dispatch';
+
+  @override
+  String get quickCreateSaveDraftOnly => 'Save draft only';
+
+  @override
+  String get quickCreateTitleLabel => 'Title';
+
+  @override
+  String get quickCreateGoalLabel => 'Goal';
+
+  @override
+  String get quickCreateConstraintsLabel => 'Constraints';
+
+  @override
+  String get quickCreateDoneWhenLabel => 'Done when';
+
+  @override
+  String get quickCreateChecklistLabel => 'Checklist';
+
+  @override
+  String get quickCreateDeliverablesLabel => 'Deliverables';
+
+  @override
+  String get quickCreateExecutorLabel => 'Suggested executor';
+
+  @override
+  String get quickCreateNone => 'Not specified';
+
+  @override
+  String get quickCreateEditDialogTitle => 'Quick edit';
+
+  @override
+  String get quickCreateEditDialogHint => 'Edit and save';
+
+  @override
+  String get quickCreateSave => 'Save';
+
+  @override
+  String get quickCreateCancel => 'Cancel';
+
+  @override
+  String get quickCreateBack => 'Back';
+
+  @override
+  String get quickCreateErrorPrefix => 'Create failed';
+
+  @override
+  String get quickCreateConvertToSlip => 'Convert to slip';
+
+  @override
+  String get quickCreateConvertDiscussion => 'Convert discussion to slip';
+
+  @override
+  String get quickCreateReviewFilter => 'Needs review';
+
+  @override
+  String get quickCreateAgentFilter => 'Assignee';
+
+  @override
+  String get quickCreateAgentFilterAll => 'All agents';
+
+  @override
+  String get quickCreateAgentFilterUnassigned => 'Unassigned';
+
+  @override
+  String get quickCreateBadgeReview => 'Needs review';
+
+  @override
+  String get quickCreateBadgeBlocked => 'Blocked';
+
+  @override
+  String get quickCreateBadgeGaps => 'Has gaps';
+
+  @override
+  String get quickCreateChangeSession => 'Change session';
+
+  @override
+  String get quickCreateSessionReuse => 'Session: reuse existing';
+
+  @override
+  String get quickCreateSessionFresh => 'Session: new task session';
+
+  @override
+  String get quickCreateDraftSaved => 'Draft saved';
+
+  @override
+  String get quickCreateNewSlipTitle => 'New slip';
+
+  @override
+  String get quickCreateDiscussionPrefix => 'Discussion: ';
+
+  @override
+  String get quickCreateAttachmentsPrefix => 'Attachments: ';
+
+  @override
+  String get quickCreateDegradedSuffix => ' (offline)';
 }

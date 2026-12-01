@@ -352,20 +352,6 @@ class JadeSlipService {
     // 否则冲突重试时无从判断哪些字段是本次改的。
     final base = cached ?? await _readSlip(docs, '${next.id}.json');
     final changedKeys = _changedTopLevelKeys(base, next);
-    // 契约版本：goal / constraints / done_when 任一字段实质变化才 +1，
-    // 与主机 `slips.rs::update` 完全同口径；重复保存同一值不涨版。
-    // 在重试循环外算一次，避免每次重读都重复追加版本与事件。
-    final contractChanged = base == null
-        ? <String>[]
-        : <String>[
-            for (final entry in {
-              'goal': () => base.goal,
-              'constraints': () => base.constraints,
-              'done_when': () => base.doneWhen,
-            }.entries)
-              if (_contractValue(base, entry.key) != _contractValue(next, entry.key))
-                entry.key,
-          ];
     // 状态锁只看「本次相对基准有没有动清单」，必须在重试循环外算一次。
     // 若拿重读回来的权威副本再比一次，主机刚回写的终态 / 清单会被误判成
     // 「人动了清单」，从而把 flow_status 锁清掉。
@@ -377,14 +363,12 @@ class JadeSlipService {
     for (var attempt = 0;; attempt++) {
       final effective = fresh == null
           ? next
-          : _reapplyChanges(fresh, next, changedKeys, docs.deviceId);
-      final slip = _composeWrite(
-        docs,
-        effective,
-        base,
-        touchedItems,
-        contractChanged: attempt == 0 ? contractChanged : const <String>[],
-      );
+          : _reapplyChanges(fresh, next, changedKeys, base, docs.deviceId);
+      // 契约版本必须在本次尝试里以「当前权威副本」为基准重算：第一次写
+      // 若因版本冲突没落盘，那次算出的升版和事件也不存在，重试必须照样
+      // 补上；同时基线版本只能取权威副本，不能用调用方可能过期的 next。
+      final reference = fresh ?? base;
+      final slip = _composeWrite(docs, effective, reference, touchedItems);
       _mutationEpoch++;
       try {
         await _writeSlip(docs, slip);
@@ -417,22 +401,122 @@ class JadeSlipService {
   }
 
   /// 把改动重新贴到重读回来的权威副本上；其余字段一律以权威副本为准。
+  ///
+  /// 日志型数组（事件 / 留言 / 决定 / 交接 / 附件）和清单都不能整份替换：
+  /// 版本冲突期间主机可能刚追加了事件或勾了另一项，整份覆盖会把它们抹掉。
+  /// 按 id 合并：主机新增的留着、用户改过的用本次的、用户相对基准删掉的移除。
+  /// `contract_version` 是权威版本号，绝不能被调用方的过期快照盖回去。
   static JadeSlip _reapplyChanges(
     JadeSlip fresh,
     JadeSlip next,
     Set<String> changedKeys,
+    JadeSlip? base,
     String deviceId,
   ) {
     final merged = <String, dynamic>{...fresh.toJson()};
     final after = next.toJson();
+    final before = base?.toJson() ?? <String, dynamic>{};
     for (final key in changedKeys) {
-      if (after.containsKey(key)) {
-        merged[key] = after[key];
-      } else {
+      if (key == 'contract_version') continue;
+      if (!after.containsKey(key)) {
         merged.remove(key);
+        continue;
+      }
+      final value = after[key];
+      final current = merged[key];
+      final original = before[key];
+      if (value is List && current is List) {
+        if (key == 'items') {
+          merged[key] = _mergeItems(
+            current,
+            value,
+            original is List ? original : const <dynamic>[],
+          );
+        } else if (_appendOnlyKeys.contains(key)) {
+          merged[key] = _mergeAppendOnly(
+            current,
+            value,
+            original is List ? original : const <dynamic>[],
+          );
+        } else {
+          merged[key] = value;
+        }
+      } else {
+        merged[key] = value;
       }
     }
     return JadeSlip.fromJson(merged, deviceId: deviceId);
+  }
+
+  static const _appendOnlyKeys = <String>{
+    'events',
+    'comments',
+    'decisions',
+    'handoffs',
+    'attachments',
+  };
+
+  static Object? _idOf(Object? entry) => entry is Map ? entry['id'] : null;
+
+  /// 只追加的日志：以权威副本为主，补上本次新增的，去掉用户删掉的。
+  static List<dynamic> _mergeAppendOnly(
+    List<dynamic> fresh,
+    List<dynamic> next,
+    List<dynamic> before,
+  ) {
+    final beforeIds = before.map(_idOf).whereType<String>().toSet();
+    final nextIds = next.map(_idOf).whereType<String>().toSet();
+    final freshIds = fresh.map(_idOf).whereType<String>().toSet();
+    final out = <dynamic>[];
+    for (final entry in fresh) {
+      final id = _idOf(entry);
+      if (id is String && beforeIds.contains(id) && !nextIds.contains(id)) {
+        continue; // 基准里有、本次删掉的
+      }
+      out.add(entry);
+    }
+    for (final entry in next) {
+      final id = _idOf(entry);
+      if (id == null || (!beforeIds.contains(id) && !freshIds.contains(id))) {
+        out.add(entry); // 本次新增（没有 id 的条目无法判重，保守保留）
+      }
+    }
+    return out;
+  }
+
+  /// 清单：用户改过的项覆盖权威副本，主机并发新增的项保留，用户删除的移除。
+  static List<dynamic> _mergeItems(
+    List<dynamic> fresh,
+    List<dynamic> next,
+    List<dynamic> before,
+  ) {
+    final beforeIds = before.map(_idOf).whereType<String>().toSet();
+    final pending = <String, dynamic>{};
+    for (final entry in next) {
+      final id = _idOf(entry);
+      if (id is String) pending[id] = entry;
+    }
+    final out = <dynamic>[];
+    for (final entry in fresh) {
+      final id = _idOf(entry);
+      if (id is String && pending.containsKey(id)) {
+        out.add(pending.remove(id)); // 用户改过这一项
+      } else if (id is String && beforeIds.contains(id)) {
+        // 基准里有、本次删掉的
+      } else {
+        out.add(entry); // 主机并发新增
+      }
+    }
+    out.addAll(pending.values); // 用户新增的项
+    return out;
+  }
+
+  static List<String> _contractDiff(JadeSlip? before, JadeSlip after) {
+    if (before == null) return const <String>[];
+    return <String>[
+      for (final field in const ['goal', 'constraints', 'done_when'])
+        if (_contractValue(before, field) != _contractValue(after, field)) field,
+    ];
   }
 
   static String _contractValue(JadeSlip slip, String field) => switch (field) {
@@ -446,9 +530,8 @@ class JadeSlipService {
     HostPouchDocuments docs,
     JadeSlip next,
     JadeSlip? prev,
-    bool touchedItems, {
-    List<String> contractChanged = const <String>[],
-  }) {
+    bool touchedItems,
+  ) {
     var now = DateTime.now().millisecondsSinceEpoch;
     if (prev != null && now <= prev.updatedAt) {
       now = prev.updatedAt + 1;
@@ -457,8 +540,11 @@ class JadeSlipService {
     // 交回清单派生：否则「待验收」会一直压住用户刚做的改动。
     // 只改标题、预设输入、flowRuns 时保留锁。touchedItems 由调用方在重试
     // 循环外按基准算好，重试时不能重算。
+    // 契约版本 delta 基于「权威基准 → 本次要写的内容」算，基线版本也取权威
+    // 基准；这样重试时既不会漏升版，也不会把主机的新版本回退成过期值。
+    final contractChanged = _contractDiff(prev, next);
     final bump = contractChanged.isNotEmpty;
-    final from = next.contractVersion;
+    final from = (prev ?? next).contractVersion;
     final to = from + 1;
     final names = <String>[
       for (final field in contractChanged)
@@ -487,6 +573,18 @@ class JadeSlipService {
               : null,
         )
         .withDerivedStatus(updatedAt: now);
+  }
+
+  /// 把上一版提交快照归档到 item.submissions（按 rev 去重、最多留 20 版），
+  /// 与主机 archive_submission 同口径。
+  static List<JadeSlipSubmission> _archivedSubmissions(JadeSlipItem item) {
+    final previous = item.submission;
+    if (previous == null) return item.submissions;
+    final out = <JadeSlipSubmission>[
+      ...item.submissions.where((s) => s.rev != previous.rev),
+      previous,
+    ];
+    return out.length > 20 ? out.sublist(out.length - 20) : out;
   }
 
   static String _itemSignature(JadeSlip slip) => jsonEncode([
@@ -654,13 +752,16 @@ class JadeSlipService {
     String parentId = '',
     String sourceItemId = '',
     List<String> tags = const [],
+    bool parseMarkdownItems = true,
   }) async {
     final trimmedTitle = title.trim();
     if (trimmedTitle.isEmpty) {
       throw ArgumentError('jade slip title cannot be empty');
     }
     final now = DateTime.now().millisecondsSinceEpoch;
-    final parsed = JadeSlip.itemsFromMarkdown(body);
+    final parsed = parseMarkdownItems
+        ? JadeSlip.itemsFromMarkdown(body)
+        : const <JadeSlipItem>[];
     final merged = <JadeSlipItem>[
       ...?items,
       ...parsed.where(
@@ -730,6 +831,7 @@ class JadeSlipService {
                 sessionId: sessionId,
                 submittedAt: now,
                 supersedesRev: target.submission?.rev,
+                contractVersion: slip.contractVersion,
               )
             : null;
         final items = [
@@ -1264,7 +1366,9 @@ class JadeSlipService {
               summary: '批量提交',
               submittedAt: now,
               supersedesRev: item.submission?.rev,
+              contractVersion: slip.contractVersion,
             ),
+            submissions: _archivedSubmissions(item),
             updatedAt: now,
           ));
         }
@@ -1368,6 +1472,7 @@ class JadeSlipService {
           sessionId: sessionId,
           submittedAt: now,
           supersedesRev: item.submission?.rev,
+          contractVersion: slip.contractVersion,
         );
         final newGaps = gaps.isEmpty
             ? item.gaps
@@ -1382,7 +1487,12 @@ class JadeSlipService {
           returnReason: '',
           cancelledReason: '',
           submission: submission,
+          submissions: _archivedSubmissions(item),
           gaps: newGaps,
+          actorId: actorId.trim().isEmpty ? null : actorId.trim(),
+          sessionId: sessionId.trim().isEmpty ? null : sessionId.trim(),
+          actedByRole: wasAccepted ? '' : item.actedByRole,
+          clearHumanConfirmed: wasAccepted,
           updatedAt: now,
         ));
       }

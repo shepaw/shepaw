@@ -110,6 +110,16 @@ class SlipScopeDocuments implements HostPouchDocuments {
         target.slipId,
       );
       if (rec == null) return null;
+      // 纵深防御：主机 record.get 会把 `_overflow` 桩展开成完整 JSON；万一
+      // 漏过来（旧主机 / 历史坏记录），绝不能把只有 5 个字段的桩缓存起来，
+      // 更不能让 JadeSlip.fromJson 把它当成完整玉简、下一次写回抹掉正文。
+      if (rec.bodyMap?['_overflow'] == true) {
+        invalidate(key);
+        throw StoreException(
+          StoreError.internal,
+          'host returned an overflow stub without the blob',
+        );
+      }
       final bytes = Uint8List.fromList(utf8.encode(jsonEncode(rec.bodyJson)));
       _remember(key, bytes);
       return bytes;

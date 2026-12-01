@@ -69,8 +69,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
-    expect(find.text(qc('convertToSlip')), findsOneWidget);
-    await tester.tap(find.text(qc('convertToSlip')));
+    expect(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'convertToSlip')), findsOneWidget);
+    await tester.tap(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'convertToSlip')));
     await tester.pump();
 
     expect(captured, isNotNull);
@@ -91,7 +91,7 @@ void main() {
     await tester.tap(find.text('打开菜单'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.text(qc('convertToSlip')));
+    await tester.tap(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'convertToSlip')));
     await tester.pump();
 
     expect(captured?.rawText, '整条消息内容');

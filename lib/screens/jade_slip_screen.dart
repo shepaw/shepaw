@@ -32,8 +32,9 @@ bool jadeSlipHasBlocked(JadeSlip slip) =>
     slip.items.any((item) => item.state == JadeSlipItemState.blocked);
 
 /// 任一清单项有未闭合的 gaps。
-bool jadeSlipHasGaps(JadeSlip slip) =>
-    slip.items.any((item) => item.gaps.isNotEmpty);
+bool jadeSlipHasGaps(JadeSlip slip) => slip.items.any(
+      (item) => item.gaps.any((gap) => gap.childSlipId.isEmpty),
+    );
 
 /// 归属 Agent 筛选的特殊值：只看没指派的玉简。
 const String jadeSlipNoAssigneeFilter = '__no_assignee__';
@@ -216,8 +217,8 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
 
   String _agentFilterLabel() {
     final agent = _agentFilterId;
-    if (agent == null) return qc('agentFilter');
-    if (agent == jadeSlipNoAssigneeFilter) return qc('agentFilterUnassigned');
+    if (agent == null) return qc(l10n, 'agentFilter');
+    if (agent == jadeSlipNoAssigneeFilter) return qc(l10n, 'agentFilterUnassigned');
     for (final option in _agentOptions()) {
       if (option.id == agent) return option.name;
     }
@@ -319,6 +320,7 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
   }
 
   AppLocalizations get _l10n => AppLocalizations.of(context);
+  AppLocalizations get l10n => qcOf(context);
 
   bool _wideFor(BoxConstraints constraints) =>
       LayoutUtils.isDesktopLayout(context) && constraints.maxWidth >= 720;
@@ -835,7 +837,7 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
                   ),
                 _FilterTag(
                   key: const ValueKey('slip-review-filter'),
-                  label: qc('reviewFilter'),
+                  label: qc(l10n, 'reviewFilter'),
                   selected: _reviewOnly,
                   onTap: () {
                     setState(() => _reviewOnly = !_reviewOnly);
@@ -852,11 +854,11 @@ class _JadeSlipScreenState extends State<JadeSlipScreen> {
                   itemBuilder: (context) => <PopupMenuEntry<String>>[
                     PopupMenuItem<String>(
                       value: jadeSlipAllAgentsFilter,
-                      child: Text(qc('agentFilterAll')),
+                      child: Text(qc(l10n, 'agentFilterAll')),
                     ),
                     PopupMenuItem<String>(
                       value: jadeSlipNoAssigneeFilter,
-                      child: Text(qc('agentFilterUnassigned')),
+                      child: Text(qc(l10n, 'agentFilterUnassigned')),
                     ),
                     for (final option in _agentOptions())
                       PopupMenuItem<String>(
@@ -1068,23 +1070,27 @@ class _SlipRow extends StatelessWidget {
   }
 
   /// 列表行徽标：待验收 N / 阻塞 / 有 gaps。稳定 Key 便于 widget 测试定位。
-  List<Widget> _slipBadges(JadeSlip slip, ColorScheme scheme) => <Widget>[
+  List<Widget> _slipBadges(
+    JadeSlip slip,
+    ColorScheme scheme,
+    AppLocalizations l10n,
+  ) => <Widget>[
         if (slip.submittedCount > 0)
           _badge(
             key: 'slip-badge-review-${slip.id}',
-            label: '${qc('badgeReview')} ${slip.submittedCount}',
+            label: '${qc(l10n, 'badgeReview')} ${slip.submittedCount}',
             color: scheme.primary,
           ),
         if (jadeSlipHasBlocked(slip))
           _badge(
             key: 'slip-badge-blocked-${slip.id}',
-            label: qc('badgeBlocked'),
+            label: qc(l10n, 'badgeBlocked'),
             color: scheme.error,
           ),
         if (jadeSlipHasGaps(slip))
           _badge(
             key: 'slip-badge-gaps-${slip.id}',
-            label: qc('badgeGaps'),
+            label: qc(l10n, 'badgeGaps'),
             color: scheme.tertiary,
           ),
       ];
@@ -1109,7 +1115,7 @@ class _SlipRow extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final l10n = AppLocalizations.of(context);
-    final badges = _slipBadges(slip, scheme);
+    final badges = _slipBadges(slip, scheme, AppLocalizations.of(context));
     final done = slip.status == JadeSlipStatus.done;
     final untitled = slip.title == l10n.jadeSlip_untitled;
     final meta = <String>[];

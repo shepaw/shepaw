@@ -2679,7 +2679,7 @@ class _ChatScreenState extends State<ChatScreen>
               ),
               ChatDrawerAction(
                 icon: Icons.assignment_turned_in_outlined,
-                label: qc('convertDiscussion'),
+                label: qc(l10n, 'convertDiscussion'),
                 onTap: _convertCurrentDiscussionToJadeSlip,
               ),
             ],
@@ -2710,7 +2710,7 @@ class _ChatScreenState extends State<ChatScreen>
               ),
               ChatDrawerAction(
                 icon: Icons.assignment_turned_in_outlined,
-                label: qc('convertDiscussion'),
+                label: qc(l10n, 'convertDiscussion'),
                 onTap: _convertCurrentDiscussionToJadeSlip,
               ),
             ],

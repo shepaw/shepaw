@@ -662,6 +662,8 @@ class JadeSlip {
     if (flowBinding != null) return false;
     if (flowRuns.isNotEmpty) return false;
     if (flowStatus.isNotEmpty) return false;
+    if (createdBy.trim().isNotEmpty) return false;
+    if (removedItemIds.isNotEmpty) return false;
     if (contractVersion != 1) return false;
     if (priority != JadeSlipPriority.none) return false;
     if (status != JadeSlipStatus.open) return false;
@@ -1030,16 +1032,16 @@ class JadeSlip {
           (json['source_instruction_id'] as String? ?? '').trim(),
       sourceChannelId: (json['source_channel_id'] as String? ?? '').trim(),
       events: [
-        for (final item in (json['events'] as List? ?? const []))
+        for (final item in _list(json['events']))
           if (item is Map) JadeSlipEvent.fromJson(item.cast<String, dynamic>()),
       ],
       removedItemIds: [
-        for (final id in (json['removed_items'] as List? ?? const []))
+        for (final id in _list(json['removed_items']))
           id.toString().trim(),
       ].where((id) => id.isNotEmpty).toList(),
       contractVersion: (json['contract_version'] as num?)?.toInt() ?? 1,
       decisions: [
-        for (final raw in (json['decisions'] as List? ?? const []))
+        for (final raw in _list(json['decisions']))
           if (raw is Map)
             JadeSlipDecision.fromJson(raw.cast<String, dynamic>()),
       ],
@@ -1440,7 +1442,7 @@ class JadeSlipItem {
       cancelledReason: json['cancelled_reason'] as String? ?? '',
       evidence: evidence,
       gaps: [
-        for (final raw in (json['gaps'] as List? ?? const []))
+        for (final raw in _list(json['gaps']))
           if (raw is Map) JadeSlipGap.fromJson(raw.cast<String, dynamic>()),
       ],
       acceptance: json['acceptance'] is Map
@@ -2306,8 +2308,12 @@ class JadeSlipConclusion {
       );
 }
 
+/// 宽容解析列表：类型不对的旧记录不该让整条玉简读不出来（fromJson 的调用方
+/// 会把解析失败当成「这条简不存在」并删掉内存快照）。
+List<dynamic> _list(Object? raw) => raw is List ? raw : const <dynamic>[];
+
 List<String> _stringList(Object? raw) => [
-      for (final value in (raw as List? ?? const []))
+      for (final value in _list(raw))
         if (value.toString().trim().isNotEmpty) value.toString().trim(),
     ];
 
@@ -2483,13 +2489,13 @@ bool? _boolOrNull(Object? raw) {
 }
 
 List<Map<String, dynamic>> _objectList(Object? raw) => [
-      for (final entry in (raw as List? ?? const []))
+      for (final entry in _list(raw))
         if (entry is Map) entry.cast<String, dynamic>(),
     ];
 
 List<JadeSlipInput> _inputsFrom(Object? raw) {
   final out = <JadeSlipInput>[];
-  for (final entry in (raw as List? ?? const [])) {
+  for (final entry in _list(raw)) {
     final input = JadeSlipInput.fromRaw(entry);
     if (input != null) out.add(input);
   }
@@ -2510,7 +2516,7 @@ List<JadeSlipSubmission> _submissionsFrom(Object? raw) => [
 
 List<JadeSlipEvidence> _evidenceListFrom(Object? raw) {
   final out = <JadeSlipEvidence>[];
-  for (final entry in (raw as List? ?? const [])) {
+  for (final entry in _list(raw)) {
     final parsed = JadeSlipEvidence.fromRaw(entry);
     if (parsed != null) out.add(parsed);
   }

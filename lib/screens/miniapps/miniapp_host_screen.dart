@@ -61,6 +61,8 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
   bool _installing = false;
   late final MiniAppDevTools _devTools;
   StreamSubscription<MiniAppHotReloadEvent>? _hotReloadSub;
+  // Phase 5：主机推来的业务事件（slip.changed 等）按 app_id 派发给当前会话。
+  StreamSubscription<PeerControlEvent>? _appEventSub;
   // 加载期到达的事件 / 重连 resync 请求：等会话挂上再重放。
   MiniAppHotReloadEvent? _pendingHotReload;
   bool _pendingResync = false;
@@ -84,7 +86,34 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
         );
     _devTools.addListener(_onDevToolsChanged);
     _hotReloadSub = _devTools.events.listen(_onHotReload);
+    _appEventSub = (widget.control ??
+            PeerConnectionManager.instance.controlEvents)
+        .listen(_onHostAppEvent);
     unawaited(_loadSession());
+  }
+
+  void _onHostAppEvent(PeerControlEvent event) {
+    final data = event.data;
+    if (data['type'] != AppFrameType.appEvent.wireName) return;
+    // 只认自己这个应用：别的 app 的事件不能串进当前会话（主机按 app_id
+    // 分设备投递，这里再按 app_id 兜一层，防止伪造帧或串台）。
+    final appId = data['app_id'];
+    if (appId is! String || appId.isEmpty || appId != widget.launch.appId) {
+      return;
+    }
+    final name = data['event'];
+    if (name is! String || name.isEmpty) return;
+    // 热更新事件由 MiniAppDevTools 独占处理，别在这里重复派发。
+    if (name == kAppEventDraftChanged || name == kAppEventDiagnostics) return;
+    final payload = data['payload'];
+    final session = _session;
+    if (session == null) return;
+    unawaited(session.dispatchHostAppEvent(
+      name,
+      payload is Map
+          ? Map<String, Object?>.from(payload)
+          : const <String, Object?>{},
+    ));
   }
 
   void _onDevToolsChanged() {
@@ -364,6 +393,7 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
   @override
   void dispose() {
     _hotReloadSub?.cancel();
+    _appEventSub?.cancel();
     _devTools.removeListener(_onDevToolsChanged);
     _session?.removeListener(_onSessionChanged);
     if (_ownsSession) _session?.dispose();

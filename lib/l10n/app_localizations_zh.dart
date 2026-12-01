@@ -11477,4 +11477,136 @@ class AppLocalizationsZh extends AppLocalizations {
   String jadeSlip_returnReason(String reason) {
     return '退回：$reason';
   }
+
+  @override
+  String get quickCreateIntentStep => '说意图';
+
+  @override
+  String get quickCreateConfirmStep => '5 秒确认发车';
+
+  @override
+  String get quickCreateIntentHint => '说说你想做什么、有什么要求…';
+
+  @override
+  String get quickCreateAiDraft => 'AI 整理成玉简';
+
+  @override
+  String get quickCreateBlankSlip => '直接建空白玉简';
+
+  @override
+  String get quickCreateBlankForm => '切到空白表单';
+
+  @override
+  String get quickCreatePickFromPouch => '从储物袋选附件';
+
+  @override
+  String get quickCreateAttachmentCount => '已带附件';
+
+  @override
+  String get quickCreateSkipDraft => '跳过整理';
+
+  @override
+  String get quickCreateDegradedNotice => '主机未返回草稿，已用本地规则整理';
+
+  @override
+  String get quickCreateEmptyIntent => '先写一句想做什么';
+
+  @override
+  String get quickCreateCreateAndDispatch => '创建并派发';
+
+  @override
+  String get quickCreateSaveDraftOnly => '仅保存草稿';
+
+  @override
+  String get quickCreateTitleLabel => '标题';
+
+  @override
+  String get quickCreateGoalLabel => '目标';
+
+  @override
+  String get quickCreateConstraintsLabel => '约束';
+
+  @override
+  String get quickCreateDoneWhenLabel => '完成标准';
+
+  @override
+  String get quickCreateChecklistLabel => '清单';
+
+  @override
+  String get quickCreateDeliverablesLabel => '交付物';
+
+  @override
+  String get quickCreateExecutorLabel => '建议执行者';
+
+  @override
+  String get quickCreateNone => '未指定';
+
+  @override
+  String get quickCreateEditDialogTitle => '轻改一下';
+
+  @override
+  String get quickCreateEditDialogHint => '改完点保存';
+
+  @override
+  String get quickCreateSave => '保存';
+
+  @override
+  String get quickCreateCancel => '取消';
+
+  @override
+  String get quickCreateBack => '返回';
+
+  @override
+  String get quickCreateErrorPrefix => '创建失败';
+
+  @override
+  String get quickCreateConvertToSlip => '转为玉简';
+
+  @override
+  String get quickCreateConvertDiscussion => '将当前讨论转为玉简';
+
+  @override
+  String get quickCreateReviewFilter => '待验收';
+
+  @override
+  String get quickCreateAgentFilter => '归属 Agent';
+
+  @override
+  String get quickCreateAgentFilterAll => '全部 Agent';
+
+  @override
+  String get quickCreateAgentFilterUnassigned => '未指派';
+
+  @override
+  String get quickCreateBadgeReview => '待验收';
+
+  @override
+  String get quickCreateBadgeBlocked => '阻塞';
+
+  @override
+  String get quickCreateBadgeGaps => '有 gaps';
+
+  @override
+  String get quickCreateChangeSession => '更改会话';
+
+  @override
+  String get quickCreateSessionReuse => '会话：复用原会话';
+
+  @override
+  String get quickCreateSessionFresh => '会话：新开任务会话';
+
+  @override
+  String get quickCreateDraftSaved => '草稿已保存';
+
+  @override
+  String get quickCreateNewSlipTitle => '新玉简';
+
+  @override
+  String get quickCreateDiscussionPrefix => '讨论片段：';
+
+  @override
+  String get quickCreateAttachmentsPrefix => '附件：';
+
+  @override
+  String get quickCreateDegradedSuffix => '（reason）';
 }

@@ -209,6 +209,7 @@ class _JadeSlipDispatchDialog extends StatefulWidget {
 }
 
 class _JadeSlipDispatchDialogState extends State<_JadeSlipDispatchDialog> {
+  AppLocalizations get l10n => qcOf(context);
   String? _pickedAgentId;
   String? _pickedAgentName;
   String? _pickedAvatar;
@@ -268,6 +269,17 @@ class _JadeSlipDispatchDialogState extends State<_JadeSlipDispatchDialog> {
   }
 
   Future<void> _loadSessions(String agentId) async {
+    // 嵌入式宿主 / widget 测试没注册 ChatService 时优雅退化成空列表，
+    // 别让「更改会话」把一个未初始化的 DI 容器炸掉。
+    if (!getIt.isRegistered<ChatService>()) {
+      if (mounted) {
+        setState(() {
+          _loadingSessions = false;
+          _sessions = const <_SessionOption>[];
+        });
+      }
+      return;
+    }
     setState(() => _loadingSessions = true);
     final chat = getIt<ChatService>();
     const userId = LocalUserIdentity.id;
@@ -426,10 +438,13 @@ class _JadeSlipDispatchDialogState extends State<_JadeSlipDispatchDialog> {
                     ),
                     TextButton(
                       key: const ValueKey('slip-dispatch-change-session'),
-                      onPressed: () => setState(() {
-                        _collapsedSessions = false;
-                      }),
-                      child: Text(qc('changeSession')),
+                      onPressed: () {
+                        setState(() => _collapsedSessions = false);
+                        if (_target == JadeSlipSessionTarget.specific) {
+                          unawaited(_loadSessions(_agentId));
+                        }
+                      },
+                      child: Text(qc(l10n, 'changeSession')),
                     ),
                   ],
                 ),
@@ -486,8 +501,8 @@ class _JadeSlipDispatchDialogState extends State<_JadeSlipDispatchDialog> {
 
   String _collapsedSessionLabel() =>
       _target == JadeSlipSessionTarget.specific && _channelId != null
-          ? qc('sessionReuse')
-          : qc('sessionFresh');
+          ? qc(l10n, 'sessionReuse')
+          : qc(l10n, 'sessionFresh');
 
   Widget _label(String text, ThemeData theme, ColorScheme scheme) => Text(
         text,

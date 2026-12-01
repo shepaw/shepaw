@@ -1,3 +1,4 @@
+import '../../../l10n/app_localizations.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -98,6 +99,7 @@ class JadeSlipQuickCreateSheet extends StatefulWidget {
 
 class JadeSlipQuickCreateSheetState
     extends State<JadeSlipQuickCreateSheet> {
+  AppLocalizations get l10n => qcOf(context);
   late final TextEditingController _input;
   late JadeSlipQuickCreateSeed _seed;
   SlipDraft? _draft;
@@ -139,7 +141,7 @@ class JadeSlipQuickCreateSheetState
     if (_loading || _creating) return;
     final text = _input.text.trim();
     if (text.isEmpty) {
-      setState(() => _hint = qc('emptyIntent'));
+      setState(() => _hint = qc(l10n, 'emptyIntent'));
       return;
     }
     final serial = ++_requestSerial;
@@ -161,7 +163,7 @@ class JadeSlipQuickCreateSheetState
     if (_loading != true) return;
     final text = _input.text.trim();
     if (text.isEmpty) {
-      setState(() => _hint = qc('emptyIntent'));
+      setState(() => _hint = qc(l10n, 'emptyIntent'));
       return;
     }
     _requestSerial++;
@@ -235,7 +237,7 @@ class JadeSlipQuickCreateSheetState
           await widget.onDispatch(slip, draft);
         } catch (e) {
           messenger?.showSnackBar(
-            SnackBar(content: Text('${qc('errorPrefix')}：$e')),
+            SnackBar(content: Text('${qc(l10n, 'errorPrefix')}：$e')),
           );
         }
       } else {
@@ -244,7 +246,7 @@ class JadeSlipQuickCreateSheetState
           opener(slip);
         } else {
           messenger?.showSnackBar(
-            SnackBar(content: Text(qc('draftSaved'))),
+            SnackBar(content: Text(qc(l10n, 'draftSaved'))),
           );
         }
       }
@@ -252,7 +254,7 @@ class JadeSlipQuickCreateSheetState
       if (!mounted) return;
       setState(() => _creating = false);
       messenger?.showSnackBar(
-        SnackBar(content: Text('${qc('errorPrefix')}：$e')),
+        SnackBar(content: Text('${qc(l10n, 'errorPrefix')}：$e')),
       );
     }
   }
@@ -314,7 +316,7 @@ class JadeSlipQuickCreateSheetState
     final current = draft.suggestedExecutor;
     unawaited(_editText(
       field: 'executor',
-      title: qc('executorLabel'),
+      title: qc(l10n, 'executorLabel'),
       initial: current?.name ?? '',
       onSaved: (text) {
         final name = text.trim();
@@ -349,7 +351,7 @@ class JadeSlipQuickCreateSheetState
               children: [
                 Expanded(
                   child: Text(
-                    draft == null ? qc('intentStep') : qc('confirmStep'),
+                    draft == null ? qc(l10n, 'intentStep') : qc(l10n, 'confirmStep'),
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w600,
                         ),
@@ -358,13 +360,13 @@ class JadeSlipQuickCreateSheetState
                 if (draft != null)
                   TextButton(
                     onPressed: () => setState(() => _draft = null),
-                    child: Text(qc('back')),
+                    child: Text(qc(l10n, 'back')),
                   )
                 else
                   TextButton(
                     key: const ValueKey('quick-create-blank-form'),
                     onPressed: _onBlankPressed,
-                    child: Text(qc('blankForm')),
+                    child: Text(qc(l10n, 'blankForm')),
                   ),
               ],
             ),
@@ -388,7 +390,7 @@ class JadeSlipQuickCreateSheetState
           maxLines: 7,
           textInputAction: TextInputAction.newline,
           decoration: InputDecoration(
-            hintText: qc('intentHint'),
+            hintText: qc(l10n, 'intentHint'),
             alignLabelWithHint: true,
             border: const OutlineInputBorder(),
           ),
@@ -405,7 +407,7 @@ class JadeSlipQuickCreateSheetState
           children: [
             if (_seed.attachmentUris.isNotEmpty)
               Text(
-                '${qc('attachmentCount')} ${_seed.attachmentUris.length}',
+                '${qc(l10n, 'attachmentCount')} ${_seed.attachmentUris.length}',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             const Spacer(),
@@ -414,7 +416,7 @@ class JadeSlipQuickCreateSheetState
                 key: const ValueKey('quick-create-pick-attachments'),
                 onPressed: () => unawaited(_pickAttachments()),
                 icon: const Icon(Icons.attach_file, size: 16),
-                label: Text(qc('pickFromPouch')),
+                label: Text(qc(l10n, 'pickFromPouch')),
               ),
           ],
         ),
@@ -439,13 +441,13 @@ class JadeSlipQuickCreateSheetState
         FilledButton(
           key: const ValueKey('quick-create-ai'),
           onPressed: _loading || _creating ? null : () => unawaited(_onAiDraft()),
-          child: Text(_loading ? '${qc('aiDraft')}…' : qc('aiDraft')),
+          child: Text(_loading ? '${qc(l10n, 'aiDraft')}…' : qc(l10n, 'aiDraft')),
         ),
         const SizedBox(height: 8),
         OutlinedButton(
           key: const ValueKey('quick-create-blank'),
           onPressed: _creating ? null : _onBlankPressed,
-          child: Text(qc('blankSlip')),
+          child: Text(qc(l10n, 'blankSlip')),
         ),
       ],
     );
@@ -468,7 +470,7 @@ class JadeSlipQuickCreateSheetState
               borderRadius: BorderRadius.circular(8),
             ),
             child: Text(
-              qc('degradedNotice'),
+              qc(l10n, 'degradedNotice'),
               style: theme.textTheme.bodySmall,
             ),
           ),
@@ -483,56 +485,56 @@ class JadeSlipQuickCreateSheetState
             children: [
               _previewRow(
                 field: 'title',
-                label: qc('titleLabel'),
+                label: qc(l10n, 'titleLabel'),
                 value: draft.title,
-                onTap: () => _editField('title', qc('titleLabel'), draft.title),
+                onTap: () => _editField('title', qc(l10n, 'titleLabel'), draft.title),
               ),
               _previewRow(
                 field: 'goal',
-                label: qc('goalLabel'),
+                label: qc(l10n, 'goalLabel'),
                 value: draft.goal,
-                onTap: () => _editField('goal', qc('goalLabel'), draft.goal),
+                onTap: () => _editField('goal', qc(l10n, 'goalLabel'), draft.goal),
               ),
               _previewRow(
                 field: 'constraints',
-                label: qc('constraintsLabel'),
+                label: qc(l10n, 'constraintsLabel'),
                 value: draft.constraints,
                 onTap: () => _editField(
                   'constraints',
-                  qc('constraintsLabel'),
+                  qc(l10n, 'constraintsLabel'),
                   draft.constraints,
                 ),
               ),
               _previewRow(
                 field: 'doneWhen',
-                label: qc('doneWhenLabel'),
+                label: qc(l10n, 'doneWhenLabel'),
                 value: draft.doneWhen,
                 onTap: () =>
-                    _editField('doneWhen', qc('doneWhenLabel'), draft.doneWhen),
+                    _editField('doneWhen', qc(l10n, 'doneWhenLabel'), draft.doneWhen),
               ),
               _previewRow(
                 field: 'checklist',
-                label: qc('checklistLabel'),
+                label: qc(l10n, 'checklistLabel'),
                 value: draft.items.join('\n'),
                 onTap: () => _editField(
                   'checklist',
-                  qc('checklistLabel'),
+                  qc(l10n, 'checklistLabel'),
                   draft.items.join('\n'),
                 ),
               ),
               _previewRow(
                 field: 'deliverables',
-                label: qc('deliverablesLabel'),
+                label: qc(l10n, 'deliverablesLabel'),
                 value: draft.deliverables.join('\n'),
                 onTap: () => _editField(
                   'deliverables',
-                  qc('deliverablesLabel'),
+                  qc(l10n, 'deliverablesLabel'),
                   draft.deliverables.join('\n'),
                 ),
               ),
               _previewRow(
                 field: 'executor',
-                label: qc('executorLabel'),
+                label: qc(l10n, 'executorLabel'),
                 value: executor?.display ?? '',
                 onTap: () => _editExecutor(draft),
               ),
@@ -543,13 +545,13 @@ class JadeSlipQuickCreateSheetState
         FilledButton(
           key: const ValueKey('quick-create-dispatch'),
           onPressed: _creating ? null : () => unawaited(_finish(dispatch: true)),
-          child: Text(qc('createAndDispatch')),
+          child: Text(qc(l10n, 'createAndDispatch')),
         ),
         const SizedBox(height: 8),
         OutlinedButton(
           key: const ValueKey('quick-create-save'),
           onPressed: _creating ? null : () => unawaited(_finish(dispatch: false)),
-          child: Text(qc('saveDraftOnly')),
+          child: Text(qc(l10n, 'saveDraftOnly')),
         ),
       ],
     );
@@ -578,7 +580,7 @@ class JadeSlipQuickCreateSheetState
             ),
             const SizedBox(height: 2),
             Text(
-              value.trim().isEmpty ? qc('none') : value,
+              value.trim().isEmpty ? qc(l10n, 'none') : value,
               maxLines: 4,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodyMedium,
@@ -612,6 +614,7 @@ class _QuickCreateEditDialog extends StatefulWidget {
 }
 
 class _QuickCreateEditDialogState extends State<_QuickCreateEditDialog> {
+  AppLocalizations get l10n => qcOf(context);
   late final TextEditingController _controller;
 
   @override
@@ -634,16 +637,16 @@ class _QuickCreateEditDialogState extends State<_QuickCreateEditDialog> {
           controller: _controller,
           autofocus: true,
           maxLines: widget.maxLines,
-          decoration: InputDecoration(hintText: qc('editDialogHint')),
+          decoration: InputDecoration(hintText: qc(l10n, 'editDialogHint')),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: Text(qc('cancel')),
+            child: Text(qc(l10n, 'cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, _controller.text),
-            child: Text(qc('save')),
+            child: Text(qc(l10n, 'save')),
           ),
         ],
       );

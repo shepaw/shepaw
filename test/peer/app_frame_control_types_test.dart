@@ -13,6 +13,21 @@ void main() {
     }
   });
 
+  test('玉简起草与刷新的控制帧都在白名单里', () {
+    for (final type in [
+      'slip.changed',
+      'slip_draft_req',
+      'slip_draft_resp',
+      'app_event',
+    ]) {
+      expect(
+        PeerConnection.isControlFrameType(type),
+        isTrue,
+        reason: '$type 不在名单里会被静默丢掉，起草只能等超时降级',
+      );
+    }
+  });
+
   test('相似但不在契约里的 type 不会被误收', () {
     expect(PeerConnection.isControlFrameType('app_req'), isFalse);
     expect(PeerConnection.isControlFrameType('app.result'), isFalse);

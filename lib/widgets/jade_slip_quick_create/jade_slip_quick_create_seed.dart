@@ -109,6 +109,7 @@ List<String> jadeSlipAttachmentUrisFromMetadata(Map<String, dynamic>? metadata) 
 }
 
 String jadeSlipFallbackTitle(JadeSlipQuickCreateSeed seed) {
+  final l10n = qcFallbackL10n();
   for (final line in seed.rawText.split('\n')) {
     final trimmed = line.trim();
     if (trimmed.isNotEmpty) {
@@ -121,5 +122,5 @@ String jadeSlipFallbackTitle(JadeSlipQuickCreateSeed seed) {
       return trimmed.length > 60 ? trimmed.substring(0, 60) : trimmed;
     }
   }
-  return qc('newSlipTitle');
+  return qc(l10n, 'newSlipTitle');
 }
