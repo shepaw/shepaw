@@ -534,10 +534,21 @@ abstract class _ChatControllerBase extends ChangeNotifier
   /// reconcile 渲染，未落库则保留占位等下一轮（回合结束仍由终态事件清理）。
   /// 当前 DM 会话是否仍有正在进行中的活回合（涵盖 ActiveTask、PouchTurnRelay
   /// 主机惜宝回合，以及当前控制器正在执行的 processMessage）。
+  ///
+  /// 这个谓词还用于僵尸占位清理 / 全量刷新推迟：必须是「本机确实在等回复」
+  /// 的强判定。断线挂起或终态丢失的 agent_chat 请求不能算进来，否则
+  /// _scheduleDmReconcileFallback 会永远认为有活任务、UI 一直卡「正在输入」。
   bool _hasLiveDmTurn(String channelId) =>
       isProcessing ||
       chatService.getActiveTask(channelId) != null ||
       PouchTurnRelay.instance.isWatchingChannel(channelId);
+
+  /// 仅用于「流式占位能否保留」的宽松判定：主机自发回合之外，还要认
+  /// PeerAgentClientService 的 agent_chat 在途回合。与 [_hasLiveDmTurn]
+  /// 分开，避免把后者的僵尸清理语义一起放宽。
+  bool _hasStreamingTurnInFlight(String channelId) =>
+      _hasLiveDmTurn(channelId) ||
+      PeerAgentClientService.instance.hasInFlightTurnForChannel(channelId);
 
   void _scheduleDmReconcileFallback() {
     if (_dmReconcileFallbackTimer?.isActive ?? false) return;
@@ -2214,16 +2225,17 @@ abstract class _ChatControllerBase extends ChangeNotifier
     final combinedDb = existingPersisted.isEmpty
         ? dbMessages
         : mergeHostAndLocalMessages(dbMessages, existingPersisted);
-    final activeId = (streaming.isActive &&
-            (cid != null &&
-                (_hasLiveDmTurn(cid) ||
-                    streaming.activeWithin(const Duration(seconds: 15)))))
-        ? streaming.messageId
-        : null;
+    // 首 token 慢的回合不能只靠 15s 新鲜度：thinking / 工具阶段可能几十秒
+    // 没有正文 chunk。cid 临时为空（切频道）时也不能立刻把空占位判死。
+    final liveTurnActive = streaming.isActive &&
+        (_hasStreamingTurnInFlight(cid ?? '') ||
+            streaming.activeWithin(const Duration(seconds: 60)));
+    final activeId = liveTurnActive ? streaming.messageId : null;
     messages = ChatMessageReconciler.mergeDmStreamingPlaceholders(
       current: messages,
       dbMessages: combinedDb,
       activeStreamingId: activeId,
+      liveTurnActive: liveTurnActive,
     );
   }
 

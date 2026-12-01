@@ -82,7 +82,11 @@ class HubEventClient {
   final Future<bool> Function(String peerId, Map<String, dynamic> frame)? send;
   final HubSeqStore seqStore;
   final Future<String> Function(String peerId)? fingerprintOf;
-  final bool Function(String turnId)? watchingTurn;
+  /// 测试注入：返回非 null 时**直接裁决**本回合是否已被别的路径接管；
+  /// 线上保持 null，由下面的真实在途检查（PouchTurnRelay /
+  /// PeerAgentClientService）决定。用 bool? 区分「没注入」和「注入了 false」，
+  /// 避免测试想强制走占位分支时被单例里的残留状态干扰。
+  final bool? Function(String turnId)? watchingTurn;
   final void Function(String peerId)? onCaughtUp;
 
   /// 单页等待上限 / 每次重试的退避基数。测试里调小，线上用默认值。
@@ -2004,6 +2008,7 @@ class HubEventClient {
             ? event.data['channel_id'] as String
             : event.channelId;
     if (turnId.isEmpty || rawChannelId.isEmpty) return;
+    // 注入的谓词是权威裁决；没注入时才查真实在途表。
     final watching = watchingTurn?.call(turnId) ??
         (PouchTurnRelay.instance.isWatching(turnId) ||
             PeerAgentClientService.instance.isWatchingTurn(turnId));

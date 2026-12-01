@@ -38,16 +38,16 @@ class ChatMessageReconciler {
     return progress is String && progress.trim().isNotEmpty;
   }
 
+  /// 只把「正文 / 思考正文 / 待答卡片」算作可见内容。
+  /// 只有 progress_steps / collapsible_title、没有正文的占位由
+  /// [mergeDmStreamingPlaceholders] 的 `activeStreamingId` 单独保护：
+  /// 回合结束后这类空占位必须能被清掉，不留幽灵「Thinking」气泡。
   static bool hasVisibleTempContent(Message m) {
     if (StreamingActionConfirmation.hasPendingCard(m.metadata)) return true;
     if (CliAuditFold.read(m.metadata).isNotEmpty) return true;
     if (m.content.trim().isNotEmpty) return true;
     final progress = m.metadata?['progress_content'];
-    if (progress is String && progress.trim().isNotEmpty) return true;
-    final steps = m.metadata?['progress_steps'];
-    if (steps is List && steps.isNotEmpty) return true;
-    final title = m.metadata?['collapsible_title'];
-    return title is String && title.trim().isNotEmpty;
+    return progress is String && progress.trim().isNotEmpty;
   }
 
   /// Whether [m] is an in-flight streaming flush row (`status: streaming`).
@@ -278,6 +278,7 @@ class ChatMessageReconciler {
     required List<Message> current,
     required List<Message> dbMessages,
     String? activeStreamingId,
+    bool liveTurnActive = false,
   }) {
     final streamingTemps = current.where((m) => isDmStreamingId(m.id)).toList();
     if (streamingTemps.isEmpty) return dbMessages;
@@ -295,11 +296,30 @@ class ChatMessageReconciler {
           m,
     ];
 
+    // repointAnchor 会把 streaming.messageId 改指到落库的 peerhist_* 行，
+    // 这时 activeStreamingId 不再是任何 temp 的 id；按时间戳挑本轮最新的
+    // temp 保护（不能按列表顺序，幽灵占位可能排在活占位后面），但绝不把
+    // 上一轮遗留的旧 temp 一起保活。
+    final tempIds = {for (final t in streamingTemps) t.id};
+    final idPointsAtTemp =
+        activeStreamingId != null && tempIds.contains(activeStreamingId);
+    final fallbackId = (liveTurnActive &&
+            !idPointsAtTemp &&
+            streamingTemps.isNotEmpty)
+        ? streamingTemps
+            .reduce((a, b) =>
+                b.timestampMs >= a.timestampMs ? b : a)
+            .id
+        : null;
+
     for (final temp in streamingTemps) {
       final isActiveTemp =
-          activeStreamingId != null && temp.id == activeStreamingId;
+          (activeStreamingId != null && temp.id == activeStreamingId) ||
+              (fallbackId != null && temp.id == fallbackId);
       // 当前仍在等待首 token 的活跃流式占位绝不能被提前删掉，否则后续所有
       // onStreamChunk 找不到宿主气泡会被静默丢弃，直到回合结束才整条弹出来。
+      // 只有本轮活跃占位允许「只有思考/工具步骤、没有正文」也留着；
+      // 其它占位（含上一轮失败留下的）回合结束后必须能被清掉。
       if (!isActiveTemp && !hasVisibleTempContent(temp)) continue;
 
       final sameSenderDb = messages

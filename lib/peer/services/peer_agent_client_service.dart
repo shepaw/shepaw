@@ -8319,11 +8319,38 @@ class PeerAgentClientService {
 
   /// 后台轻量同步该主机下所有远端 Agent 的会话摘要与已读水位（不拉聊天正文），
   /// 优先走单帧 `agent_sessions_digest_req` 快照，一次往返对齐全部 Agent。
-  /// 该 request_id 是否正在本机 `agent_chat` 在途表中等待流式结果。
   bool isWatchingTurn(String turnId) =>
       turnId.isNotEmpty && _pending.containsKey(turnId);
 
+  /// 该频道下是否还有本机 `agent_chat` 在途回合。ChatController 用它判断
+  /// 「空流式占位」是否仍属于活回合（主机自发回合不进 PouchTurnRelay）。
+  /// 复用 send 路径的同一个谓词，避免两处对「活回合」的定义慢慢分叉。
+  bool hasInFlightTurnForChannel(String channelId) =>
+      hasInflightForChannel(channelId);
+
   final Map<String, DateTime> _lastReadStateSyncAt = {};
+  /// 失败退避单独记，避免和随在途回合变化（25s / 60s）的成功冷却绑在一起。
+  final Map<String, DateTime> _readStateFailureAt = {};
+  /// 每次连接重建自增：断线前那一趟同步收尾时不能把冷却写回来。
+  final Map<String, int> _readStateSyncGeneration = {};
+  /// 重连时正有一趟同步在跑，等它收尾后立刻用新连接重跑。
+  final Set<String> _readStateSyncRetry = {};
+  /// 同步失败也要留一点退避，避免 events_sync 每批都全量重扫 SQLite。
+  static const Duration _readStateFailureBackoff = Duration(seconds: 5);
+
+  /// 连接重建后上一次同步的结果已经过期，清掉冷却让 [syncAllPeerAgentsReadState]
+  /// 立刻重跑；否则重连后未读数/会话摘要会一直停在断线前的状态。
+  void invalidateReadStateSync(String peerId) {
+    final id = peerId.trim();
+    _lastReadStateSyncAt.remove(id);
+    _readStateFailureAt.remove(id);
+    _readStateSyncGeneration[id] = (_readStateSyncGeneration[id] ?? 0) + 1;
+    // 旧一趟还占着 _syncingReadStatePeers，新连接上的补跑会被守卫挡掉；
+    // 标记一下，等旧的 finally 里接手重跑。
+    if (_syncingReadStatePeers.contains(id)) {
+      _readStateSyncRetry.add(id);
+    }
+  }
 
   Future<void> syncAllPeerAgentsReadState(String peerId) async {
     final id = peerId.trim();
@@ -8331,23 +8358,35 @@ class PeerAgentClientService {
     final now = DateTime.now();
     final last = _lastReadStateSyncAt[id];
     // 活跃对话期间小批量 events_sync 很频繁，每次都扫全量 13 个 Agent 会话会
-    // 争抢 SQLite 与主线程造成明显卡顿：空闲期 25s 冷却、有在途回合时 60s 冷却。
-    final cooldown = _pending.isNotEmpty
+    // 争抢 SQLite 与主线程造成明显卡顿：空闲期 25s 冷却、该主机有在途回合
+    // 时 60s 冷却。只按本主机的在途回合判断，别让 A 的长回合压住 B 的刷新。
+    final cooldown = _hasInFlightTurnForPeer(id)
         ? const Duration(seconds: 60)
         : const Duration(seconds: 25);
     if (last != null && now.difference(last) < cooldown) return;
+    final failedAt = _readStateFailureAt[id];
+    if (failedAt != null &&
+        now.difference(failedAt) < _readStateFailureBackoff) return;
     if (!_syncingReadStatePeers.add(id)) return;
-    _lastReadStateSyncAt[id] = now;
+    final generation = _readStateSyncGeneration[id] ?? 0;
+    // 只有主机真的回了数据才算同步成功：全 timeout 返回 null 时不能记冷却，
+    // 否则接下来 25/60s 的 events_sync 全被挡掉，未读数一直停在旧值。
+    var gotData = false;
     try {
       final agents = await _db.getAllRemoteAgents();
       final peerAgents = [
         for (final agent in agents)
           if (agent.metadata['source_peer_id'] == id) agent,
       ];
-      if (peerAgents.isEmpty) return;
+      if (peerAgents.isEmpty) {
+        // 名单还没注入：不算成功，别把冷却记上，等 Agent 到位后立刻重跑。
+        return;
+      }
 
       final digestMap = await fetchSessionsDigest(peerId: id);
       if (digestMap != null) {
+        // 空快照（主机还没注册 Agent）不算拿到数据，别把冷却记上。
+        gotData = digestMap.isNotEmpty;
         for (final agent in peerAgents) {
           final remoteId =
               (agent.metadata['remote_agent_id'] as String?)?.trim() ?? '';
@@ -8382,6 +8421,7 @@ class PeerAgentClientService {
           remoteAgentId: remoteId,
         );
         if (sessions != null) {
+          gotData = true;
           final clientSyncEnabled = await isClientSessionSyncEnabled(
             agent.id,
             remoteAgentId: remoteId,
@@ -8398,9 +8438,33 @@ class PeerAgentClientService {
         }
       }
     } catch (e) {
+      // 中途某个 Agent 抛错时，前面已拿到的部分结果不能算完整成功：
+      // 否则 finally 会记上 25/60s 成功冷却，那个 Agent 的未读数一直不刷新。
+      gotData = false;
       _log.debug('syncAllPeerAgentsReadState skipped: $e', tag: _tag);
     } finally {
       _syncingReadStatePeers.remove(id);
+      // 重连后旧一趟同步收尾不能把冷却写回来（generation 已变）。
+      final stillCurrent =
+          (_readStateSyncGeneration[id] ?? 0) == generation;
+      if (stillCurrent) {
+        if (gotData) {
+          _readStateFailureAt.remove(id);
+          _lastReadStateSyncAt[id] = DateTime.now();
+        } else {
+          // 失败：只留 5s 退避，而不是完全不设冷却（否则每次 events_sync
+          // 都会全量重扫 DB + 逐个 10s 超时），也不与成功冷却共用时间戳。
+          _readStateFailureAt[id] = DateTime.now();
+          _lastReadStateSyncAt.remove(id);
+        }
+      } else {
+        _readStateFailureAt.remove(id);
+        _lastReadStateSyncAt.remove(id);
+      }
+      final needsRetry = _readStateSyncRetry.remove(id);
+      if (!stillCurrent || needsRetry) {
+        unawaited(syncAllPeerAgentsReadState(id));
+      }
     }
   }
 
@@ -12161,6 +12225,9 @@ class PeerAgentClientService {
 
   void _onConnectionEvent(PeerConnectionEvent event) {
     if (event.type == PeerConnectionEventType.connected) {
+      // 断线前的会话摘要/已读水位可能已经过期，重连后必须允许立刻重同步。
+      invalidateReadStateSync(event.peerId);
+      unawaited(syncAllPeerAgentsReadState(event.peerId));
       // 还没登录就要名单，主机会回 pouch_login_required，登录页会被反复推掉。
       if (_pouchLoginReady(event.peerId)) _greetHost(event.peerId);
       if (_handlersReadyForResume) {

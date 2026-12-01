@@ -775,14 +775,26 @@ mixin _LoadOps on _ChatControllerBase {
   }
 
   void _mergeHostIntoView(List<Message> hostMessages) {
-    final merged = mergeHostAndLocalMessages(
+    messages = mergeHostAndLocalMessages(
       List<Message>.from(messages),
       hostMessages,
     );
-    if (!isGroupMode && streaming.isActive) {
-      _mergeDmStreamingPlaceholders(merged, preserveInMemoryHistory: true);
-    } else {
-      messages = merged;
+    // 主机在活回合开始时会生成 hub-live-* 空占位；内存里已有本轮
+    // streaming_* 气泡时留着它会多出一个重复的「正在输入」。只做这一项
+    // 过滤，不再跑整次 reconcile —— 二次合并会让旧本地行盖掉主机订正，
+    // 也可能把 host 下来的 peer_approval_* 审批卡滤掉。
+    final streamingAgentIds = <String>{
+      for (final m in messages)
+        if (ChatMessageReconciler.isDmStreamingId(m.id) && m.from.isAgent)
+          m.from.id,
+    };
+    if (streamingAgentIds.isNotEmpty) {
+      messages = [
+        for (final m in messages)
+          if (!m.id.startsWith('hub-live-') ||
+              !streamingAgentIds.contains(m.from.id))
+            m,
+      ];
     }
     rebuildMessageIdMap();
     streaming.repointAnchor(messages);
