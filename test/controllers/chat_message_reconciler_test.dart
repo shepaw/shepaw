@@ -113,19 +113,86 @@ void main() {
       expect(merged.map((m) => m.id), ['u1', 'streaming_first']);
     });
 
-    test('treats progress_steps-only streaming temp as visible', () {
-      final stepsTemp = _agent(
-        'streaming_steps',
+    Message stepsOnlyTemp() => _agent(
+          'streaming_steps',
+          agentId: 'agent',
+          content: '',
+          ts: 20,
+          metadata: {
+            'progress_steps': [
+              {
+                'id': 'th-1',
+                'type': 'thought',
+                'title': 'Thinking',
+                'status': 'running',
+              },
+            ],
+          },
+        );
+
+    test('active progress_steps-only temp is kept via activeStreamingId', () {
+      final temp = stepsOnlyTemp();
+      final db = [_user('u1', ts: 10)];
+      final merged = ChatMessageReconciler.mergeDmStreamingPlaceholders(
+        current: [...db, temp],
+        dbMessages: db,
+        activeStreamingId: 'streaming_steps',
+      );
+      expect(merged.map((m) => m.id), ['u1', 'streaming_steps']);
+    });
+
+    test('drops stale progress_steps-only temp after the turn ends', () {
+      // 终态事件丢失时不能留下一条永远清不掉的空「Thinking」气泡。
+      final temp = stepsOnlyTemp();
+      final db = [_user('u1', ts: 10)];
+      final merged = ChatMessageReconciler.mergeDmStreamingPlaceholders(
+        current: [...db, temp],
+        dbMessages: db,
+      );
+      expect(merged.map((m) => m.id), ['u1']);
+    });
+
+    test('a live turn does not preserve an unrelated stale temp', () {
+      final stale = _agent(
+        'streaming_old',
         agentId: 'agent',
         content: '',
-        ts: 20,
+        ts: 5,
         metadata: {
           'progress_steps': [
-            {'id': 'th-1', 'type': 'thought', 'title': 'Thinking', 'status': 'running'},
+            {'id': 'th-old', 'title': 'Thinking', 'status': 'running'},
           ],
         },
       );
-      expect(ChatMessageReconciler.hasVisibleTempContent(stepsTemp), isTrue);
+      final active = _agent('streaming_active', agentId: 'agent', ts: 20);
+      final db = [_user('u1', ts: 10)];
+      final merged = ChatMessageReconciler.mergeDmStreamingPlaceholders(
+        current: [...db, stale, active],
+        dbMessages: db,
+        activeStreamingId: 'streaming_active',
+      );
+      expect(merged.map((m) => m.id), ['u1', 'streaming_active']);
+    });
+
+    test('repointed messageId still protects the newest temp but not stale ones', () {
+      Map<String, dynamic> stepsMeta(String title) => {
+            'progress_steps': [
+              {'id': title, 'title': 'Thinking', 'status': 'running'},
+            ],
+          };
+      final stale = _agent('streaming_old',
+          agentId: 'agent', content: '', ts: 5, metadata: stepsMeta('old'));
+      final newest = _agent('streaming_new',
+          agentId: 'agent', content: '', ts: 20, metadata: stepsMeta('new'));
+      final db = [_user('u1', ts: 10)];
+      final merged = ChatMessageReconciler.mergeDmStreamingPlaceholders(
+        current: [...db, stale, newest],
+        dbMessages: db,
+        // repointAnchor 把 messageId 改指到落库的 peerhist_* 行。
+        activeStreamingId: 'peerhist_final',
+        liveTurnActive: true,
+      );
+      expect(merged.map((m) => m.id), ['u1', 'streaming_new']);
     });
 
     test('keeps visible streaming temp when DB has no agent row', () {

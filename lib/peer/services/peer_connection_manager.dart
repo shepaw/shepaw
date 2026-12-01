@@ -308,11 +308,15 @@ class PeerConnectionManager {
   @visibleForTesting
   Future<bool> Function(String peerId)? debugCanSendNowOverride;
 
-  /// 发送前探活的超时。与 [resumeAll] 的探活保持一致。
-  static const Duration _preSendProbeTimeout = Duration(seconds: 6);
+  /// 发送前探活的超时，与 [PeerConnection.defaultProbeTimeout] 对齐。
+  /// 事件驱动探活（收到任意原始帧即完成）已经修掉大帧阻塞 `_recvLock` 造成
+  /// 的误杀；[sendControl] 把探活时间计入同一条绝对截止线，不再放宽到 6s。
+  static const Duration _preSendProbeTimeout = PeerConnection.defaultProbeTimeout;
 
   /// 最近这段时间收到过对端帧 → 连接已被证明是活的，不再额外探活。
-  /// 流式输出 / 审批往来期间每次发送都能命中，正常对话几乎零开销。
+  /// 对齐心跳周期（15s）：空闲连接唯一入站帧就是每 15s 一次的 pong，
+  /// 窗口小于心跳会让每次空闲期发送都白付一次 ping。半开连接的兜底是
+  /// [PeerConnection.lastReceivedAt] 的解码停滞判定 + 60s 活性超时。
   static const Duration _preSendFreshWindow = Duration(seconds: 15);
 
   // ── 事件流 ──────────────────────────────────────────────────────────
@@ -538,6 +542,32 @@ class PeerConnectionManager {
     }
     if (peers.isNotEmpty) _peerCacheLoaded = true;
 
+    // 探活先并发跑完：旧实现在下面的循环里逐台 await，N 台半开连接会
+    // 串行吃掉 N × 3s，最后一台的重连要等十几秒才启动。
+    final probeResults = <String, bool>{};
+    final probeTargets = <String, PeerConnection>{};
+    if (forceRefresh) {
+      final probes = <Future<void>>[];
+      for (final peer in peers) {
+        if (peer.isBlocked || !_autoReconnectAllowed(peer.id)) continue;
+        final conn = _connections[peer.id];
+        if (conn == null || conn.state != PeerConnectionState.connected) {
+          continue;
+        }
+        if (peer.effectiveRole == NodeRole.worker &&
+            hasInFlightTurnForPeer?.call(peer.id) == true) {
+          continue;
+        }
+        probeTargets[peer.id] = conn;
+        probes.add(() async {
+          probeResults[peer.id] = await conn.probeLiveness(
+            timeout: PeerConnection.defaultProbeTimeout,
+          );
+        }());
+      }
+      await Future.wait(probes);
+    }
+
     // 长时间后台回来：息屏前挂起的那次拨号必然已经死了（socket 被系统回收、
     // 平台通道冻结）。不等看门狗下一轮巡检，立刻复位并重拨，才能做到
     // 「亮屏后几十秒内自动恢复」；看门狗仍作为前台期间的兜底。
@@ -579,10 +609,11 @@ class PeerConnectionManager {
           );
           continue;
         }
-        // 桌面端后台后连接多半仍存活，探活确认，避免无谓的掐断重建。
-        final alive = await conn.probeLiveness(
-          timeout: const Duration(seconds: 2),
-        );
+        // 结果已在循环前并发取回。若探活期间入站连接把这条 conn 顶替了，
+        // 旧结果不再适用：新连接刚建立，按存活处理，不能拿旧的 false 掐断它。
+        final alive = identical(probeTargets[peer.id], conn)
+            ? (probeResults[peer.id] ?? false)
+            : true;
         if (alive) {
           _log.debug(
             'Resume: ${peer.deviceName} connection alive after probe, keep',
@@ -818,8 +849,9 @@ class PeerConnectionManager {
   ///
   /// [abortWhen] 在等待期间轮询，返回 true 时放弃发送（用户已取消）。
   ///
-  /// [deadline] 是调用方给的绝对截止时间。传了它时，发送前的探活也算在
-  /// 等待预算里，而不是探活完再从头等 [waitForReconnect]。
+  /// [deadline] 是调用方给的绝对截止时间。无论传的是 [waitForReconnect]
+  /// 还是 [deadline]，都在发帧之前先算好一条截止线，发送前的探活也算在
+  /// 同一份预算里，而不是探活完再从头等一次完整窗口。
   Future<bool> sendControl(
     String peerId,
     Map<String, dynamic> json, {
@@ -830,18 +862,23 @@ class PeerConnectionManager {
   }) async {
     if (abortWhen?.call() ?? false) return false;
     final canWait = waitForReconnect != null || deadline != null;
+    // 一条绝对截止线，探活也计入预算：不能再「探活完再从头等 waitForReconnect」，
+    // 否则登录 / 凭据续期的外层 timeout 会被 ping 吃掉，5s 的等待窗口被撑成 9s。
+    final waitDeadline = canWait
+        ? (deadline ??
+            DateTime.now().add(waitForReconnect ?? Duration.zero))
+        : null;
     // 用户主动发消息时先确认连接真的通：半开连接上 sink.add 会静默成功，
     // 帧其实到不了对端（切网 / NAT 超时后最常见）。不探活的话消息看起来
     // 发出去了，实际要等 120s 活性超时才会发现。
     var canSendNow = true;
     if (canWait) {
       canSendNow = await _canSendNow(peerId);
-      // 探活最长 3s，期间用户可能已经点了停止。
+      // 探活期间用户可能已经点了停止。
       if (abortWhen?.call() ?? false) return false;
-      // 探活已经吃掉了调用方的等待预算，不能再补发。
-      if (deadline != null && !DateTime.now().isBefore(deadline)) {
-        return false;
-      }
+      // 不做「预算已耗尽就提前返回」：waitForReconnect 比探活还短时，
+      // 那会把首次 _trySendControl 也一起跳过，登录/凭据续期帧直接丢失。
+      // 截止线由下面的重试循环统一裁决，首次发送始终值得尝试一次。
     }
     if (canSendNow &&
         await _trySendControl(
@@ -854,10 +891,8 @@ class PeerConnectionManager {
     if (!canWait) return false;
 
     onWaitingForReconnect?.call();
-    final waitDeadline =
-        deadline ?? DateTime.now().add(waitForReconnect ?? Duration.zero);
     _ensureReconnectScheduled(peerId);
-    while (DateTime.now().isBefore(waitDeadline)) {
+    while (DateTime.now().isBefore(waitDeadline!)) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       if (abortWhen?.call() ?? false) return false;
       if (await _trySendControl(
@@ -875,9 +910,10 @@ class PeerConnectionManager {
   /// 发送前的连接可用性检查。
   ///
   /// 半开连接（切网 / NAT 超时 / 对端被冻结）不会触发 onDone，`state` 仍是
-  /// connected，`sink.add` 也照样成功 —— 但帧到不了对端。最近 3s 内收到过
-  /// 对端帧时直接放行；否则 ping 一次，等对端任意入站帧。探活失败就丢掉这条
-  /// 连接，让 [sendControl] 走既有的「立即重连 + 等待补发」路径。
+  /// connected，`sink.add` 也照样成功 —— 但帧到不了对端。最近
+  /// [_preSendFreshWindow] 内收到过对端帧时直接放行；否则 ping 一次，
+  /// 等对端任意入站帧。探活失败就丢掉这条连接，让 [sendControl] 走既有的
+  /// 「立即重连 + 等待补发」路径。
   Future<bool> _canSendNow(String peerId) async {
     final override = debugCanSendNowOverride;
     if (override != null) return override(peerId);

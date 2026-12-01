@@ -79,7 +79,22 @@ class PeerConnection {
   DateTime? _lastRawInboundAt;
   DateTime? _connectedAt;
   final List<Completer<bool>> _livenessWaiters = [];
-  Future<bool>? _inFlightProbe;
+
+  /// 单测注入：不建真实 socket 就把连接置成 connected，用来验证探活预算。
+  @visibleForTesting
+  void debugSetConnectedForProbe() {
+    _closed = false;
+    _state = PeerConnectionState.connected;
+  }
+
+  /// 单测注入：替换心跳发送，避免碰真实传输层。
+  @visibleForTesting
+  Future<void> Function()? debugHeartbeatOverride;
+
+  /// 单测注入：模拟对端任意入站帧唤醒探活等待者。
+  @visibleForTesting
+  void debugNoteInbound() => _noteRawInbound();
+
   bool _closed = false;
   int? _lastCloseCode;
 
@@ -99,11 +114,27 @@ class PeerConnection {
     final raw = _lastRawInboundAt;
     if (decoded == null) return raw;
     if (raw == null) return decoded;
+    // 原始帧一直来、但解码长期没进展，说明 Noise 会话已坏（或全是无法
+    // 解析的废帧）。超过一个活性周期就只认解码时间，让 60s 心跳超时把
+    // 僵尸连接踢掉；大帧阻塞 `_recvLock` 的几秒内仍用 raw 避免误杀。
+    if (raw.difference(decoded) > _livenessTimeout) return decoded;
     return raw.isAfter(decoded) ? raw : decoded;
   }
 
   void _noteRawInbound() {
-    _lastRawInboundAt = DateTime.now();
+    final now = DateTime.now();
+    final previousRaw = _lastRawInboundAt;
+    final decoded = _lastReceivedAt;
+    _lastRawInboundAt = now;
+    // 只有「原始帧持续在来、解码却长期没进展」才算会话坏掉。长时间后台
+    // 回来时 raw 和 decoded 一起变旧，第一帧有效 pong 必须放行 —— 否则
+    // resumeAll 会把刚恢复的健康连接误判成死连接重连。
+    final decodeStalled = decoded != null &&
+        previousRaw != null &&
+        previousRaw.difference(decoded) > _livenessTimeout;
+    if (decodeStalled) {
+      return;
+    }
     if (_livenessWaiters.isNotEmpty) {
       final waiters = List<Completer<bool>>.from(_livenessWaiters);
       _livenessWaiters.clear();
@@ -1070,25 +1101,31 @@ class PeerConnection {
   /// 心跳发送间隔（15s 一次，搭配 60s 活性超时更快发现静默半开链路）。
   static const _heartbeatInterval = Duration(seconds: 15);
 
+  /// 探活默认预算。`resumeAll` 与发前探活共用同一个值，避免两个调用方
+  /// 各自写死不同的秒数（旧实现 2s / 6s 并存，是重连风暴的来源之一）。
+  /// 每次调用各自持有自己的 waiter 与截止时间，不做单飞共享：共享一个
+  /// 绝对 deadline 会让晚加入的调用方拿到被截断的探测窗口。
+  /// [PeerConnectionManager.sendControl] 把这段探活时间计入同一条绝对
+  /// 截止线，所以不能超过登录 / 凭据续期的外层预算。
+  static const Duration defaultProbeTimeout = Duration(seconds: 3);
+
   /// 主动探活：发送 ping，等待对端任意入站帧（pong / 业务帧）刷新接收时间。
   ///
   /// resumeAll 用它区分「桌面端后台后仍存活的连接」与「移动端被系统冻结的
   /// 半开连接」：探活成功 → 保留连接；失败 → 重建。只看入站帧 —— 本端自己的
   /// 发送不能证明对端可达。
   Future<bool> probeLiveness({
-    Duration timeout = const Duration(seconds: 3),
+    Duration timeout = defaultProbeTimeout,
   }) {
     if (_closed || _state != PeerConnectionState.connected) {
       return Future<bool>.value(false);
     }
-    final existing = _inFlightProbe;
-    if (existing != null) return existing;
-    final future = _runProbeLiveness(timeout);
-    _inFlightProbe = future;
-    future.whenComplete(() {
-      if (identical(_inFlightProbe, future)) _inFlightProbe = null;
-    });
-    return future;
+    // 不共享 future：每个调用方从自己被调用的时刻起算 timeout。
+    // 旧实现把同一个单飞 future 原样返回给所有调用方，晚加入者只能拿到
+    // 剩余的探测窗口，甚至被先加入者的短超时连坐判死。
+    // 并发探测只会多发一个 ping，主机对每个 ping 立即回 pong，代价可忽略；
+    // 任意入站帧都会唤醒本连接上所有 waiter。
+    return _runProbeLiveness(timeout);
   }
 
   Future<bool> _runProbeLiveness(Duration timeout) async {
@@ -1097,7 +1134,12 @@ class PeerConnection {
     final waiter = Completer<bool>();
     _livenessWaiters.add(waiter);
     try {
-      await _sendHeartbeat();
+      final heartbeat = debugHeartbeatOverride;
+      if (heartbeat != null) {
+        await heartbeat();
+      } else {
+        await _sendHeartbeat();
+      }
     } catch (_) {
       _livenessWaiters.remove(waiter);
       return false;

@@ -805,6 +805,12 @@ mixin _MessagingOps on _ChatControllerBase {
         _placeStreamingBubble(optimistic.user, optimistic.streaming);
       }
 
+      // 本轮累积的正文与 metadata。streaming.clear() 会把 content 清空、
+      // 外部刷新又可能把气泡整体移除，自愈重建必须靠这两份本地副本，
+      // 不能只读 streaming.content。
+      final liveContent = StringBuffer();
+      final liveMetadata = <String, dynamic>{};
+
       /// 返回 true 表示本回合的帧可以写进当前频道共用的 streaming / 气泡 /
       /// token。排队回合可能几分钟后才开跑，期间用户切到了别的会话；这时
       /// `messages` / `streaming` / `isProcessing` / `acpCancellationToken`
@@ -833,6 +839,50 @@ mixin _MessagingOps on _ChatControllerBase {
         // 排队期间用户可能已经上翻阅读历史；出队别强行把视图拽到底部。
         _emit(RequestScrollToBottomEvent(force: !isUserScrolledUp));
         return true;
+      }
+
+      /// 外部刷新把流式占位顶掉时，按原始乐观占位的位置和身份原地补回，
+      /// 并带上本轮累积的 metadata 与已经收到的正文。不能用 `DateTime.now()`
+      /// + `messages.add`：那会丢掉思考/工具卡片、交互卡，还会把回复排到
+      /// 排队期间新发出的用户消息后面。
+      void reviveStreamingBubble() {
+        // 排队回合期间用户可能已经切到别的频道：这一轮的帧不能把 A 的
+        // 回复插进 B 的消息列表。
+        if (sendChannelId != null && currentChannelId != sendChannelId) return;
+        final sid = streaming.messageId ?? optimistic.streaming.id;
+        // 审批卡由 _handleStreamingActionConfirmation 单独落库，刷新后会从
+        // DB 恢复；这里只合并本轮累积的流式 metadata，不读 ActiveTask.metadata
+        // （它属于「当前频道唯一的活跃任务」，排队回合下可能是别的回合，
+        // 且含 request_id / peer_id 等内部路由键，不该进消息渲染 metadata）。
+        var revived = ChatStreamingText.withUpdatedContent(
+          ChatStreamingText.placeholder(
+            id: sid,
+            from: optimistic.streaming.from,
+            to: optimistic.streaming.to,
+            timestampMs: optimistic.streaming.timestampMs,
+          ),
+          liveContent.toString(),
+        );
+        if (liveMetadata.isNotEmpty) {
+          revived = ChatStreamingText.withMergedMetadata(revived, liveMetadata);
+        }
+        // streaming 被 clear() 过的话，除了 messageId 之外锚点字段也是 null，
+        // 不补回去会让后续 repointAnchor / activeWithin 判不出这一轮。
+        streaming.messageId = sid;
+        streaming.fromId ??= optimistic.streaming.from.id;
+        streaming.beganAtMs ??= optimistic.streaming.timestampMs;
+        streaming.lastActivityAtMs ??= DateTime.now().millisecondsSinceEpoch;
+        // clear() 会把 content 清空；不回填的话下一片 chunk 的
+        // applyContentTo 只会把「clear 之后的后缀」写回气泡，之前收到的
+        // 正文会整段消失。
+        streaming.content = liveContent.toString();
+        DmSendTurnPlanner.placeStreamingAfterUser(
+          messages: messages,
+          user: optimistic.user,
+          streaming: revived,
+        );
+        messageIdMap[sid] = revived;
+        _notify();
       }
 
       // Resume live follow before the async scroll event is delivered — a
@@ -903,24 +953,12 @@ mixin _MessagingOps on _ChatControllerBase {
         onOsToolConfirmation: requestCliApproval,
         onStreamChunk: (chunk) {
           if (!activateTurnUi()) return;
+          liveContent.write(chunk);
           streaming.append(chunk);
           if (streaming.applyContentTo(messages, messageIdMap) == null) {
             // 极端竞态下流式占位被外部刷新移除：立即原地补回宿主气泡并刷新列表，
             // 绝不静默丢弃首条消息的流式输出。
-            final sid = streaming.messageId ?? optimistic.streaming.id;
-            final revived = ChatStreamingText.withUpdatedContent(
-              ChatStreamingText.placeholder(
-                id: sid,
-                from: optimistic.streaming.from,
-                to: optimistic.streaming.to,
-                timestampMs: DateTime.now().millisecondsSinceEpoch,
-              ),
-              streaming.content,
-            );
-            streaming.messageId = sid;
-            messages.add(revived);
-            messageIdMap[sid] = revived;
-            _notify();
+            reviveStreamingBubble();
             return;
           }
           scheduleStreamingRebuild();
@@ -931,18 +969,27 @@ mixin _MessagingOps on _ChatControllerBase {
         },
         onSingleSelect: (selectData) {
           if (!activateTurnUi()) return;
-          _updateStreamingMetadata(
-              {'single_select': Map<String, dynamic>.from(selectData)});
+          final patch = <String, dynamic>{
+            'single_select': Map<String, dynamic>.from(selectData),
+          };
+          liveMetadata.addAll(patch);
+          _updateStreamingMetadata(patch);
         },
         onMultiSelect: (selectData) {
           if (!activateTurnUi()) return;
-          _updateStreamingMetadata(
-              {'multi_select': Map<String, dynamic>.from(selectData)});
+          final patch = <String, dynamic>{
+            'multi_select': Map<String, dynamic>.from(selectData),
+          };
+          liveMetadata.addAll(patch);
+          _updateStreamingMetadata(patch);
         },
         onFileUpload: (uploadData) {
           if (!activateTurnUi()) return;
-          _updateStreamingMetadata(
-              {'file_upload': Map<String, dynamic>.from(uploadData)});
+          final patch = <String, dynamic>{
+            'file_upload': Map<String, dynamic>.from(uploadData),
+          };
+          liveMetadata.addAll(patch);
+          _updateStreamingMetadata(patch);
         },
         onForm: (formData) {
           if (!activateTurnUi()) return;
@@ -954,25 +1001,12 @@ mixin _MessagingOps on _ChatControllerBase {
         },
         onMessageMetadata: (metadata) {
           if (!activateTurnUi()) return;
+          // 累积整轮 metadata：自愈重建时只拿到当前这一帧 patch 会丢掉
+          // 之前所有思考/工具步骤与交互卡。
+          liveMetadata.addAll(metadata);
           if (streaming.applyMetadataTo(messages, messageIdMap, metadata) ==
               null) {
-            final sid = streaming.messageId ?? optimistic.streaming.id;
-            final revived = ChatStreamingText.withMergedMetadata(
-              ChatStreamingText.withUpdatedContent(
-                ChatStreamingText.placeholder(
-                  id: sid,
-                  from: optimistic.streaming.from,
-                  to: optimistic.streaming.to,
-                  timestampMs: DateTime.now().millisecondsSinceEpoch,
-                ),
-                streaming.content,
-              ),
-              metadata,
-            );
-            streaming.messageId = sid;
-            messages.add(revived);
-            messageIdMap[sid] = revived;
-            _notify();
+            reviveStreamingBubble();
             return;
           }
           scheduleStreamingRebuild();
