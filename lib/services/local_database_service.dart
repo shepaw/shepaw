@@ -96,7 +96,7 @@ class LocalDatabaseService {
     final path = await PouchSqlite.openPath(PouchSqlite.mainDb);
     return await openDatabase(
       path,
-      version: 40,
+      version: 41,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -1021,6 +1021,25 @@ class LocalDatabaseService {
           tag: 'Migration',
           error: e,
         );
+      }
+    }
+    if (oldVersion < 41) {
+      // 版本 40 -> 41: 离线待同步标记 + Hub 新字段的 JSON 快照。
+      for (final statement in const [
+        'ALTER TABLE instruction_sets '
+            'ADD COLUMN pending_sync INTEGER NOT NULL DEFAULT 0',
+        "ALTER TABLE instruction_sets "
+            "ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'",
+      ]) {
+        try {
+          await db.execute(statement);
+        } catch (e) {
+          LoggerService().error(
+            'Failed to migrate instruction_sets offline sync columns (v41)',
+            tag: 'Migration',
+            error: e,
+          );
+        }
       }
     }
   }

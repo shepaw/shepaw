@@ -10,6 +10,7 @@ import '../utils/message_utils.dart';
 import '../models/channel.dart';
 import '../models/remote_agent.dart';
 import '../models/attachment_data.dart';
+import '../models/instruction_message.dart';
 import '../models/pending_attachment.dart';
 import '../models/queued_message.dart';
 import '../services/chat_service.dart';
@@ -1584,7 +1585,7 @@ abstract class _ChatControllerBase extends ChangeNotifier
       String? replyQuoteText,
       List<AttachmentData>? attachments,
       List<Message>? attachmentMessages,
-      String? instructionName,
+      Object? instructionName,
 
       /// null = 按当前会话是否已有在途回合自动判断（见 ChatSendPlanner.deferTurnUi）。
       bool? deferredTurn});
@@ -1593,7 +1594,7 @@ abstract class _ChatControllerBase extends ChangeNotifier
       String? replyQuoteText,
       List<AttachmentData>? attachments,
       List<MentionEntry> mentions = const [],
-      String? instructionName,
+      Object? instructionName,
       String? continueOrchestrationId});
   String? _resolveGroupInteractionMessageId({
     required String agentId,
@@ -1610,7 +1611,7 @@ abstract class _ChatControllerBase extends ChangeNotifier
   /// [instructionName] 是气泡上展示的标题（正文是内部指令，不直接给用户看）。
   Future<void> sendDeferredFormFollowUp(
     String content, {
-    String? instructionName,
+    Object? instructionName,
   });
 
   /// 整表换成数据库结果后，把会话储物袋里补上的图片放回去。

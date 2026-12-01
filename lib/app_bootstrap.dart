@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'package:flutter/widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'services/instruction_set_service.dart';
 import 'services/local_agent_tools_migration.dart';
 import 'services/local_database_service.dart';
 import 'services/she_service.dart';
@@ -109,6 +111,10 @@ class AppBootstrap {
   static Future<BootstrapResult> initialize({
     required GlobalKey<NavigatorState> navigatorKey,
   }) async {
+    // 内置沉淀指令的首播语言必须早于第一次 list()：迁移 / 预热会调
+    // InstructionSetService.list()，而 MaterialApp.builder 里的 configureLocale
+    // 要等首帧才跑，英文设备会永久种下中文内置指令。
+    await _configureInstructionSetLocale();
     _initDatabaseFactory();
 
     // 慢帧埋点：只写超预算的帧，日志页可导出（真机性能问题只能靠现场数据）
@@ -176,6 +182,20 @@ class AppBootstrap {
     await ModelRegistry.instance.initialize();
 
     return const BootstrapResult();
+  }
+
+  /// 启动最早期就把 Locale 交给指令集服务：优先用户保存的语言，否则用系统
+  /// `Platform.localeName`。之后 `MaterialApp.builder` 仍会在运行时刷新它。
+  static Future<void> _configureInstructionSetLocale() async {
+    var code = Platform.localeName;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString('app_locale');
+      if (saved != null && saved.isNotEmpty) code = saved;
+    } catch (_) {
+      // 插件没起来时退回系统语言，不阻塞启动。
+    }
+    InstructionSetService.configureLocale(code);
   }
 
   /// Wire [PlanApprovalService] Completer registry into [PendingApprovalHub].

@@ -22,6 +22,7 @@ class MessageLongPressHandler extends StatefulWidget {
   }) builder;
   final void Function(String? selectedText) onReply;
   final VoidCallback? onViewTrace;
+  final void Function(String content)? onDistillInstruction;
 
   const MessageLongPressHandler({
     super.key,
@@ -32,6 +33,7 @@ class MessageLongPressHandler extends StatefulWidget {
     required this.builder,
     required this.onReply,
     this.onViewTrace,
+    this.onDistillInstruction,
   });
 
   @override
@@ -198,6 +200,9 @@ class _MessageLongPressHandlerState extends State<MessageLongPressHandler> {
       channelId: widget.channelId,
       onReply: widget.onReply,
       onViewTrace: widget.onViewTrace,
+      onDistillInstruction: widget.onDistillInstruction == null
+          ? null
+          : (text) => widget.onDistillInstruction!(text),
       onDismiss: _onMenuDismissed,
       onPanelBoundsChanged: (panelRect) {
         _menuPanelRect = panelRect;

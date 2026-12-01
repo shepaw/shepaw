@@ -48,11 +48,13 @@ OverlayEntry showMessageContextMenu(
   String? channelId,
   required void Function(String? selectedText) onReply,
   VoidCallback? onViewTrace,
+  void Function(String content)? onDistillInstruction,
   VoidCallback? onDismiss,
   void Function(Rect panelRect)? onPanelBoundsChanged,
   SelectedContent? Function()? getSelectedContent,
 }) {
   final menuL10n = AppLocalizations.of(context);
+  final distillInstruction = onDistillInstruction;
 
   OverlayEntry? menuEntry;
 
@@ -154,6 +156,17 @@ OverlayEntry showMessageContextMenu(
             onReply((selected == null || selected.isEmpty) ? null : selected);
           },
         ),
+      ),
+    if (distillInstruction != null)
+      MessageMenuAction(
+        label: menuL10n.instructionSet_distill,
+        onTap: () {
+          final text = resolveMessageCopyText(
+            message.content,
+            getSelectedContent?.call(),
+          );
+          closeMenu(afterClose: () => distillInstruction(text));
+        },
       ),
   ];
 

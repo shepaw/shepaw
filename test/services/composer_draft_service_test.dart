@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shepaw/models/instruction_message.dart';
 import 'package:shepaw/services/composer_draft_service.dart';
 
 void main() {
@@ -126,48 +127,110 @@ void main() {
     expect(service.draftUpdatedAt('ch-1'), first);
   });
 
-  test('instruction marker: set with draft, cleared with draft', () {
+  test('instruction pill survives text edits and is removed only by ×', () {
     final service = ComposerDraftService();
-    expect(service.draftInstruction('ch-1'), isNull);
+    expect(service.attachedInstruction('ch-1'), isNull);
 
-    // 指令集预填：草稿携带指令标题。
-    service.setDraft('ch-1', '执行指令「沉淀指令」：\n内容', instructionName: '沉淀指令');
-    expect(service.draftInstruction('ch-1'), '沉淀指令');
+    final pill = AttachedInstruction(
+      id: 'i-1',
+      name: '沉淀指令',
+      contentSnapshot: '总结 {{目标}}',
+      builtinId: 'distill_instruction',
+      sendOnSelect: true,
+      variables: InstructionVariable.initialValues('总结 {{目标}}'),
+    );
+    service.attachInstruction('ch-1', pill);
+    expect(service.attachedInstruction('ch-1')?.name, '沉淀指令');
 
-    // 普通键盘保存（instructionName 缺省）不修改已有标记。
-    service.setDraft('ch-1', '执行指令「沉淀指令」：\n内容');
-    expect(service.draftInstruction('ch-1'), '沉淀指令');
-
-    // 新的指令覆盖旧标记。
-    service.setDraft('ch-1', '执行指令「新指令」：\n内容', instructionName: '新指令');
-    expect(service.draftInstruction('ch-1'), '新指令');
-
-    // 清空草稿同时清掉标记。
+    // 手动改字 / 清空文字都不清胶囊；只有 removeAttachedInstruction 才移除。
+    service.setDraft('ch-1', '补充说明：重点看并发');
+    expect(service.attachedInstruction('ch-1')?.name, '沉淀指令');
+    expect(service.draftText('ch-1'), '补充说明：重点看并发');
     service.setDraft('ch-1', '   ');
-    expect(service.draftInstruction('ch-1'), isNull);
-    expect(service.getDraft('ch-1'), '');
+    expect(service.attachedInstruction('ch-1')?.name, '沉淀指令');
+    expect(service.draftText('ch-1'), '');
+
+    service.removeAttachedInstruction('ch-1');
+    expect(service.attachedInstruction('ch-1'), isNull);
   });
 
-  test('instruction marker clears via clearDraft', () {
+  test('clearDraft clears both text and attached instruction', () {
     final service = ComposerDraftService();
-    service.setDraft('ch-1', 'text', instructionName: '沉淀指令');
-    expect(service.draftInstruction('ch-1'), '沉淀指令');
+    service.setDraft('ch-1', 'text');
+    service.attachInstruction(
+      'ch-1',
+      const AttachedInstruction(id: 'i-1', name: '周报', contentSnapshot: '正文'),
+    );
+    expect(service.hasDraft('ch-1'), isTrue);
     service.clearDraft('ch-1');
-    expect(service.draftInstruction('ch-1'), isNull);
+    expect(service.getDraft('ch-1'), '');
+    expect(service.attachedInstruction('ch-1'), isNull);
+    expect(service.hasDraft('ch-1'), isFalse);
   });
 
-  test('instruction marker persists across restoreFromDisk', () async {
+  test('instruction variables can be updated without losing draft text', () {
+    final service = ComposerDraftService();
+    final pill = AttachedInstruction(
+      id: 'i-2',
+      name: '带参数',
+      contentSnapshot: '审阅 {{分支名}} 并翻译成 {{目标语言:中文}}',
+      variables: InstructionVariable.initialValues(
+        '审阅 {{分支名}} 并翻译成 {{目标语言:中文}}',
+      ),
+    );
+    service.attachInstruction('ch-1', pill);
+    service.setDraft('ch-1', '补充说明');
+    service.updateInstructionVariables('ch-1', {
+      '分支名': 'main',
+      '目标语言': '中文',
+    });
+    expect(service.draftText('ch-1'), '补充说明');
+    expect(service.attachedInstruction('ch-1')?.renderContent(),
+        '审阅 main 并翻译成 中文');
+  });
+
+  test('legacy instruction marker migrates to a pill and old key is cleared',
+      () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     SharedPreferences.setMockInitialValues({
       'composer_drafts_v1': '''
-{"drafts":{"agent:a1":"执行指令「沉淀指令」：\\n内容"},"instructions":{"agent:a1":"沉淀指令"},"updatedAt":{"agent:a1":"2026-07-12T12:00:00.000Z"}}
+{"drafts":{"agent:a1":"旧草稿"},"instructions":{"agent:a1":"沉淀指令"},"updatedAt":{"agent:a1":"2026-07-12T12:00:00.000Z"}}
 ''',
     });
 
     final service = ComposerDraftService();
     await service.restoreFromDisk();
-    expect(service.getDraft('agent:a1'), '执行指令「沉淀指令」：\n内容');
-    expect(service.draftInstruction('agent:a1'), '沉淀指令');
+    expect(service.draftText('agent:a1'), '旧草稿');
+    final pill = service.attachedInstruction('agent:a1');
+    expect(pill?.name, '沉淀指令');
+    expect(pill?.legacy, isTrue);
+
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('composer_drafts_v1')!;
+    expect(raw, isNot(contains('"instructions"')));
+    expect(raw, contains('"attached_instructions"'));
+  });
+
+  test('structured pill persists across restoreFromDisk', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({});
+    final service = ComposerDraftService();
+    service.setDraft('ch-1', '补充说明');
+    service.attachInstruction(
+      'ch-1',
+      const AttachedInstruction(
+        id: 'i-3',
+        name: 'PR 评审',
+        contentSnapshot: '审 PR',
+      ),
+    );
+    await service.flush();
+
+    final restored = ComposerDraftService();
+    await restored.restoreFromDisk();
+    expect(restored.draftText('ch-1'), '补充说明');
+    expect(restored.attachedInstruction('ch-1')?.name, 'PR 评审');
+    expect(restored.attachedInstruction('ch-1')?.contentSnapshot, '审 PR');
   });
 
   test('restoreFromDisk loads persisted drafts', () async {

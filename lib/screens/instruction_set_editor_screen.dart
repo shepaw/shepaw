@@ -15,6 +15,132 @@ import '../widgets/discard_changes_scope.dart';
 import '../widgets/form_bottom_bar.dart';
 import 'jade_slip_agent_picker.dart';
 
+/// 管理页 / 编辑器共用的「历史版本」抽屉。
+///
+/// 恢复会写成新 revision，历史链不会被截断；成功后由 [onRestored] 刷新页面。
+Future<void> showInstructionHistorySheet(
+  BuildContext context, {
+  required InstructionSet item,
+  required ValueChanged<InstructionSet> onRestored,
+}) async {
+  final l10n = AppLocalizations.of(context);
+  final List<InstructionRevision> revisions;
+  try {
+    revisions = await InstructionSetService.instance.history(id: item.id);
+  } catch (error) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.common_operationFailed('$error'))),
+      );
+    }
+    return;
+  }
+  if (!context.mounted) return;
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    builder: (sheetContext) {
+      final theme = Theme.of(sheetContext);
+      return SafeArea(
+        child: Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                child: Text(
+                  l10n.instructionSet_history,
+                  style: theme.textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              if (revisions.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Center(child: Text(l10n.instructionSet_historyEmpty)),
+                )
+              else
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: revisions.length,
+                    itemBuilder: (context, index) {
+                      final revision = revisions[index];
+                      return ListTile(
+                        leading: CircleAvatar(
+                          radius: 16,
+                          child: Text(
+                            '${revision.revision}',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                        ),
+                        title: Text(
+                          '${_formatRevisionTime(revision.updatedAt)} · '
+                          '${revision.updatedBy.isEmpty ? '—' : revision.updatedBy}',
+                        ),
+                        subtitle: Text(
+                          revision.preview,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: TextButton(
+                          onPressed: () async {
+                            try {
+                              final restored = await InstructionSetService
+                                  .instance
+                                  .rollback(
+                                id: item.id,
+                                revision: revision.revision,
+                              );
+                              if (!sheetContext.mounted) return;
+                              Navigator.pop(sheetContext);
+                              onRestored(restored);
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content:
+                                        Text(l10n.instructionSet_restored),
+                                  ),
+                                );
+                              }
+                            } catch (error) {
+                              if (sheetContext.mounted) {
+                                ScaffoldMessenger.of(sheetContext).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      l10n.common_operationFailed('$error'),
+                                    ),
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                          child: Text(l10n.instructionSet_restore),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+String _formatRevisionTime(int millis) {
+  if (millis <= 0) return '';
+  final local = DateTime.fromMillisecondsSinceEpoch(millis).toLocal();
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${local.year}-${two(local.month)}-${two(local.day)} '
+      '${two(local.hour)}:${two(local.minute)}';
+}
+
 /// 指令集新建 / 编辑。
 ///
 /// [embedded] 为 true 时就地编辑（桌面主从、窄面板详情）。
@@ -31,6 +157,10 @@ class InstructionSetEditorScreen extends StatefulWidget {
 
   /// 当前聊天 Agent 的 Hub id；私有指令只有归它时才能填入当前会话。
   final String? currentAgentId;
+
+  /// 「沉淀为指令」从单条消息打开新建页时预填的名称 / 正文。
+  final String? initialName;
+  final String? initialContent;
 
   /// 编辑态挂载 / 卸载。父级用它在执行前先落盘。
   final void Function(InstructionSetEditorScreenState state,
@@ -51,6 +181,8 @@ class InstructionSetEditorScreen extends StatefulWidget {
     this.embedded = false,
     this.fillCurrentChat = false,
     this.currentAgentId,
+    this.initialName,
+    this.initialContent,
     this.onEditorReady,
     this.onPersisted,
     this.onRun,
@@ -78,6 +210,10 @@ class InstructionSetEditorScreenState
   bool _saving = false;
   bool _queued = false;
   Timer? _debounce;
+
+  /// 正在编辑的本地行 id：离线打开 v41 前的遗留行时，先让服务占位，
+  /// 避免首次上线 drain 把编辑前正文上送 / 删行（R4-3）。
+  String? _heldInstructionId;
 
   static const _autosaveDelay = Duration(milliseconds: 500);
 
@@ -130,9 +266,17 @@ class InstructionSetEditorScreenState
     super.initState();
     final item = widget.item;
     _current = item;
-    _nameController = TextEditingController(text: item?.name ?? '');
+    if (item != null) {
+      _heldInstructionId = item.id;
+      _service.beginInstructionEdit(item.id);
+    }
+    _nameController = TextEditingController(
+      text: item?.name ?? widget.initialName ?? '',
+    );
     _descController = TextEditingController(text: item?.description ?? '');
-    _contentController = TextEditingController(text: item?.content ?? '');
+    _contentController = TextEditingController(
+      text: item?.content ?? widget.initialContent ?? '',
+    );
     // 默认不指定 Agent：公共指令，所有 Agent 可见。
     _ownerId = item?.ownerAgentId ?? '';
     unawaited(_loadAgents());
@@ -149,6 +293,10 @@ class InstructionSetEditorScreenState
   void dispose() {
     _debounce?.cancel();
     widget.onEditorReady?.call(this, active: false);
+    if (_heldInstructionId != null) {
+      _service.releaseInstructionEdit(_heldInstructionId!);
+      _heldInstructionId = null;
+    }
     _nameController.dispose();
     _descController.dispose();
     _contentController.dispose();
@@ -179,8 +327,12 @@ class InstructionSetEditorScreenState
   }
 
   /// 把当前输入写入数据库。名称或正文为空时不写。
-  /// [notify] 为 true 时，空字段用提示条说明原因（主按钮按下）。
-  Future<InstructionSet?> flush({bool notify = false}) async {
+  /// [newRevision] 只由显式「保存新版本」触发；停笔自动保存保持 false，
+  /// 让 Hub 按同一编辑会话合并 revision。
+  Future<InstructionSet?> flush({
+    bool notify = false,
+    bool newRevision = false,
+  }) async {
     _debounce?.cancel();
     if (_saving) {
       _queued = true;
@@ -204,18 +356,28 @@ class InstructionSetEditorScreenState
     final desc = _descController.text.trim();
     final current = _current;
     if (current != null &&
+        !newRevision &&
         current.name == name &&
         (current.description ?? '') == desc &&
         current.content == content &&
         current.ownerAgentId == _ownerId) {
       return current;
     }
-    return _persist(name: name, content: content);
+    if (current != null) {
+      _heldInstructionId = current.id;
+      _service.beginInstructionEdit(current.id);
+    }
+    return _persist(
+      name: name,
+      content: content,
+      newRevision: newRevision,
+    );
   }
 
   Future<InstructionSet?> _persist({
     required String name,
     required String content,
+    bool newRevision = false,
   }) async {
     final l10n = AppLocalizations.of(context);
     setState(() => _saving = true);
@@ -237,6 +399,7 @@ class InstructionSetEditorScreenState
               content: content,
               ownerAgentId: _ownerId,
               ownerAgentName: ownerName,
+              newRevision: newRevision,
             );
       widget.onPersisted?.call(saved, created: created);
       if (!mounted) return saved;
@@ -253,6 +416,12 @@ class InstructionSetEditorScreenState
       );
       return null;
     } finally {
+      // flush 已把用户当前正文落盘：释放编辑占位，让服务按新正文排程上送。
+      // 释放前不 drain，编辑器就绝不会拿到旧快照被删后的 `not_found`。
+      final heldId = _heldInstructionId;
+      if (heldId != null) {
+        unawaited(_service.endInstructionEdit(heldId));
+      }
       if (_queued) {
         _queued = false;
         if (mounted && widget.embedded && _current != null) _schedule();
@@ -352,6 +521,42 @@ class InstructionSetEditorScreenState
     }
   }
 
+  /// 显式写一个新 revision；普通停笔自动保存不递增版本号。
+  Future<void> _saveNewVersion() async {
+    if (!_formKey.currentState!.validate()) return;
+    // 统一走 flush：取消停笔 debounce、复用 _saving 并发守卫。
+    final saved = await flush(notify: true, newRevision: true);
+    if (saved != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppLocalizations.of(context).common_savedStatus),
+        ),
+      );
+    }
+  }
+
+  Future<void> _showHistory() async {
+    final saved = await flush(notify: true);
+    if (saved == null || !mounted) return;
+    await showInstructionHistorySheet(
+      context,
+      item: saved,
+      onRestored: _applyRestored,
+    );
+  }
+
+  void _applyRestored(InstructionSet restored) {
+    if (!mounted) return;
+    setState(() {
+      _current = restored;
+      _nameController.text = restored.name;
+      _descController.text = restored.description ?? '';
+      _contentController.text = restored.content;
+      _ownerId = restored.ownerAgentId;
+    });
+    widget.onPersisted?.call(restored, created: false);
+  }
+
   Future<void> _run() async {
     final saved = await flush(notify: true);
     if (saved == null || !mounted) return;
@@ -420,6 +625,34 @@ class InstructionSetEditorScreenState
         appBar: AppBar(
           title:
               Text(_isEditing ? l10n.common_edit : l10n.instructionSet_create),
+          actions: [
+            if (_isEditing && _current!.isBuiltin)
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    l10n.instructionSet_builtin,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: Theme.of(context).colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            if (_isEditing)
+              IconButton(
+                tooltip: l10n.instructionSet_history,
+                icon: const Icon(Icons.history),
+                onPressed: () => unawaited(_showHistory()),
+              ),
+            if (_isEditing)
+              IconButton(
+                tooltip: l10n.instructionSet_saveNewVersion,
+                icon: const Icon(Icons.save_as_outlined),
+                onPressed: () => unawaited(_saveNewVersion()),
+              ),
+          ],
         ),
         body: Column(
           children: [
@@ -491,7 +724,35 @@ class InstructionSetEditorScreenState
                         style:
                             theme.textTheme.bodySmall?.copyWith(color: muted),
                       ),
+                    if (_isEditing && _current!.isBuiltin)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: Text(
+                          l10n.instructionSet_builtin,
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: scheme.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
                     const Spacer(),
+                    if (_isEditing) ...[
+                      IconButton(
+                        tooltip: l10n.instructionSet_history,
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(Icons.history,
+                            size: 18, color: scheme.onSurfaceVariant),
+                        onPressed: () => unawaited(_showHistory()),
+                      ),
+                      IconButton(
+                        tooltip: l10n.instructionSet_saveNewVersion,
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(Icons.save_as_outlined,
+                            size: 18, color: scheme.onSurfaceVariant),
+                        onPressed: () => unawaited(_saveNewVersion()),
+                      ),
+                    ],
                     if (widget.onRun != null)
                       FilledButton.icon(
                         onPressed: (!ready || _saving)

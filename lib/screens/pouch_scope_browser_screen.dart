@@ -2096,7 +2096,7 @@ class _PouchScopeBrowserScreenState extends State<PouchScopeBrowserScreen> {
     if (scope.isApp) {
       return switch (scope.ownerId) {
         'com.shepaw.slip' => Icons.sticky_note_2_outlined,
-        'com.shepaw.instruction' => Icons.menu_book_outlined,
+        'com.shepaw.instruction' => Icons.playlist_add_check_outlined,
         'com.shepaw.skill' => Icons.auto_awesome_outlined,
         'com.shepaw.flow' => Icons.account_tree_outlined,
         _ => Icons.apps_outlined,

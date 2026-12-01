@@ -11,6 +11,7 @@ import '../../service_locator.dart';
 import '../../services/app_lifecycle_service.dart';
 import '../../services/chat_service.dart';
 import '../../services/cli_execution_gate.dart';
+import '../../services/instruction_set_service.dart';
 import '../../services/local_database_service.dart';
 import '../../services/noise_identity.dart';
 import '../../services/serial_task_queue.dart';
@@ -1143,6 +1144,8 @@ class HubEventClient {
         await _onSessionSwitch(event);
       case 'group.session.changed':
         await _onGroupSessionChanged(peerId, event);
+      case 'instructions.changed':
+        InstructionSetService.instance.applyRemoteChange(event.data);
       case 'agents.changed':
       case 'groups.changed':
         if (!_notices.isClosed) {

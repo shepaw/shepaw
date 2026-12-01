@@ -3751,6 +3751,31 @@
   "chat_instructionOthers": "其他指令",
   "chat_instructionPublic": "公共指令",
   "chat_instructionLoadFailed": "指令加载失败，请重试",
+  "chat_instructionBodyNotCached": "指令正文未缓存，请联网后再试",
+  "instructionSet_permissionDenied": "只读：当前设备无权管理指令集",
+  "instructionSet_syncFailed": "离线修改尚未上传：{error}",
+  "@instructionSet_syncFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "chat_instructionManage": "管理全部指令",
+  "chat_instructionGroup": "指令",
+  "chat_instructionPillHint": "补充说明…",
+  "chat_instructionVariablesRequired": "请先填写指令变量",
+  "instructionSet_builtin": "内置",
+  "instructionSet_history": "历史版本",
+  "instructionSet_historyEmpty": "暂无历史版本",
+  "instructionSet_restore": "恢复此版本",
+  "instructionSet_restored": "已恢复版本",
+  "instructionSet_saveNewVersion": "保存新版本",
+  "instructionSet_copyContent": "复制正文",
+  "instructionSet_editOriginal": "编辑原指令",
+  "instructionSet_distill": "沉淀为指令",
+  "instructionSet_expandInstruction": "展开指令正文",
+  "instructionSet_collapseInstruction": "收起指令正文",
   "storage_settingsEntrySub": "用量、回收站、快照与恢复",
   "instructionSet_nameLabel": "指令名称",
   "instructionSet_descLabel": "指令描述（可选）",

@@ -14,6 +14,8 @@ import 'services/message_collapse_preference.dart';
 import 'services/miniapp/miniapp_install_service.dart';
 import 'services/miniapp/miniapp_session_factory.dart';
 import 'services/composer_draft_service.dart';
+import 'services/instruction_command_client.dart';
+import 'services/instruction_set_service.dart';
 import 'services/session/last_activated_session_store.dart';
 import 'services/update_notification_service.dart';
 import 'services/update_secure_download.dart';
@@ -74,6 +76,12 @@ void setupServiceLocator() {
   );
   getIt.registerLazySingleton<ComposerDraftService>(
     () => ComposerDraftService(),
+  );
+  getIt.registerLazySingleton<InstructionCommandClient>(
+    () => InstructionCommandClient.instance,
+  );
+  getIt.registerLazySingleton<InstructionSetService>(
+    () => InstructionSetService.instance,
   );
   // 「对话入口」回到最近一次人工点开的会话。与 channels.updated_at 分开存，
   // 不参与会话列表排序，也不被主机同步覆写。

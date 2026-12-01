@@ -6317,6 +6317,62 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chat_instructionLoadFailed => '指令加载失败，请重试';
 
   @override
+  String get chat_instructionBodyNotCached => '指令正文未缓存，请联网后再试';
+
+  @override
+  String get instructionSet_permissionDenied => '只读：当前设备无权管理指令集';
+
+  @override
+  String instructionSet_syncFailed(String error) {
+    return '离线修改尚未上传：$error';
+  }
+
+  @override
+  String get chat_instructionManage => '管理全部指令';
+
+  @override
+  String get chat_instructionGroup => '指令';
+
+  @override
+  String get chat_instructionPillHint => '补充说明…';
+
+  @override
+  String get chat_instructionVariablesRequired => '请先填写指令变量';
+
+  @override
+  String get instructionSet_builtin => '内置';
+
+  @override
+  String get instructionSet_history => '历史版本';
+
+  @override
+  String get instructionSet_historyEmpty => '暂无历史版本';
+
+  @override
+  String get instructionSet_restore => '恢复此版本';
+
+  @override
+  String get instructionSet_restored => '已恢复版本';
+
+  @override
+  String get instructionSet_saveNewVersion => '保存新版本';
+
+  @override
+  String get instructionSet_copyContent => '复制正文';
+
+  @override
+  String get instructionSet_editOriginal => '编辑原指令';
+
+  @override
+  String get instructionSet_distill => '沉淀为指令';
+
+  @override
+  String get instructionSet_expandInstruction => '展开指令正文';
+
+  @override
+  String get instructionSet_collapseInstruction => '收起指令正文';
+
+  @override
   String get storage_settingsEntrySub => '用量、回收站、快照与恢复';
 
   @override

@@ -868,6 +868,11 @@ class PeerConnectionManager {
         ? (deadline ??
             DateTime.now().add(waitForReconnect ?? Duration.zero))
         : null;
+    // 调用方给的绝对截止线在进入 sendControl 前就已过期时，连首次发送都不要
+    // 尝试：上层已经放弃这一帧，补发只会造成重复控制帧。
+    if (waitDeadline != null && !waitDeadline.isAfter(DateTime.now())) {
+      return false;
+    }
     // 用户主动发消息时先确认连接真的通：半开连接上 sink.add 会静默成功，
     // 帧其实到不了对端（切网 / NAT 超时后最常见）。不探活的话消息看起来
     // 发出去了，实际要等 120s 活性超时才会发现。
@@ -876,9 +881,9 @@ class PeerConnectionManager {
       canSendNow = await _canSendNow(peerId);
       // 探活期间用户可能已经点了停止。
       if (abortWhen?.call() ?? false) return false;
-      // 不做「预算已耗尽就提前返回」：waitForReconnect 比探活还短时，
-      // 那会把首次 _trySendControl 也一起跳过，登录/凭据续期帧直接丢失。
-      // 截止线由下面的重试循环统一裁决，首次发送始终值得尝试一次。
+      // 只有「探活期间才耗尽预算」仍保留首次 _trySendControl：
+      // waitForReconnect 比探活还短时，登录 / 凭据续期帧不能直接丢掉；
+      // 后续重试循环再按截止线统一裁决。
     }
     if (canSendNow &&
         await _trySendControl(

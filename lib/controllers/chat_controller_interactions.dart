@@ -222,7 +222,7 @@ mixin _InteractionOps on _ChatControllerBase {
     Message message,
     String approvalId,
     Map<String, dynamic> values, {
-    String? instructionName,
+    Object? instructionName,
   }) async {
     final formMeta = message.metadata?['form'];
     final peerForm = formMeta is Map ? formMeta['peer_form'] : null;
@@ -1094,7 +1094,7 @@ mixin _InteractionOps on _ChatControllerBase {
     String formId,
     Map<String, dynamic> values,
     String summary, {
-    String? instructionName,
+    Object? instructionName,
   }) async {
     final formMeta = originalMessage.metadata?['form'];
     final peerForm = formMeta is Map ? formMeta['peer_form'] : null;

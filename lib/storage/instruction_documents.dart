@@ -14,6 +14,9 @@ import 'store_protocol.dart';
 /// - 元数据与当前快照：`records(collection = "instructions", record_id = <id>)`
 ///   （带二级索引字段 `name`，1 次 RPC 列出全部指令）；
 /// - 历史修订正文：`data/instructions/<id>/revisions/<n>/INSTRUCTION.md`。
+///
+/// 在线写路径已收敛到 Hub Command Bus：这里的 create/update/delete 只作为
+/// 离线 / 兼容工具保留，App 在线态绝不直接写 record / revision / access_rules。
 class InstructionDocuments {
   InstructionDocuments(this._store);
 
@@ -371,10 +374,6 @@ class InstructionDocuments {
         ? (meta['id'] as String).trim()
         : rec.recordId;
     final revision = _revisionOfRecord(rec);
-    final visibilityVersion =
-        (meta['visibility_version'] as num?)?.toInt() ?? 0;
-    final explicit =
-        visibilityVersion >= InstructionSet.currentVisibilityVersion;
     var content = '';
     if (includeContent) {
       final body = await _store.read(
@@ -382,20 +381,18 @@ class InstructionDocuments {
         revisionPath(id, revision),
       );
       content = body == null ? '' : utf8.decode(body).trim();
+      // Rust 旧记录曾把完整正文内联进 meta；revision 文件缺失时仍能读。
+      if (content.isEmpty) content = meta['content']?.toString() ?? '';
     }
-    return InstructionSet(
-      id: id,
-      name: name,
-      description: _clean(meta['description'] as String?),
-      content: content,
-      ownerAgentId:
-          explicit ? ((meta['owner_agent_id'] as String?)?.trim() ?? '') : '',
-      ownerAgentName:
-          explicit ? ((meta['owner_agent_name'] as String?) ?? '') : '',
-      visibilityVersion: visibilityVersion,
-      createdAt: (meta['created_at'] as num?)?.toInt() ?? rec.createdMs,
-      updatedAt: (meta['updated_at'] as num?)?.toInt() ?? rec.updatedMs,
-    );
+    return InstructionSet.fromHubJson(<String, dynamic>{
+      ...meta,
+      'id': id,
+      'name': name,
+      'content': content,
+      'current': revision,
+      'created_at': meta['created_at'] ?? rec.createdMs,
+      'updated_at': meta['updated_at'] ?? rec.updatedMs,
+    });
   }
 
   int _revisionOfRecord(PouchRecord rec) {

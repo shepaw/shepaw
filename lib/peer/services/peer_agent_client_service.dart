@@ -31,6 +31,7 @@ import '../../services/chat_service.dart';
 import '../../services/app_lifecycle_service.dart';
 import '../../services/local_database_service.dart';
 import '../../services/local_file_storage_service.dart';
+import '../../services/instruction_command_client.dart';
 import '../../services/logger_service.dart';
 import '../../services/messaging/host_attachment_sync.dart';
 import '../../services/messaging/message_implicit_prompt.dart';
@@ -4934,6 +4935,9 @@ class PeerAgentClientService {
         break;
       case 'cmd.invoke':
         unawaited(_onCmdInvoke(event.peerId, event.data));
+        break;
+      case 'cmd.result':
+        InstructionCommandClient.instance.handleResult(event.data);
         break;
       case 'approval.req':
       case 'approval.closed':

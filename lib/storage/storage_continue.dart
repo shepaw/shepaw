@@ -105,6 +105,12 @@ Future<List<StorageContinueItem>> loadStorageContinueItems({
       sha256: item.sha256,
     ));
   }
+  final builtinPaths = <String>{};
+  try {
+    for (final item in await InstructionSetService.instance.list()) {
+      if (item.isDistill) builtinPaths.add(item.relPath);
+    }
+  } catch (_) {}
   if (includeDedicatedRecords) {
     await _overlayInstructions(all);
     await _overlaySlips(all);
@@ -114,7 +120,7 @@ Future<List<StorageContinueItem>> loadStorageContinueItems({
   all.removeWhere(
     (item) =>
         item.space == StoreSpace.instructions &&
-        item.displayTitle == InstructionSetService.systemInstructionName,
+        builtinPaths.contains(item.path),
   );
   all.sort((a, b) => b.mtimeMs.compareTo(a.mtimeMs));
   if (all.length > limit) return all.sublist(0, limit);
@@ -164,7 +170,7 @@ Future<void> _overlayInstructions(List<StorageContinueItem> all) async {
         if (f.space == StoreSpace.instructions) f.path,
     };
     for (final item in items) {
-      if (item.name == InstructionSetService.systemInstructionName) continue;
+      if (item.isDistill) continue;
       if (existing.contains(item.relPath)) continue;
       all.add(StorageContinueItem(
         space: StoreSpace.instructions,

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
+import '../models/instruction_message.dart';
 import '../models/instruction_set.dart';
 import '../peer/services/peer_agent_ids.dart';
 import '../service_locator.dart';
@@ -70,8 +71,16 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
 
   /// 同一次打开详情时保持不变，避免首次自动保存把编辑器拆掉。
   int _detailToken = 0;
+  int _loadToken = 0;
   String? _hoveredId;
   InstructionSetEditorScreenState? _editor;
+
+  /// 正在补正文的 id（只有这时才转圈）与补正文失败的 id（给错误态 + 重试）。
+  final Set<String> _hydratingIds = <String>{};
+  final Set<String> _hydrationFailedIds = <String>{};
+  final Set<String> _bodyNotCachedIds = <String>{};
+  final Map<String, int> _hydrationRequests = <String, int>{};
+  String? _lastStatusMessage;
 
   bool get _fillCurrent {
     final id = widget.channelId;
@@ -95,48 +104,191 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
     final initial = widget.initialInstructionId;
     if (initial != null && initial.isNotEmpty) _selectedId = initial;
     _creating = widget.startCreating;
-    unawaited(_load());
+    _service.addListener(_onServiceChanged);
+    unawaited(_load().catchError((_) {}));
   }
 
   @override
   void dispose() {
+    _service.removeListener(_onServiceChanged);
     _search.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
-    final items = await _service.list();
-    final agents = await _db.getAllRemoteAgents();
-    final currentAgent = widget.agentId?.trim() ?? '';
-    final currentHubId = currentAgent.isEmpty
-        ? ''
-        : await _service.canonicalAgentId(currentAgent);
+  void _onServiceChanged() {
+    if (mounted) unawaited(_load().catchError((_) {}));
+  }
 
-    final names = <String, String>{};
-    for (final agent in agents) {
-      names[agent.id] = agent.name;
-      // 指令里存 Hub id；名册卡片行 id 与它不是同一个值。
-      names[hubAgentIdOf(agent)] = agent.name;
-    }
-    for (final item in items) {
-      if (item.ownerAgentId.trim().isEmpty) continue;
-      if (item.ownerAgentName.isNotEmpty) {
-        names[item.ownerAgentId] = item.ownerAgentName;
-      } else if (!names.containsKey(item.ownerAgentId)) {
-        names[item.ownerAgentId] = item.ownerAgentId;
-      }
-    }
+  List<String> _statusLines(AppLocalizations l10n) {
+    final drainError = _service.lastDrainError;
+    final commandError = _service.lastCommandError;
+    return <String>[
+      if (_service.readOnly) l10n.instructionSet_permissionDenied,
+      if (drainError != null)
+        l10n.instructionSet_syncFailed(drainError.toString()),
+      if (drainError == null &&
+          commandError != null &&
+          !_service.readOnly)
+        l10n.instructionSet_saveFailed(commandError.toString()),
+    ];
+  }
 
+  void _showServiceStatusIfNeeded() {
     if (!mounted) return;
-    setState(() {
-      _items = items;
-      _currentAgentHubId = currentHubId;
-      _ownerNames.addAll(names);
-      if (!_creating &&
-          _selectedId != null &&
-          items.every((s) => s.id != _selectedId)) {
-        _selectedId = null;
+    final lines = _statusLines(_l10n);
+    if (lines.isEmpty) {
+      _lastStatusMessage = null;
+      return;
+    }
+    final message = lines.join('\n');
+    if (message == _lastStatusMessage) return;
+    _lastStatusMessage = message;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<void> _retrySync() async {
+    try {
+      // 显式重试：清掉权限门 pause 与行级退避，立刻把所有待上送行再试一次。
+      await _service.drainPending(force: true);
+    } catch (_) {
+      // 错误已由服务记进 lastDrainError / lastCommandError，状态条会展示。
+    }
+    if (!mounted) return;
+    await _load().catchError((_) {});
+  }
+
+  Widget? _buildStatusBanner(AppLocalizations l10n) {
+    final lines = _statusLines(l10n);
+    if (lines.isEmpty) return null;
+    return Material(
+      color: Theme.of(context).colorScheme.errorContainer,
+      child: SafeArea(
+        bottom: false,
+        child: ListTile(
+          dense: true,
+          leading: const Icon(Icons.warning_amber_outlined),
+          title: Text(
+            lines.join('\n'),
+            style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer),
+          ),
+          trailing: const Icon(Icons.refresh),
+          onTap: () => unawaited(_retrySync()),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _load() async {
+    final token = ++_loadToken;
+    try {
+      final items = await _service.list();
+      final agents = await _db.getAllRemoteAgents();
+      final currentAgent = widget.agentId?.trim() ?? '';
+      final currentHubId = currentAgent.isEmpty
+          ? ''
+          : await _service.canonicalAgentId(currentAgent);
+
+      final names = <String, String>{};
+      for (final agent in agents) {
+        names[agent.id] = agent.name;
+        // 指令里存 Hub id；名册卡片行 id 与它不是同一个值。
+        names[hubAgentIdOf(agent)] = agent.name;
       }
+      for (final item in items) {
+        if (item.ownerAgentId.trim().isEmpty) continue;
+        if (item.ownerAgentName.isNotEmpty) {
+          names[item.ownerAgentId] = item.ownerAgentName;
+        } else if (!names.containsKey(item.ownerAgentId)) {
+          names[item.ownerAgentId] = item.ownerAgentId;
+        }
+      }
+
+      if (!mounted || token != _loadToken) return;
+      setState(() {
+        _items = items;
+        _currentAgentHubId = currentHubId;
+        _ownerNames.addAll(names);
+        if (!_creating &&
+            _selectedId != null &&
+            items.every((s) => s.id != _selectedId)) {
+          _selectedId = null;
+        }
+      });
+      _showServiceStatusIfNeeded();
+      final selectedId = _selectedId;
+      if (!_creating && selectedId != null) {
+        final selected =
+            items.where((item) => item.id == selectedId).firstOrNull;
+        if (selected != null &&
+            selected.content.isEmpty &&
+            !_hydrationFailedIds.contains(selectedId)) {
+          unawaited(_hydrateSelected(selectedId, token: token));
+        }
+      }
+    } catch (error) {
+      if (!mounted || token != _loadToken) return;
+      final lines = <String>[..._statusLines(_l10n), error.toString()];
+      final message = lines.join('\n');
+      if (message == _lastStatusMessage) return;
+      _lastStatusMessage = message;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+    }
+  }
+
+  /// Hub `instructions.list` 不返回正文；打开详情 / 执行前按 id 单独取一次。
+  /// [token] 防止慢回包覆写新列表；失败或正文为空不再无限转圈。
+  Future<void> _hydrateSelected(String id, {required int token}) async {
+    if (!mounted || token != _loadToken) return;
+    final request = (_hydrationRequests[id] ?? 0) + 1;
+    _hydrationRequests[id] = request;
+    setState(() {
+      _hydratingIds.add(id);
+      _hydrationFailedIds.remove(id);
+      _bodyNotCachedIds.remove(id);
+    });
+    InstructionSet? full;
+    try {
+      full = await _service.getById(id);
+    } catch (_) {}
+    if (!mounted) {
+      _hydratingIds.remove(id);
+      _hydrationRequests.remove(id);
+      return;
+    }
+    // changed 事件已开启新一轮补水时，旧请求只负责清掉自己的 spinner，
+    // 绝不覆写新列表，也绝不永久留在 _hydratingIds 里转圈。
+    if (_hydrationRequests[id] != request) return;
+    _hydrationRequests.remove(id);
+    final stale = token != _loadToken;
+    final notCached =
+        full != null && full.cached && full.content.trim().isEmpty;
+    setState(() {
+      _hydratingIds.remove(id);
+      if (stale) {
+        _hydrationFailedIds.remove(id);
+        _bodyNotCachedIds.remove(id);
+        return;
+      }
+      if (full != null && full.content.isNotEmpty) {
+        _hydrationFailedIds.remove(id);
+        _bodyNotCachedIds.remove(id);
+      } else {
+        _hydrationFailedIds.add(id);
+        if (notCached) {
+          _bodyNotCachedIds.add(id);
+        } else {
+          _bodyNotCachedIds.remove(id);
+        }
+      }
+      _items = _items?.map((item) {
+        if (item.id != id) return item;
+        if (full != null) return full;
+        return item.copyWith(content: item.bodyPreview ?? '');
+      }).toList();
     });
   }
 
@@ -154,9 +306,13 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
   bool _matches(InstructionSet item) {
     final q = _search.text.trim().toLowerCase();
     if (q.isEmpty) return true;
+    // Hub `list` 不返回 content；正文搜索用 body_preview，离线行才退回 content。
+    final body = item.bodyPreview?.trim().isNotEmpty == true
+        ? item.bodyPreview!
+        : item.content;
     return item.name.toLowerCase().contains(q) ||
         (item.description ?? '').toLowerCase().contains(q) ||
-        item.content.toLowerCase().contains(q);
+        body.toLowerCase().contains(q);
   }
 
   Future<void> _startCreate() async {
@@ -177,7 +333,11 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
       _detailToken++;
       _creating = false;
       _selectedId = item.id;
+      _hydrationFailedIds.remove(item.id);
     });
+    if (item.content.isEmpty) {
+      unawaited(_hydrateSelected(item.id, token: _loadToken));
+    }
   }
 
   Future<void> _closeDetail() async {
@@ -239,6 +399,30 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
     );
   }
 
+  Future<void> _showHistory(InstructionSet item) async {
+    var latest = item;
+    if (_editor != null && item.id == _selectedId) {
+      final saved = await _editor!.flush(notify: true);
+      if (saved == null || !mounted) return;
+      latest = saved;
+    }
+    await showInstructionHistorySheet(
+      context,
+      item: latest,
+      onRestored: _onRestored,
+    );
+  }
+
+  void _onRestored(InstructionSet restored) {
+    if (!mounted) return;
+    setState(() {
+      final rest = _items?.where((e) => e.id != restored.id).toList() ?? [];
+      _items = [restored, ...rest];
+      // 让内嵌编辑器按恢复后的正文重建，避免旧控制器继续显示旧版本。
+      _detailToken++;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = _l10n;
@@ -250,6 +434,32 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
         final selected = _selectedItem(items);
         final showingNarrowDetail = !wide && (_creating || selected != null);
         final hideOuterAppBar = widget.embedded && wide;
+        final banner = _buildStatusBanner(l10n);
+        final content = items == null
+            ? const Center(child: CircularProgressIndicator())
+            : wide
+                ? Row(
+                    children: [
+                      SizedBox(
+                        width: 300,
+                        child: _buildListPane(
+                          l10n,
+                          items,
+                          wide: true,
+                          showHeader: hideOuterAppBar,
+                        ),
+                      ),
+                      VerticalDivider(
+                        width: 1,
+                        color: Theme.of(context).colorScheme.outlineVariant,
+                      ),
+                      Expanded(child: _buildDetail(l10n, selected)),
+                    ],
+                  )
+                : showingNarrowDetail
+                    ? _buildDetail(l10n, selected)
+                    : _buildListPane(l10n, items,
+                        wide: false, showHeader: false);
         return Scaffold(
           appBar: hideOuterAppBar
               ? null
@@ -266,6 +476,12 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
                       ? BackButton(onPressed: () => unawaited(_closeDetail()))
                       : null,
                   actions: [
+                    if (selected != null)
+                      IconButton(
+                        tooltip: l10n.instructionSet_history,
+                        icon: const Icon(Icons.history),
+                        onPressed: () => unawaited(_showHistory(selected)),
+                      ),
                     if (!showingNarrowDetail)
                       IconButton(
                         tooltip: l10n.instructionSet_create,
@@ -274,31 +490,13 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
                       ),
                   ],
                 ),
-          body: items == null
-              ? const Center(child: CircularProgressIndicator())
-              : wide
-                  ? Row(
-                      children: [
-                        SizedBox(
-                          width: 300,
-                          child: _buildListPane(
-                            l10n,
-                            items,
-                            wide: true,
-                            showHeader: hideOuterAppBar,
-                          ),
-                        ),
-                        VerticalDivider(
-                          width: 1,
-                          color: Theme.of(context).colorScheme.outlineVariant,
-                        ),
-                        Expanded(child: _buildDetail(l10n, selected)),
-                      ],
-                    )
-                  : showingNarrowDetail
-                      ? _buildDetail(l10n, selected)
-                      : _buildListPane(l10n, items,
-                          wide: false, showHeader: false),
+          body: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (banner != null) banner,
+              Expanded(child: content),
+            ],
+          ),
         );
       },
     );
@@ -313,6 +511,55 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
   }
 
   Widget _buildDetail(AppLocalizations l10n, InstructionSet? selected) {
+    final editor = InstructionSetEditorScreen(
+      key: ValueKey('instruction-detail-$_detailToken'),
+      item: _creating ? null : selected,
+      embedded: true,
+      fillCurrentChat: _fillCurrent,
+      currentAgentId: _currentAgentHubId.isEmpty ? null : _currentAgentHubId,
+      onEditorReady: _setEditor,
+      onPersisted: _onPersisted,
+      onRun: _runInstruction,
+      onDeleted: (item) => unawaited(_onDeleted(item)),
+    );
+    // 失败 / 未缓存态必须先于 spinner：changed 事件期间旧请求早退时，
+    // 不能因为 _hydratingIds 残留而永久转圈。
+    if (!_creating &&
+        selected != null &&
+        _hydrationFailedIds.contains(selected.id)) {
+      final notCached = _bodyNotCachedIds.contains(selected.id);
+      final scheme = Theme.of(context).colorScheme;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Material(
+            color: notCached ? scheme.surfaceContainerHighest : scheme.errorContainer,
+            child: ListTile(
+              dense: true,
+              leading: Icon(notCached ? Icons.info_outline : Icons.error_outline),
+              title: Text(notCached
+                  ? l10n.chat_instructionBodyNotCached
+                  : l10n.chat_instructionLoadFailed),
+              trailing: IconButton(
+                tooltip: l10n.common_retry,
+                icon: const Icon(Icons.refresh),
+                onPressed: () => unawaited(
+                  _hydrateSelected(selected.id, token: _loadToken),
+                ),
+              ),
+            ),
+          ),
+          Expanded(child: editor),
+        ],
+      );
+    }
+    if (!_creating &&
+        selected != null &&
+        selected.content.isEmpty &&
+        _hydratingIds.contains(selected.id)) {
+      // Hub `list` 是轻量摘要；只在补正文的请求还在飞的时候转圈。
+      return const Center(child: CircularProgressIndicator());
+    }
     if (!_creating && selected == null) {
       final scheme = Theme.of(context).colorScheme;
       return Center(
@@ -332,17 +579,7 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
         ),
       );
     }
-    return InstructionSetEditorScreen(
-      key: ValueKey('instruction-detail-$_detailToken'),
-      item: _creating ? null : selected,
-      embedded: true,
-      fillCurrentChat: _fillCurrent,
-      currentAgentId: _currentAgentHubId.isEmpty ? null : _currentAgentHubId,
-      onEditorReady: _setEditor,
-      onPersisted: _onPersisted,
-      onRun: _runInstruction,
-      onDeleted: (item) => unawaited(_onDeleted(item)),
-    );
+    return editor;
   }
 
   Widget _buildListPane(
@@ -447,6 +684,7 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
                     final item = entries[index].$2!;
                     return _InstructionRow(
                       item: item,
+                      badge: item.isBuiltin ? l10n.instructionSet_builtin : null,
                       subtitle: item.description?.trim().isNotEmpty == true
                           ? item.description!.trim()
                           : null,
@@ -512,9 +750,24 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
     const userId = LocalUserIdentity.id;
     // 公共指令没有指定 Agent：当前会话可直接执行，没有会话时交给惜宝。
     final ownerId = item.isPublic ? SheService.sheId : item.ownerAgentId;
-    // 内置「沉淀指令」的产出是一条指令，正文指向指令集。
-    // 其余指令直接执行正文，不再另建玉简跟踪。
-    final tracked = InstructionSetService.runPromptFor(item);
+    // Hub `list` 只给摘要；挂胶囊前按 id 取完整正文快照。
+    InstructionSet fullItem = item;
+    try {
+      fullItem = await _service.getById(item.id) ?? item;
+    } catch (_) {}
+    if (!mounted) return;
+    if (fullItem.content.trim().isEmpty) {
+      // 离线读到空正文 cached 行时绝不挂空胶囊 / 发空消息。
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(fullItem.cached
+              ? l10n.chat_instructionBodyNotCached
+              : l10n.chat_instructionLoadFailed),
+        ),
+      );
+      return;
+    }
+    final pill = _pillFor(fullItem);
 
     final currentChannelId = widget.channelId;
     // 只有公共指令和「属于当前 Agent 的私有指令」能填进当前会话。
@@ -522,12 +775,12 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
     if (currentChannelId != null &&
         currentChannelId.isNotEmpty &&
         _canFillCurrent(item)) {
-      getIt<ComposerDraftService>().setDraft(
+      // 统一挂胶囊：不把长正文灌进输入框，也不覆盖已有草稿 / 附件 / 引用。
+      getIt<ComposerDraftService>().attachInstruction(
         currentChannelId,
-        tracked,
+        pill,
         agentId: widget.agentId,
         groupFamilyId: widget.groupFamilyId,
-        instructionName: item.name,
       );
       if (mounted) Navigator.pop(context);
       return;
@@ -552,11 +805,10 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
       ownerAvatar = agent?.avatar;
     }
 
-    getIt<ComposerDraftService>().setDraft(
+    getIt<ComposerDraftService>().attachInstruction(
       channelId,
-      tracked,
+      pill,
       agentId: localOwnerId,
-      instructionName: item.name,
     );
 
     await ChatNavigationService.instance.openChannel(
@@ -566,12 +818,23 @@ class _InstructionSetScreenState extends State<InstructionSetScreen> {
       agentAvatar: ownerAvatar,
     );
   }
+
+  AttachedInstruction _pillFor(InstructionSet item) => AttachedInstruction(
+        id: item.id,
+        name: item.name,
+        contentSnapshot: item.content,
+        revision: item.current,
+        builtinId: item.builtinId,
+        sendOnSelect: item.shouldSendOnSelect,
+        variables: InstructionVariable.initialValues(item.content),
+      );
 }
 
 class _InstructionRow extends StatelessWidget {
   const _InstructionRow({
     required this.item,
     required this.subtitle,
+    this.badge,
     required this.selected,
     required this.showRun,
     required this.runLabel,
@@ -582,6 +845,7 @@ class _InstructionRow extends StatelessWidget {
 
   final InstructionSet item;
   final String? subtitle;
+  final String? badge;
   final bool selected;
   final bool showRun;
   final String runLabel;
@@ -623,13 +887,30 @@ class _InstructionRow extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          item.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyLarge?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                item.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodyLarge?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            if (badge != null) ...[
+                              const SizedBox(width: 4),
+                              Text(
+                                badge!,
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: scheme.primary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                         if (subtitle != null) ...[
                           const SizedBox(height: 2),

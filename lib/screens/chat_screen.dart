@@ -63,12 +63,14 @@ import 'agent_detail/agent_edit_screen.dart';
 import 'group_detail_screen.dart';
 import 'group_member_detail_screen.dart';
 import 'storage_directory_opener.dart';
+import '../models/instruction_message.dart';
 import '../services/logger_service.dart';
 import '../services/session/activated_session_recorder.dart';
 import '../services/error_handler_service.dart';
 import '../services/she_service.dart';
 import 'channel_trace_screen.dart';
 import 'group_task_list_screen.dart';
+import 'instruction_set_editor_screen.dart';
 import 'instruction_set_screen.dart';
 import '../services/instruction_set_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -178,6 +180,9 @@ class _ChatScreenState extends State<ChatScreen>
   final _itemPositionsListener = ItemPositionsListener.create();
   final _textFieldFocusNode = FocusNode();
   final _chatInputKey = GlobalKey<ChatInputAreaState>();
+
+  /// 当前会话的指令胶囊。真值在 [ComposerDraftService]，这里只驱动 UI。
+  AttachedInstruction? _attachedInstruction;
 
   // Voice recording (UI-bound)
   late AudioRecordingService _audioRecordingService;
@@ -888,11 +893,12 @@ class _ChatScreenState extends State<ChatScreen>
     if (key == null) return;
     _lastDraftKey = key;
     final service = getIt<ComposerDraftService>();
+    _attachedInstruction = service.attachedInstruction(key);
     var draft = service.getDraft(key);
     // Channel may not have been resolved on the previous leave; fall back to
-    // the agent-scoped draft and migrate it forward.
+    // the agent-scoped draft / instruction pill and migrate it forward.
     final agentId = widget.agentId;
-    if (draft.isEmpty &&
+    if ((draft.isEmpty || _attachedInstruction == null) &&
         agentId != null &&
         agentId.isNotEmpty &&
         key != ComposerDraftService.agentListKey(agentId)) {
@@ -900,15 +906,19 @@ class _ChatScreenState extends State<ChatScreen>
       // 别名已经挂在另一条会话上时，那是没发出去的草稿，不能灌进当前会话。
       if (!service.listAliasMirrorsAnotherChannel(agentKey, channelId: key)) {
         draft = service.getDraft(agentKey);
-        if (draft.isNotEmpty) {
+        final aliasPill = service.attachedInstruction(agentKey);
+        if (draft.isNotEmpty || aliasPill != null) {
           service.migrate(fromKey: agentKey, toKey: key);
+          _attachedInstruction = service.attachedInstruction(key);
           // Keep list alias so the conversation list can still find it.
-          service.setDraft(
-            key,
-            draft,
-            agentId: agentId,
-            groupFamilyId: _composerGroupFamilyId(),
-          );
+          if (draft.isNotEmpty) {
+            service.setDraft(
+              key,
+              draft,
+              agentId: agentId,
+              groupFamilyId: _composerGroupFamilyId(),
+            );
+          }
         }
       }
     }
@@ -969,6 +979,11 @@ class _ChatScreenState extends State<ChatScreen>
           fromKey: ComposerDraftService.agentListKey(agentId),
           toKey: channelId,
         );
+      }
+      final nextPill = service.attachedInstruction(channelId);
+      if (!identical(nextPill, _attachedInstruction)) {
+        _attachedInstruction = nextPill;
+        if (mounted) setState(() {});
       }
       if (_messageController.text.isEmpty) {
         final draft = service.getDraft(channelId);
@@ -1736,19 +1751,176 @@ class _ChatScreenState extends State<ChatScreen>
     }
   }
 
-  /// 输入框里选中一条指令：直接发送，不再经过输入框。
-  ///
-  /// 指令内容已经在菜单里确认过，点击即执行；输入框里现有草稿和待发附件
-  /// 保持原样，不参与这次发送。
+  /// 输入框里选中一条指令：普通指令挂胶囊；`send_on_select=true` 才点选即发。
+  /// 两种情况都不覆盖已有草稿 / 附件 / 引用回复。
   void _onInstructionPicked(InstructionSet item) {
+    final pill = _attachedFromInstruction(item);
+    if (item.shouldSendOnSelect && pill.missingVariables.isEmpty) {
+      _sendInstructionImmediately(pill);
+    } else {
+      _attachInstruction(item, pill: pill);
+    }
+  }
+
+  AttachedInstruction _attachedFromInstruction(InstructionSet item) =>
+      AttachedInstruction(
+        id: item.id,
+        name: item.name,
+        contentSnapshot: item.content,
+        revision: item.current,
+        builtinId: item.builtinId,
+        sendOnSelect: item.shouldSendOnSelect,
+        variables: InstructionVariable.initialValues(item.content),
+      );
+
+  void _attachInstruction(
+    InstructionSet item, {
+    AttachedInstruction? pill,
+  }) {
+    final key = _composerDraftKey();
+    if (key == null) return;
+    final attached = pill ?? _attachedFromInstruction(item);
+    getIt<ComposerDraftService>().attachInstruction(
+      key,
+      attached,
+      agentId: widget.agentId,
+      groupFamilyId: _composerGroupFamilyId(),
+    );
+    if (mounted) setState(() => _attachedInstruction = attached);
+  }
+
+  void _removeAttachedInstruction() {
+    final key = _composerDraftKey();
+    if (key == null) return;
+    getIt<ComposerDraftService>().removeAttachedInstruction(
+      key,
+      agentId: widget.agentId,
+      groupFamilyId: _composerGroupFamilyId(),
+    );
+    if (mounted) setState(() => _attachedInstruction = null);
+  }
+
+  void _updateAttachedInstructionVariables(Map<String, String> variables) {
+    final key = _composerDraftKey();
+    if (key == null) return;
+    final service = getIt<ComposerDraftService>();
+    service.updateInstructionVariables(
+      key,
+      variables,
+      agentId: widget.agentId,
+      groupFamilyId: _composerGroupFamilyId(),
+    );
+    if (mounted) {
+      setState(() => _attachedInstruction = service.attachedInstruction(key));
+    }
+  }
+
+  void _sendInstructionImmediately(AttachedInstruction pill) {
+    final content = InstructionSetService.runPromptForContent(
+      pill.renderContent(),
+      isBuiltin: pill.isDistill,
+    );
     _controller.sendMessage(
-      content: InstructionSetService.runPromptFor(item),
-      instructionName: item.name,
+      content: content,
+      instructionName: pill.toMessageMetadata(
+        userNote: '',
+        deliveredContent: pill.legacy ? '' : content,
+      ),
       pendingAttachments: <PendingAttachment>[],
       clearMessageController: () {},
       mentions: const [],
       preserveReplyState: true,
     );
+  }
+
+  String _instructionSendContent(AttachedInstruction pill, String note) {
+    if (pill.legacy || pill.contentSnapshot.trim().isEmpty) return note;
+    final prompt = InstructionSetService.runPromptForContent(
+      pill.renderContent(),
+      isBuiltin: pill.isDistill,
+    );
+    return note.isEmpty ? prompt : '$prompt\n\n补充说明：\n$note';
+  }
+
+  /// legacy 胶囊也写结构化 metadata：`id` / `content_snapshot` 可以为空，
+  /// `user_note` 保留用户补充说明；气泡会把 message.content 一起渲染出来。
+  Object? _instructionSendMetadata(
+    AttachedInstruction? pill,
+    String note,
+    String deliveredContent,
+  ) {
+    if (pill == null) return null;
+    return pill.toMessageMetadata(
+      userNote: note,
+      deliveredContent: pill.legacy ? '' : deliveredContent,
+    );
+  }
+
+  /// 顶部菜单：触发内置沉淀指令（保留 tombstone 解耦后的稳定 ID 路由）。
+  Future<void> _triggerDistillInstruction() async {
+    try {
+      final items = await InstructionSetService.instance.list();
+      if (!mounted) return;
+      InstructionSet? builtin;
+      for (final item in items) {
+        if (item.isDistill) {
+          builtin = item;
+          break;
+        }
+      }
+      if (builtin == null) {
+        showTopToast(
+          context,
+          AppLocalizations.of(context).chat_instructionLoadFailed,
+          icon: Icons.error_outline,
+          color: Colors.red.shade400,
+        );
+        return;
+      }
+      final full = await InstructionSetService.instance.getById(builtin.id);
+      if (!mounted) return;
+      final picked = full ?? builtin;
+      if (picked.content.trim().isEmpty) {
+        showTopToast(
+          context,
+          picked.cached
+              ? AppLocalizations.of(context).chat_instructionBodyNotCached
+              : AppLocalizations.of(context).chat_instructionLoadFailed,
+          icon: Icons.error_outline,
+          color: Colors.red.shade400,
+        );
+        return;
+      }
+      _onInstructionPicked(picked);
+    } catch (_) {
+      if (!mounted) return;
+      showTopToast(
+        context,
+        AppLocalizations.of(context).chat_instructionLoadFailed,
+        icon: Icons.error_outline,
+        color: Colors.red.shade400,
+      );
+    }
+  }
+
+  /// 消息长按：直接把这条长消息带进新建指令页，省一次大模型往返。
+  Future<void> _openDistillEditor(String content) async {
+    final trimmed = content.trim();
+    if (trimmed.isEmpty) return;
+    final firstLine = trimmed.split('\n').first.trim();
+    final name = firstLine.isEmpty
+        ? AppLocalizations.of(context).instructionSet_create
+        : (firstLine.length > 40 ? firstLine.substring(0, 40) : firstLine);
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => InstructionSetEditorScreen(
+          initialName: name,
+          initialContent: trimmed,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
   }
 
   Future<void> _openInstructionSet({bool startCreating = false}) async {
@@ -1980,22 +2152,33 @@ class _ChatScreenState extends State<ChatScreen>
   // ---------------------------------------------------------------------------
 
   void _sendMessage() {
-    final content = _messageController.text.trim();
+    final note = _messageController.text.trim();
     final mentions = _chatInputKey.currentState?.currentMentions ?? const [];
-    // 指令集预填：发送前读取草稿的指令标记，写入消息 metadata —— 气泡只
-    // 展示指令标题，完整内容作为隐式消息投递给 agent（草稿在 sendMessage
-    // 内部会被清除，这里必须先取出来）。
-    final draftKey = _composerDraftKey();
-    final instructionName =
-        getIt<ComposerDraftService>().draftInstruction(draftKey ?? '');
+    final draftKey = _composerDraftKey() ?? '';
+    final draftService = getIt<ComposerDraftService>();
+    final pill = draftService.attachedInstruction(draftKey);
+    if (pill != null && pill.missingVariables.isNotEmpty) {
+      showTopToast(
+        context,
+        AppLocalizations.of(context).chat_instructionVariablesRequired,
+        icon: Icons.error_outline,
+        color: Colors.orange,
+      );
+      return;
+    }
+    // 结构化 metadata 保存本次实际投递的全文（含前缀与补充说明）；
+    // 兼容读仍支持旧 String 标题，但新发送一律写结构化对象。
+    final content =
+        pill == null ? note : _instructionSendContent(pill, note);
     _controller.sendMessage(
       content: content,
-      instructionName: instructionName,
+      instructionName: _instructionSendMetadata(pill, note, content),
       pendingAttachments: _pendingAttachments,
       clearMessageController: () {
         _messageController.clear();
         _clearComposerDraft();
         setState(() {
+          _attachedInstruction = null;
           _pendingQueue.clear();
         });
       },
@@ -3599,6 +3782,27 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
+  /// 单聊 / 群聊顶部「沉淀为指令」入口：触发内置 distill 指令。
+  Widget _buildDistillMenuButton(AppLocalizations l10n) {
+    return PopupMenuButton<String>(
+      tooltip: l10n.instructionSet_distill,
+      icon: const Icon(Icons.playlist_add_check_outlined),
+      onSelected: (_) => unawaited(_triggerDistillInstruction()),
+      itemBuilder: (context) => [
+        PopupMenuItem<String>(
+          value: 'distill',
+          child: Row(
+            children: [
+              const Icon(Icons.playlist_add_check_outlined, size: 18),
+              const SizedBox(width: 8),
+              Text(l10n.instructionSet_distill),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   /// 「更多」按钮：点击从右侧滑出抽屉，抽屉主体即会话列表。
   /// 未读角标全平台显示（其他会话有未读消息时）。
   Widget _buildChatMoreButton(AppLocalizations l10n) {
@@ -3735,6 +3939,7 @@ class _ChatScreenState extends State<ChatScreen>
         // （未读信息在面板列表本身可见）。窗口缩到非桌面布局时面板
         // 不渲染，按钮要回来，否则没有入口打开抽屉。
         actions: [
+          _buildDistillMenuButton(l10n),
           if (!_showPinnedPanel) _buildChatMoreButton(l10n),
         ],
       ),
@@ -3931,6 +4136,8 @@ class _ChatScreenState extends State<ChatScreen>
                                       );
                                     }
                                   },
+                                  onDistillInstruction: (text) =>
+                                      unawaited(_openDistillEditor(text)),
                                   agentAvatarMap: c.isGroupMode
                                       ? {
                                           for (final a in c.groupAgents)
@@ -4091,7 +4298,12 @@ class _ChatScreenState extends State<ChatScreen>
                 onPickFromStorageBag: _pickFromStorageBag,
                 onCreateInstruction: () =>
                     _openInstructionSet(startCreating: true),
+                onManageInstructions: () => _openInstructionSet(),
                 onInstructionPicked: _onInstructionPicked,
+                attachedInstruction: _attachedInstruction,
+                onInstructionRemoved: _removeAttachedInstruction,
+                onInstructionVariablesChanged:
+                    _updateAttachedInstructionVariables,
                 onSendVoice: _sendVoiceMessage,
                 onRemoveAttachment: _removePendingAttachment,
                 onMentionPickerChanged: () {

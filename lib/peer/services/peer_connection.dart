@@ -381,6 +381,7 @@ class PeerConnection {
     'cli_execute_req',
     'cli_execute_resp',
     'cmd.invoke',
+    'cmd.call',
     'cmd.result',
     'cmd.cancel',
     'approval.req',

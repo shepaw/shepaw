@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/instruction_message.dart';
 import '../storage/pouch_sqlite.dart';
 
 /// In-memory composer drafts keyed by conversation, persisted to disk so drafts
@@ -12,8 +13,8 @@ import '../storage/pouch_sqlite.dart';
 /// Primary keys are preferably [channelId]; list tiles also look up
 /// [agentListKey] / [groupListKey] aliases written alongside.
 ///
-/// Call [publish] after leaving a chat (or clearing a draft) so the
-/// conversation list can refresh WeChat-style `[Draft]` previews and sorting.
+/// 指令胶囊与草稿文本完全解耦：用户改字不会清掉胶囊，只有点 `×` 调用
+/// [removeAttachedInstruction] 或发送时 [clearDraft] 才移除。
 class ComposerDraftService extends ChangeNotifier {
   static const _storageKey = 'composer_drafts_v1';
 
@@ -25,7 +26,7 @@ class ComposerDraftService extends ChangeNotifier {
 
   final Map<String, String> _drafts = {};
   final Map<String, DateTime> _updatedAt = {};
-  final Map<String, String> _draftInstruction = {};
+  final Map<String, AttachedInstruction> _attachedInstructions = {};
   bool _restoredFromDisk = false;
 
   /// 按键落盘去抖。内存立即可见；磁盘在停手后再写，离开会话时 [flush]。
@@ -33,11 +34,14 @@ class ComposerDraftService extends ChangeNotifier {
   Timer? _persistTimer;
   bool _persistPending = false;
 
-  /// Returns the saved draft for [key], or empty string if none.
+  /// Returns the saved draft text for [key], or empty string if none.
   String getDraft(String key) {
     if (key.isEmpty) return '';
     return _drafts[key] ?? '';
   }
+
+  /// Composer 契约里的 `draftText`：补充说明，不含指令正文。
+  String draftText(String key) => getDraft(key);
 
   /// When the draft for [key] was last written, if any.
   DateTime? draftUpdatedAt(String key) {
@@ -45,16 +49,14 @@ class ComposerDraftService extends ChangeNotifier {
     return _updatedAt[key];
   }
 
-  /// 指令集预填标记：当前草稿是否来自一条指令，以及该指令的标题。
-  ///
-  /// 发送时由 ChatScreen 读取并写入消息 metadata，使气泡只展示标题、
-  /// 内容作为隐式消息投递给 agent。随草稿一起持久化。
-  String? draftInstruction(String key) {
+  /// 当前挂在输入框上方的指令胶囊；没有则 null。
+  AttachedInstruction? attachedInstruction(String key) {
     if (key.isEmpty) return null;
-    return _draftInstruction[key];
+    return _attachedInstructions[key];
   }
 
-  bool hasDraft(String key) => getDraft(key).isNotEmpty;
+  bool hasDraft(String key) =>
+      getDraft(key).isNotEmpty || attachedInstruction(key) != null;
 
   /// 换袋子后丢掉内存草稿，再读这一只袋子自己的那份。
   Future<void> reloadForActivePouch() async {
@@ -63,16 +65,20 @@ class ComposerDraftService extends ChangeNotifier {
     _persistPending = false;
     _drafts.clear();
     _updatedAt.clear();
-    _draftInstruction.clear();
+    _attachedInstructions.clear();
     _restoredFromDisk = false;
     await restoreFromDisk();
     notifyListeners();
   }
 
   /// Loads drafts saved in a previous app session.
+  ///
+  /// 旧版 `instructions: {key: 标题}` 只做迁移读取：转成 legacy 胶囊后立刻
+  /// 用新格式覆写，磁盘上不再保留旧标记。
   Future<void> restoreFromDisk() async {
     if (_restoredFromDisk) return;
     _restoredFromDisk = true;
+    var hadLegacyMarker = false;
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_scopedStorageKey);
@@ -92,15 +98,35 @@ class ComposerDraftService extends ChangeNotifier {
         }
       }
 
-      final instructionsRaw = decoded['instructions'];
-      if (instructionsRaw is Map) {
-        for (final entry in instructionsRaw.entries) {
+      final attachedRaw = decoded['attached_instructions'];
+      if (attachedRaw is Map) {
+        for (final entry in attachedRaw.entries) {
+          final key = entry.key?.toString();
+          if (key == null || key.isEmpty || entry.value is! Map) continue;
+          try {
+            _attachedInstructions[key] = AttachedInstruction.fromJson(
+              Map<String, dynamic>.from(entry.value as Map),
+            );
+          } catch (_) {}
+        }
+      }
+
+      // 旧标记：只留标题、没有正文；迁移到新地图后不再写回旧键。
+      final legacyRaw = decoded['instructions'];
+      if (legacyRaw is Map) {
+        hadLegacyMarker = legacyRaw.isNotEmpty;
+        for (final entry in legacyRaw.entries) {
           final key = entry.key?.toString();
           final title = entry.value?.toString();
-          if (key == null || key.isEmpty || title == null || title.isEmpty) {
+          if (key == null ||
+              key.isEmpty ||
+              title == null ||
+              title.trim().isEmpty ||
+              _attachedInstructions.containsKey(key)) {
             continue;
           }
-          _draftInstruction[key] = title;
+          _attachedInstructions[key] =
+              AttachedInstruction.legacyTitle(title.trim());
         }
       }
 
@@ -116,6 +142,7 @@ class ComposerDraftService extends ChangeNotifier {
           }
         }
       }
+      if (hadLegacyMarker) await _writeDrafts();
     } catch (_) {
       // Corrupt snapshot — start fresh in memory.
     }
@@ -123,18 +150,14 @@ class ComposerDraftService extends ChangeNotifier {
 
   /// Saves [text] for [key] and optional list aliases.
   ///
-  /// Empty / whitespace-only text removes the draft(s).
-  /// Does not notify listeners unless [notify] is true — keystroke saves stay
-  /// silent; call [publish] when leaving the chat so the list updates once.
+  /// Empty / whitespace-only text removes only the text; an attached
+  /// instruction pill survives. Editing text never detaches the pill.
   void setDraft(
     String key,
     String text, {
     String? agentId,
     String? groupFamilyId,
     bool notify = false,
-    /// 指令集预填标记：非空时将该草稿标记为「指令 [instructionName]」。
-    /// 发送时气泡只展示标题、内容隐式投递。传入 null 不修改已有标记。
-    String? instructionName,
   }) {
     final keys = _keysFor(
       key: key,
@@ -145,7 +168,7 @@ class ComposerDraftService extends ChangeNotifier {
 
     final trimmed = text.trimRight();
     if (trimmed.isEmpty) {
-      _removeKeys(keys);
+      _clearTextKeys(keys);
       if (notify) notifyListeners();
       _persistNow();
       return;
@@ -159,12 +182,78 @@ class ComposerDraftService extends ChangeNotifier {
       _updatedAt[k] = now;
       changed = true;
     }
-    if (instructionName != null && instructionName.isNotEmpty) {
-      for (final k in keys) {
-        if (_draftInstruction[k] == instructionName) continue;
-        _draftInstruction[k] = instructionName;
-        changed = true;
-      }
+    if (!changed) return;
+    if (notify) notifyListeners();
+    _schedulePersist();
+  }
+
+  /// 挂上 / 替换指令胶囊，不动已有草稿、附件或引用回复。
+  void attachInstruction(
+    String key,
+    AttachedInstruction instruction, {
+    String? agentId,
+    String? groupFamilyId,
+    bool notify = true,
+  }) {
+    final keys = _keysFor(
+      key: key,
+      agentId: agentId,
+      groupFamilyId: groupFamilyId,
+    );
+    if (keys.isEmpty) return;
+    final now = DateTime.now();
+    for (final k in keys) {
+      _attachedInstructions[k] = instruction;
+      _updatedAt[k] = now;
+    }
+    if (notify) notifyListeners();
+    _schedulePersist();
+  }
+
+  /// 点胶囊 `×`：只移除指令，保留用户已经敲好的补充说明。
+  void removeAttachedInstruction(
+    String key, {
+    String? agentId,
+    String? groupFamilyId,
+    bool notify = true,
+  }) {
+    final keys = _keysFor(
+      key: key,
+      agentId: agentId,
+      groupFamilyId: groupFamilyId,
+    );
+    if (keys.isEmpty) return;
+    for (final k in keys) {
+      _attachedInstructions.remove(k);
+      if (_drafts[k]?.isEmpty ?? true) _updatedAt.remove(k);
+    }
+    if (notify) notifyListeners();
+    _schedulePersist();
+  }
+
+  /// 内联变量表单一改动就写回胶囊；发送时再展开正文快照。
+  void updateInstructionVariables(
+    String key,
+    Map<String, String> variables, {
+    String? agentId,
+    String? groupFamilyId,
+    bool notify = false,
+  }) {
+    final keys = _keysFor(
+      key: key,
+      agentId: agentId,
+      groupFamilyId: groupFamilyId,
+    );
+    if (keys.isEmpty) return;
+    var changed = false;
+    for (final k in keys) {
+      final attached = _attachedInstructions[k];
+      if (attached == null) continue;
+      _attachedInstructions[k] = attached.copyWith(
+        variables: Map<String, String>.from(variables),
+      );
+      _updatedAt[k] = DateTime.now();
+      changed = true;
     }
     if (!changed) return;
     if (notify) notifyListeners();
@@ -190,10 +279,6 @@ class ComposerDraftService extends ChangeNotifier {
   }
 
   /// 列表别名（`agent:` / `group:`）是不是另一条会话草稿的镜像。
-  ///
-  /// 别名会跟着最近一次编辑写上同一段文字。新建或切到别的会话时，不能把这段
-  /// 已经属于 [channelId] 以外某条会话的草稿再灌进去，否则每点一次「新建会话」
-  /// 都会把未发送内容复制到新会话，空会话清理也就再也删不掉它们。
   bool listAliasMirrorsAnotherChannel(
     String aliasKey, {
     required String channelId,
@@ -211,10 +296,6 @@ class ComposerDraftService extends ChangeNotifier {
 
   /// Copies a draft from [fromKey] to [toKey] when the conversation identity
   /// resolves. Keeps [toKey]'s existing draft if both exist.
-  ///
-  /// List aliases (`agent:` / `group:`) are preserved so the conversation
-  /// list can keep finding the draft after channelId resolves. An alias that
-  /// already mirrors some other channel is left alone.
   void migrate({required String fromKey, required String toKey}) {
     if (fromKey.isEmpty || toKey.isEmpty || fromKey == toKey) return;
     if (_isListAliasKey(fromKey) &&
@@ -223,18 +304,28 @@ class ComposerDraftService extends ChangeNotifier {
     }
     final fromDraft = _drafts[fromKey];
     final fromAt = _updatedAt[fromKey];
-    if (fromDraft == null || fromDraft.isEmpty) return;
+    final fromAttached = _attachedInstructions[fromKey];
+    if ((fromDraft == null || fromDraft.isEmpty) && fromAttached == null) {
+      return;
+    }
 
     final existing = _drafts[toKey];
-    if (existing == null || existing.isEmpty) {
+    if ((existing == null || existing.isEmpty) &&
+        fromDraft != null &&
+        fromDraft.isNotEmpty) {
       _drafts[toKey] = fromDraft;
       if (fromAt != null) _updatedAt[toKey] = fromAt;
     }
+    if (fromAttached != null && _attachedInstructions[toKey] == null) {
+      _attachedInstructions[toKey] = fromAttached;
+      if (fromAt != null) _updatedAt[toKey] = fromAt;
+    }
 
-    // Drop only non-list keys (e.g. a temporary key). Keep agent:/group: aliases.
+    // Drop only non-list keys (e.g. a temporary key). Keep aliases.
     if (!_isListAliasKey(fromKey)) {
       _drafts.remove(fromKey);
       _updatedAt.remove(fromKey);
+      _attachedInstructions.remove(fromKey);
     }
     _persistNow();
   }
@@ -273,7 +364,14 @@ class ComposerDraftService extends ChangeNotifier {
     for (final k in keys) {
       _drafts.remove(k);
       _updatedAt.remove(k);
-      _draftInstruction.remove(k);
+      _attachedInstructions.remove(k);
+    }
+  }
+
+  void _clearTextKeys(Set<String> keys) {
+    for (final k in keys) {
+      _drafts.remove(k);
+      if (_attachedInstructions[k] == null) _updatedAt.remove(k);
     }
   }
 
@@ -309,7 +407,10 @@ class ComposerDraftService extends ChangeNotifier {
         _scopedStorageKey,
         jsonEncode({
           'drafts': _drafts,
-          'instructions': _draftInstruction,
+          'attached_instructions': {
+            for (final e in _attachedInstructions.entries)
+              e.key: e.value.toJson(),
+          },
           'updatedAt': {
             for (final e in _updatedAt.entries)
               e.key: e.value.toIso8601String(),

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/controllers/dm_send_turn_planner.dart';
 import 'package:shepaw/models/client_device_info.dart';
+import 'package:shepaw/models/instruction_message.dart';
 import 'package:shepaw/models/message.dart';
 
 void main() {
@@ -87,6 +88,28 @@ void main() {
         plain.user.metadata?[ClientDeviceInfo.deviceNameMetaKey],
         isNotEmpty,
       );
+    });
+
+    test('structured instruction metadata survives the send planner', () {
+      final payload = const AttachedInstruction(
+        id: 'inst-1',
+        name: 'PR 评审',
+        contentSnapshot: '审 PR',
+        revision: 2,
+      ).toMessageMetadata(userNote: '补充说明');
+      final pair = DmSendTurnPlanner.buildOptimisticPair(
+        content: '审 PR\n补充说明',
+        userId: 'u',
+        userName: 'User',
+        agentId: 'a',
+        agentName: 'Agent',
+        instructionName: payload,
+        nowMs: 4000,
+      );
+      final metadata = pair.user.metadata?['instruction'];
+      expect(metadata, isA<Map<String, dynamic>>());
+      expect((metadata as Map)['content_snapshot'], '审 PR');
+      expect(metadata['user_note'], '补充说明');
     });
   });
 

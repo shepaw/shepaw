@@ -338,7 +338,7 @@ mixin _MessagingOps on _ChatControllerBase {
   @override
   Future<void> sendDeferredFormFollowUp(
     String content, {
-    String? instructionName,
+    Object? instructionName,
   }) =>
       sendMessage(
         content: content,
@@ -359,7 +359,7 @@ mixin _MessagingOps on _ChatControllerBase {
 
     /// 指令集预填标记：发送指令时携带指令标题，写入消息 metadata，
     /// 气泡只展示标题、完整内容作为隐式消息投递给 agent。
-    String? instructionName,
+    Object? instructionName,
 
     /// 保留输入框的引用回复状态。
     ///
@@ -715,7 +715,7 @@ mixin _MessagingOps on _ChatControllerBase {
       String? replyQuoteText,
       List<AttachmentData>? attachments,
       List<Message>? attachmentMessages,
-      String? instructionName,
+      Object? instructionName,
       bool? deferredTurn}) async {
     final userId = getUserId();
     final userName = getUserName();
@@ -1787,7 +1787,7 @@ mixin _MessagingOps on _ChatControllerBase {
       String? replyQuoteText,
       List<AttachmentData>? attachments,
       List<MentionEntry> mentions = const [],
-      String? instructionName,
+      Object? instructionName,
       String? continueOrchestrationId}) async {
     if (currentChannelId == null || groupAgents.isEmpty) {
       LoggerService().debug(
@@ -1838,11 +1838,9 @@ mixin _MessagingOps on _ChatControllerBase {
       );
       var userMsgMetadata =
           GroupInteractionPlanner.userMessageMentionsMetadata(mentions);
-      // 指令集消息：合并指令标题到落库 metadata，气泡只展示标题。
-      if (instructionName != null && instructionName.isNotEmpty) {
-        userMsgMetadata ??= <String, dynamic>{};
-        userMsgMetadata['instruction'] = instructionName;
-      }
+      // 指令集消息：旧 String 标题或结构化快照都能写进落库 metadata。
+      userMsgMetadata =
+          instructionMessageMetadata(instructionName, userMsgMetadata);
       // 引用回复：选中部分文字随落库 metadata 持久化，气泡引用块优先展示。
       if (replyQuoteText != null && replyQuoteText.isNotEmpty) {
         userMsgMetadata ??= <String, dynamic>{};

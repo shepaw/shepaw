@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../models/acp_protocol.dart';
+import '../../models/instruction_message.dart';
 import '../../models/instruction_set.dart';
 import '../../models/mention_entry.dart';
 import '../../models/agent_scenario_models.dart';
@@ -155,8 +156,21 @@ class ChatInputArea extends StatefulWidget {
   /// 为空则不显示指令入口。
   final VoidCallback? onCreateInstruction;
 
-  /// 指令下拉里选中一条时调用。由父级直接发送，不再经过输入框。
+  /// 「管理全部指令」入口；为空则不显示。
+  final VoidCallback? onManageInstructions;
+
+  /// 指令下拉 / `/` 面板选中一条时调用。父级默认挂胶囊，
+  /// `send_on_select=true` 的内置沉淀指令才直接发送。
   final ValueChanged<InstructionSet>? onInstructionPicked;
+
+  /// 当前挂在输入框上方的指令胶囊（由父级按会话草稿持有）。
+  final AttachedInstruction? attachedInstruction;
+
+  /// 点胶囊 `×`。
+  final VoidCallback? onInstructionRemoved;
+
+  /// 内联变量表单改动：父级写回草稿胶囊，发送时再展开正文快照。
+  final ValueChanged<Map<String, String>>? onInstructionVariablesChanged;
 
   const ChatInputArea({
     super.key,
@@ -187,7 +201,11 @@ class ChatInputArea extends StatefulWidget {
     this.channelId,
     this.onMainModelChanged,
     this.onCreateInstruction,
+    this.onManageInstructions,
     this.onInstructionPicked,
+    this.attachedInstruction,
+    this.onInstructionRemoved,
+    this.onInstructionVariablesChanged,
   });
 
   @override
@@ -309,6 +327,7 @@ class ChatInputAreaState extends State<ChatInputArea> {
   /// 主模型菜单里的「添加模型」哨兵值。
   static const _addModelSentinel = '__add_model__';
   static const _addInstructionSentinel = '__add_instruction__';
+  static const _manageInstructionSentinel = '__manage_instructions__';
 
   /// 指令集摘要缓存。点开菜单时先用它出菜单，再后台刷新，
   /// 避免每次点击都现扫储物袋导致明显卡顿。
@@ -317,14 +336,36 @@ class ChatInputAreaState extends State<ChatInputArea> {
   int _instructionCacheRevision = -1;
   Future<List<InstructionSet>>? _instructionPrefetch;
   int _instructionLoadSeq = 0;
+  bool _handlingInstructionServiceChange = false;
+
+  /// 摘要加载在飞时又收到 changed：记一次 missed wakeup，load 的
+  /// `whenComplete` 后立刻再跑一次 `force:true`，绝不把旧名单当成最新。
+  bool _pendingInstructionRefresh = false;
+
+  @visibleForTesting
+  List<InstructionSet>? get debugInstructionSummaries => _instructionSummaries;
+
+  @visibleForTesting
+  int get debugInstructionCacheRevision => _instructionCacheRevision;
+
+  @visibleForTesting
+  String? get debugInstructionCacheKey => _instructionCacheKey;
+
+  @visibleForTesting
+  bool get debugPendingInstructionRefresh => _pendingInstructionRefresh;
+
+  /// 指令胶囊里的变量输入框。用户填完前不会展开进 content_snapshot。
+  final Map<String, TextEditingController> _instructionVariableControllers = {};
 
   /// 当前指令视图作用域：单聊按 Agent 过滤，群聊只看公共指令。
   ///
   /// 带上数据版本：别的页面 / CLI 改过指令后，旧缓存立即失效。
-  String get _instructionViewerKey {
-    final scope = widget.isGroupMode ? 'group' : 'dm:${widget.agentId ?? ''}';
-    return '$scope@${InstructionSetService.instance.revision}';
+  String get _instructionScopeKey {
+    return widget.isGroupMode ? 'group' : 'dm:${widget.agentId ?? ''}';
   }
+
+  String get _instructionViewerKey =>
+      '$_instructionScopeKey@${InstructionSetService.instance.revision}';
 
   String? get _effectiveFast => PeerModelsList(
         models: _peerModels,
@@ -354,9 +395,11 @@ class ChatInputAreaState extends State<ChatInputArea> {
       }
     });
     unawaited(_loadAgentControls());
+    _syncInstructionVariableControllers(widget.attachedInstruction);
     if (_instructionEntryAvailable) {
       unawaited(_loadInstructionSummaries());
     }
+    InstructionSetService.instance.addListener(_onInstructionServiceChanged);
     _peerConnSub =
         PeerConnectionManager.instance.events.listen(_onPeerConnectionEvent);
     _metaSub =
@@ -390,6 +433,11 @@ class ChatInputAreaState extends State<ChatInputArea> {
     widget.messageController.removeListener(_onTextChanged);
     _mentionScrollController.dispose();
     _slashScrollController.dispose();
+    for (final controller in _instructionVariableControllers.values) {
+      controller.dispose();
+    }
+    _instructionVariableControllers.clear();
+    InstructionSetService.instance.removeListener(_onInstructionServiceChanged);
     _slashCommandsSub?.cancel();
     _peerConnSub?.cancel();
     _metaSub?.cancel();
@@ -401,6 +449,9 @@ class ChatInputAreaState extends State<ChatInputArea> {
   @override
   void didUpdateWidget(ChatInputArea oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.attachedInstruction, widget.attachedInstruction)) {
+      _syncInstructionVariableControllers(widget.attachedInstruction);
+    }
     // If audio support was removed, exit voice mode automatically.
     if (!widget.hasAudioModel && _isVoiceMode) {
       setState(() => _isVoiceMode = false);
@@ -489,7 +540,24 @@ class ChatInputAreaState extends State<ChatInputArea> {
         m.id == 'all' ? !text.contains('@all') : !text.contains('@${m.name}'));
   }
 
-  bool get _canSend => _hasText || widget.pendingAttachments.isNotEmpty;
+  bool get _canSend =>
+      _hasText ||
+      widget.pendingAttachments.isNotEmpty ||
+      widget.attachedInstruction != null;
+
+  String _composerHint(AppLocalizations l10n) =>
+      widget.attachedInstruction != null
+          ? l10n.chat_instructionPillHint
+          : (_planModeActive ? l10n.chat_planModeHint : l10n.chat_messageHint);
+
+  /// `_detectSlashTrigger` 可能在首帧前被 stream 回调触发，不能依赖
+  /// `AppLocalizations.of(context)` 的 InheritedWidget 已挂载。
+  AppLocalizations _localized() {
+    final code = Localizations.maybeLocaleOf(context)?.languageCode;
+    return lookupAppLocalizations(Locale(code == 'en' ? 'en' : 'zh'));
+  }
+
+  String get _instructionGroupLabel => _localized().chat_instructionGroup;
 
   // ---------------------------------------------------------------------------
   // Session mode（Peer agent 的原生 mode / 规划模式）
@@ -939,6 +1007,307 @@ class ChatInputAreaState extends State<ChatInputArea> {
 
   bool get _instructionEntryAvailable => widget.onCreateInstruction != null;
 
+  /// Hub / CLI 改完指令后 `instructions.changed` 会让 service 通知，
+  /// 这里立即作废摘要缓存并后台重拉，菜单第一眼就是新名单。
+  /// 若上一次摘要还在飞，就记一次 missed wakeup，等它完成后强制再拉，
+  /// 绝不把 E2 之后的 revision 打在 E2 之前的名单上。
+  void _onInstructionServiceChanged() {
+    if (!mounted) return;
+    if (_handlingInstructionServiceChange) {
+      _pendingInstructionRefresh = true;
+      return;
+    }
+    _invalidateInstructionSummaries();
+    if (!_instructionEntryAvailable) return;
+    unawaited(_runInstructionSummaryRefresh());
+  }
+
+  void _invalidateInstructionSummaries() {
+    _instructionSummaries = null;
+    _instructionCacheKey = null;
+    _instructionCacheRevision = -1;
+    _instructionPrefetch = null;
+  }
+
+  Future<void> _runInstructionSummaryRefresh() async {
+    _handlingInstructionServiceChange = true;
+    try {
+      // 有界循环：changed 在 load 期间到达就再跑一次 force，正常情况一轮结束。
+      for (var attempt = 0; attempt < 4 && mounted; attempt++) {
+        _pendingInstructionRefresh = false;
+        final revisionAtStart = InstructionSetService.instance.revision;
+        await _loadInstructionSummaries(force: true);
+        if (!mounted) return;
+        final missed = _pendingInstructionRefresh ||
+            InstructionSetService.instance.revision != revisionAtStart;
+        if (!missed) return;
+        _invalidateInstructionSummaries();
+      }
+    } finally {
+      _handlingInstructionServiceChange = false;
+      if (mounted && _pendingInstructionRefresh) {
+        _pendingInstructionRefresh = false;
+        unawaited(_runInstructionSummaryRefresh());
+      }
+    }
+  }
+
+  void _syncInstructionVariableControllers(AttachedInstruction? attached) {
+    final List<InstructionVariable> variables = attached == null
+        ? const <InstructionVariable>[]
+        : attached.variablesInContent;
+    final names = <String>{for (final variable in variables) variable.name};
+    for (final entry in _instructionVariableControllers.entries.toList()) {
+      if (names.contains(entry.key)) continue;
+      entry.value.dispose();
+      _instructionVariableControllers.remove(entry.key);
+    }
+    for (final variable in variables) {
+      if (_instructionVariableControllers.containsKey(variable.name)) continue;
+      final initial = attached?.variables[variable.name] ??
+          variable.defaultValue;
+      _instructionVariableControllers[variable.name] =
+          TextEditingController(text: initial);
+    }
+  }
+
+  Map<String, String> _instructionVariableValues() {
+    final attached = widget.attachedInstruction;
+    if (attached == null) return const <String, String>{};
+    return <String, String>{
+      for (final variable in attached.variablesInContent)
+        variable.name:
+            _instructionVariableControllers[variable.name]?.text.trim() ??
+                attached.variables[variable.name] ??
+                variable.defaultValue,
+    };
+  }
+
+  Widget _buildInstructionPill() {
+    final attached = widget.attachedInstruction;
+    if (attached == null) return const SizedBox.shrink();
+    final l10n = AppLocalizations.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final variables = attached.variablesInContent;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+        decoration: BoxDecoration(
+          color: scheme.primaryContainer.withValues(alpha: 0.35),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: scheme.outlineVariant, width: 0.5),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                const Text('📌', style: TextStyle(fontSize: 14)),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    attached.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                ),
+                if (attached.isDistill || attached.builtinId.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Text(
+                      l10n.instructionSet_builtin,
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                IconButton(
+                  tooltip: l10n.common_delete,
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 28,
+                    height: 28,
+                  ),
+                  icon: const Icon(Icons.close, size: 16),
+                  onPressed: widget.onInstructionRemoved,
+                ),
+              ],
+            ),
+            if (variables.isNotEmpty) _buildInstructionVariableForm(variables),
+            Padding(
+              padding: const EdgeInsets.only(left: 22, top: 2),
+              child: Text(
+                l10n.chat_instructionPillHint,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInstructionVariableForm(List<InstructionVariable> variables) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(22, 0, 4, 4),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          for (final variable in variables)
+            SizedBox(
+              width: 160,
+              child: TextField(
+                controller: _instructionVariableControllers[variable.name],
+                decoration: InputDecoration(
+                  isDense: true,
+                  labelText: variable.name,
+                  hintText: variable.hasDefault
+                      ? variable.defaultValue
+                      : null,
+                  border: const OutlineInputBorder(),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                ),
+                style: const TextStyle(fontSize: 12),
+                onChanged: (_) => widget.onInstructionVariablesChanged
+                    ?.call(_instructionVariableValues()),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _requestSend() {
+    final attached = widget.attachedInstruction;
+    if (attached != null && attached.missingVariables.isNotEmpty) {
+      showTopToast(
+        context,
+        AppLocalizations.of(context).chat_instructionVariablesRequired,
+        icon: Icons.error_outline,
+        color: Colors.orange,
+      );
+      return;
+    }
+    widget.onSend();
+  }
+
+  /// `/` 面板当前实际可见的条目：引擎命令在前，指令分组在后。
+  List<SlashPaletteEntry> get _visibleSlashEntries {
+    return SlashPaletteEntry.filter(
+      SlashPaletteEntry.build(
+        commands: _effectiveSlashCommands,
+        instructions: _instructionSummaries ?? const <InstructionSet>[],
+        instructionGroupLabel: _instructionGroupLabel,
+      ),
+      _slashQuery,
+    );
+  }
+
+  String _instructionLoadMessage(
+    AppLocalizations l10n,
+    InstructionSet? item,
+  ) =>
+      item?.cached == true
+          ? l10n.chat_instructionBodyNotCached
+          : l10n.chat_instructionLoadFailed;
+
+  void _showInstructionStatusIfNeeded(AppLocalizations l10n) {
+    final service = InstructionSetService.instance;
+    final drainError = service.lastDrainError;
+    if (!service.readOnly && drainError == null) return;
+    final message = <String>[
+      if (service.readOnly) l10n.instructionSet_permissionDenied,
+      if (drainError != null)
+        l10n.instructionSet_syncFailed(drainError.toString()),
+    ].join('\n');
+    showTopToast(
+      context,
+      message,
+      icon: Icons.warning_amber_outlined,
+      color: Colors.orange,
+    );
+  }
+
+  Future<void> _applySlashEntry(SlashPaletteEntry entry) async {
+    if (entry.isHeader) return;
+    final command = entry.command;
+    if (command != null) {
+      _applySlashCommand(command);
+      return;
+    }
+    final summary = entry.instruction;
+    if (summary == null) return;
+    _clearSlashTrigger();
+    final rawAgentId = widget.agentId?.trim() ?? '';
+    final publicOnly = widget.isGroupMode || rawAgentId.isEmpty;
+    final viewerAgentId = publicOnly
+        ? null
+        : await InstructionSetService.instance.canonicalAgentId(rawAgentId);
+    try {
+      final full = await InstructionSetService.instance.getById(
+        summary.id,
+        viewerAgentId: viewerAgentId,
+      );
+      if (!mounted) return;
+      if (full == null || full.content.trim().isEmpty) {
+        showTopToast(
+          context,
+          _instructionLoadMessage(AppLocalizations.of(context), full),
+          icon: Icons.error_outline,
+          color: Colors.red.shade400,
+        );
+        return;
+      }
+      widget.onInstructionPicked?.call(full);
+    } catch (_) {
+      if (!mounted) return;
+      showTopToast(
+        context,
+        AppLocalizations.of(context).chat_instructionLoadFailed,
+        icon: Icons.error_outline,
+        color: Colors.red.shade400,
+      );
+    }
+  }
+
+  void _clearSlashTrigger() {
+    final start = _slashTriggerOffset;
+    final text = widget.messageController.text;
+    final cursor = widget.messageController.selection.baseOffset;
+    if (start >= 0 && cursor >= start && cursor <= text.length) {
+      _insertingMention = true;
+      widget.messageController.value = TextEditingValue(
+        text: text.substring(0, start) + text.substring(cursor),
+        selection: TextSelection.collapsed(offset: start),
+      );
+      _insertingMention = false;
+    }
+    setState(() {
+      _showSlashPicker = false;
+      _slashTriggerOffset = -1;
+      _slashQuery = '';
+      _slashSelectedIndex = 0;
+    });
+    widget.textFieldFocusNode.requestFocus();
+  }
+
   Widget _buildInstructionChip() {
     final l10n = AppLocalizations.of(context);
     final colorScheme = Theme.of(context).colorScheme;
@@ -986,6 +1355,11 @@ class ChatInputAreaState extends State<ChatInputArea> {
     bool force = false,
   }) async {
     final key = _instructionViewerKey;
+    final scope = _instructionScopeKey;
+    // 只 stamp 开始加载时的 revision：加载期间 changed 到达时，旧名单绝不能
+    // 冒充最新版本，否则 `/` 面板看到 `_instructionSummaries != null` 就不再
+    // 强制刷新。missed wakeup 由 `_pendingInstructionRefresh` 补一次 force。
+    final revisionAtStart = InstructionSetService.instance.revision;
     if (_instructionCacheKey != key) {
       _instructionSummaries = null;
       _instructionCacheRevision = -1;
@@ -1015,12 +1389,11 @@ class ChatInputAreaState extends State<ChatInputArea> {
       final list = await future;
       if (mounted &&
           seq == _instructionLoadSeq &&
-          _instructionViewerKey == key) {
+          _instructionScopeKey == scope) {
         setState(() {
           _instructionSummaries = list;
           _instructionCacheKey = key;
-          _instructionCacheRevision =
-              InstructionSetService.instance.revision;
+          _instructionCacheRevision = revisionAtStart;
         });
       }
       return list;
@@ -1034,12 +1407,29 @@ class ChatInputAreaState extends State<ChatInputArea> {
   }
 
   /// 列出当前 Agent 可见的指令：公共指令 + 指定给当前 Agent 的私有指令。
-  /// 群聊里只列公共指令。选中后直接作为一条消息发出（正文不进输入框）。
+  /// 群聊里只列公共指令。普通指令挂胶囊；`send_on_select=true` 才直接触发。
   Future<void> _showInstructionMenu() async {
+    try {
+      await _showInstructionMenuInner();
+    } catch (_) {
+      // 菜单读取（currentRevision / canonicalAgentId / getById）都可能成为
+      // 未处理异步错误；这里统一降级成可见 toast。
+      if (!mounted) return;
+      showTopToast(
+        context,
+        AppLocalizations.of(context).chat_instructionLoadFailed,
+        icon: Icons.error_outline,
+        color: Colors.red.shade400,
+      );
+    }
+  }
+
+  Future<void> _showInstructionMenuInner() async {
     // 登录 / 配对刚变化时，缓存可能还是 SQLite 快照，先确认版本。
     final liveRevision =
         await InstructionSetService.instance.currentRevision();
     if (!mounted) return;
+    _showInstructionStatusIfNeeded(AppLocalizations.of(context));
     // 有缓存先出菜单，同时在后台刷新；没有缓存才等一次拉取。
     final cached = _instructionCacheKey == _instructionViewerKey &&
             _instructionCacheRevision == liveRevision
@@ -1136,16 +1526,33 @@ class ChatInputAreaState extends State<ChatInputArea> {
             ],
           ),
         ),
+        if (widget.onManageInstructions != null)
+          PopupMenuItem<String>(
+            value: _manageInstructionSentinel,
+            child: Row(
+              children: [
+                Icon(Icons.playlist_add_check_outlined,
+                    size: 18, color: colorScheme.onSurfaceVariant),
+                const SizedBox(width: 8),
+                Text(l10n.chat_instructionManage),
+              ],
+            ),
+          ),
       ],
     );
     if (!mounted || picked == null) return;
-    if (picked == _addInstructionSentinel) {
+    if (picked == _addInstructionSentinel ||
+        picked == _manageInstructionSentinel) {
       // 新建/管理后内容可能变了，下次打开重新拉。
       _instructionSummaries = null;
       _instructionCacheKey = null;
       _instructionCacheRevision = -1;
       _instructionPrefetch = null;
-      widget.onCreateInstruction?.call();
+      if (picked == _addInstructionSentinel) {
+        widget.onCreateInstruction?.call();
+      } else {
+        widget.onManageInstructions?.call();
+      }
       return;
     }
     final id = picked.substring('inst:'.length);
@@ -1170,7 +1577,7 @@ class ChatInputAreaState extends State<ChatInputArea> {
       _instructionPrefetch = null;
       showTopToast(
         context,
-        l10n.chat_instructionLoadFailed,
+        _instructionLoadMessage(l10n, full),
         icon: Icons.error_outline,
         color: Colors.red.shade400,
       );
@@ -1794,6 +2201,7 @@ class ChatInputAreaState extends State<ChatInputArea> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (widget.attachedInstruction != null) _buildInstructionPill(),
         if (showMention) _buildMentionPickerWidget(),
         if (showSlash) _buildSlashPickerWidget(),
         inputArea,
@@ -1804,6 +2212,11 @@ class ChatInputAreaState extends State<ChatInputArea> {
   Widget _buildSlashPickerWidget() {
     return SlashCommandPicker(
       commands: _effectiveSlashCommands,
+      entries: SlashPaletteEntry.build(
+        commands: _effectiveSlashCommands,
+        instructions: _instructionSummaries ?? const <InstructionSet>[],
+        instructionGroupLabel: _instructionGroupLabel,
+      ),
       query: _slashQuery,
       selectedIndex: _slashSelectedIndex,
       scrollController: _slashScrollController,
@@ -1813,6 +2226,7 @@ class ChatInputAreaState extends State<ChatInputArea> {
         }
       },
       onSelect: _applySlashCommand,
+      onSelectEntry: (entry) => unawaited(_applySlashEntry(entry)),
     );
   }
 
@@ -2221,9 +2635,7 @@ class ChatInputAreaState extends State<ChatInputArea> {
                             color: Theme.of(context).colorScheme.onSurface,
                           ),
                           decoration: InputDecoration(
-                            hintText: _planModeActive
-                                ? l10n.chat_planModeHint
-                                : l10n.chat_messageHint,
+                            hintText: _composerHint(l10n),
                             hintStyle: TextStyle(
                               fontSize: 14,
                               color: Colors.grey[400],
@@ -2345,7 +2757,7 @@ class ChatInputAreaState extends State<ChatInputArea> {
             ? () {
                 _removeDesktopEmojiOverlay();
                 _removeDesktopAttachmentOverlay();
-                widget.onSend();
+                _requestSend();
               }
             : null,
         borderRadius: BorderRadius.circular(4),
@@ -2724,7 +3136,6 @@ class ChatInputAreaState extends State<ChatInputArea> {
   // ---------------------------------------------------------------------------
 
   Widget _buildMobileInputArea() {
-    final hasPendingAttachments = widget.pendingAttachments.isNotEmpty;
     final l10n = AppLocalizations.of(context);
     final colorScheme = Theme.of(context).colorScheme;
     return Container(
@@ -2829,9 +3240,7 @@ class ChatInputAreaState extends State<ChatInputArea> {
                                 controller: widget.messageController,
                                 focusNode: widget.textFieldFocusNode,
                                 decoration: InputDecoration(
-                                  hintText: _planModeActive
-                                      ? l10n.chat_planModeHint
-                                      : l10n.chat_messageHint,
+                                  hintText: _composerHint(l10n),
                                   border: InputBorder.none,
                                   contentPadding: const EdgeInsets.symmetric(
                                     horizontal: 16,
@@ -2860,11 +3269,11 @@ class ChatInputAreaState extends State<ChatInputArea> {
                             ),
                           ),
                         )
-                      : (_hasText || hasPendingAttachments)
+                      : _canSend
                           ? IconButton(
                               icon: const Icon(Icons.send),
                               color: Theme.of(context).primaryColor,
-                              onPressed: widget.onSend,
+                              onPressed: _requestSend,
                             )
                           : const SizedBox.shrink(),
               ],
@@ -3173,33 +3582,47 @@ class ChatInputAreaState extends State<ChatInputArea> {
     // the user just typed "/", they want slash-command completion, not
     // message send or @mention submenus.
     if (_showSlashPicker) {
-      final filtered =
-          SlashCommandPicker.filter(_effectiveSlashCommands, _slashQuery);
-      if (filtered.isNotEmpty) {
+      final filtered = _visibleSlashEntries;
+      final selectableCount =
+          filtered.where((entry) => entry.isSelectable).length;
+      if (selectableCount > 0) {
+        var selected = _slashSelectedIndex;
+        if (selected < 0 ||
+            selected >= filtered.length ||
+            !filtered[selected].isSelectable) {
+          selected = SlashPaletteEntry.firstSelectable(filtered);
+        }
         if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
           setState(() {
-            _slashSelectedIndex = (_slashSelectedIndex + 1) % filtered.length;
+            _slashSelectedIndex = SlashPaletteEntry.nextSelectable(
+              filtered,
+              selected,
+              1,
+            );
           });
           return KeyEventResult.handled;
         }
         if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
           setState(() {
-            _slashSelectedIndex =
-                (_slashSelectedIndex - 1 + filtered.length) % filtered.length;
+            _slashSelectedIndex = SlashPaletteEntry.nextSelectable(
+              filtered,
+              selected,
+              -1,
+            );
           });
           return KeyEventResult.handled;
         }
         if (event.logicalKey == LogicalKeyboardKey.enter ||
             event.logicalKey == LogicalKeyboardKey.numpadEnter) {
-          // Pick the highlighted command and insert it — do NOT send.
+          // 选中普通 Slash 命令只插入；选中指令挂胶囊，都不盲发。
           if (widget.messageController.value.composing == TextRange.empty &&
               !HardwareKeyboard.instance.isShiftPressed) {
-            _applySlashCommand(filtered[_slashSelectedIndex]);
+            unawaited(_applySlashEntry(filtered[selected]));
             return KeyEventResult.handled;
           }
         }
         if (event.logicalKey == LogicalKeyboardKey.tab) {
-          _applySlashCommand(filtered[_slashSelectedIndex]);
+          unawaited(_applySlashEntry(filtered[selected]));
           return KeyEventResult.handled;
         }
         if (event.logicalKey == LogicalKeyboardKey.escape) {
@@ -3234,7 +3657,7 @@ class ChatInputAreaState extends State<ChatInputArea> {
         }
         return KeyEventResult.handled;
       }
-      widget.onSend();
+      _requestSend();
       _removeDesktopEmojiOverlay();
       _removeDesktopAttachmentOverlay();
       return KeyEventResult.handled;
@@ -3397,7 +3820,15 @@ class ChatInputAreaState extends State<ChatInputArea> {
     if (widget.slashCommandsResolver != null && _slashCommands.isEmpty) {
       _slashCommands = widget.slashCommandsResolver!();
     }
-    if (_effectiveSlashCommands.isEmpty) {
+    if (_instructionSummaries == null && _instructionEntryAvailable) {
+      unawaited(_loadInstructionSummaries());
+    }
+    final entries = SlashPaletteEntry.build(
+      commands: _effectiveSlashCommands,
+      instructions: _instructionSummaries ?? const <InstructionSet>[],
+      instructionGroupLabel: _instructionGroupLabel,
+    );
+    if (entries.every((entry) => !entry.isSelectable)) {
       if (_showSlashPicker) {
         setState(() {
           _showSlashPicker = false;
@@ -3422,34 +3853,33 @@ class ChatInputAreaState extends State<ChatInputArea> {
     int slashPos = -1;
     for (int i = cursorPos - 1; i >= 0; i--) {
       final char = text[i];
-      if (char == '/') {
-        if (i == 0 || text[i - 1] == ' ' || text[i - 1] == '\n') {
+      if (char == '/' || char == ' ' || char == '\n' || char == '\t') {
+        if (char == '/' &&
+            (i == 0 ||
+                text[i - 1] == ' ' ||
+                text[i - 1] == '\n' ||
+                text[i - 1] == '\t')) {
           slashPos = i;
         }
         break;
       }
-      // Only allow [a-zA-Z0-9_-:] inside a slash-command token, break on
-      // anything else so "path/to/file" doesn't accidentally trigger.
-      final code = char.codeUnitAt(0);
-      final isAlnum = (code >= 48 && code <= 57) ||
-          (code >= 65 && code <= 90) ||
-          (code >= 97 && code <= 122);
-      if (!isAlnum && char != '_' && char != '-' && char != ':') break;
+      // 指令名称可以是中文 / 标点；只按空白分词，遇到路径里的第二个 `/` 就退出。
     }
 
     if (slashPos >= 0) {
       final query = text.substring(slashPos + 1, cursorPos);
-      final filtered =
-          SlashCommandPicker.filter(_effectiveSlashCommands, query);
-      if (filtered.isNotEmpty) {
+      final filtered = SlashPaletteEntry.filter(entries, query);
+      if (filtered.any((entry) => entry.isSelectable)) {
         final queryChanged = query != _slashQuery;
+        final first = SlashPaletteEntry.firstSelectable(filtered);
         setState(() {
           _showSlashPicker = true;
           _slashQuery = query;
           _slashTriggerOffset = slashPos;
-          if (queryChanged) _slashSelectedIndex = 0;
-          if (_slashSelectedIndex >= filtered.length) {
-            _slashSelectedIndex = filtered.length - 1;
+          if (queryChanged) _slashSelectedIndex = first;
+          if (_slashSelectedIndex >= filtered.length ||
+              !filtered[_slashSelectedIndex].isSelectable) {
+            _slashSelectedIndex = first;
           }
         });
         return;

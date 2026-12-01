@@ -48,6 +48,9 @@ class ChatMessageList extends StatefulWidget {
   final String? highlightedMessageId;
   final void Function(Message message)? onViewTrace;
 
+  /// 长按菜单「沉淀为指令」：带选区 / 整条消息正文去新建指令页。
+  final void Function(String content)? onDistillInstruction;
+
   /// sender id → avatar（emoji / 本地路径 / URL）的映射表。
   /// DM 模式传 `{agentId: agentAvatar}`；群组模式传所有成员的头像映射。
   /// 缺失的 sender 退回 [MessageBubble] 内部默认逻辑。
@@ -97,6 +100,7 @@ class ChatMessageList extends StatefulWidget {
     required this.onScrollToMessage,
     this.highlightedMessageId,
     this.onViewTrace,
+    this.onDistillInstruction,
     this.agentAvatarMap = const {},
     this.isAgentOffline = false,
     this.defaultWorkspaceUris = const [],
@@ -414,6 +418,7 @@ class _ChatMessageListState extends State<ChatMessageList> {
                             live.metadata?['trace_id'] != null)
                         ? () => widget.onViewTrace?.call(live)
                         : null,
+                    onDistillInstruction: widget.onDistillInstruction,
                     builder: ({
                       required textSelectionEnabled,
                       required menuActive,

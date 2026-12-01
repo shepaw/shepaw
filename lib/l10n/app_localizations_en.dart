@@ -6578,6 +6578,65 @@ class AppLocalizationsEn extends AppLocalizations {
       'Could not load the instruction. Please try again.';
 
   @override
+  String get chat_instructionBodyNotCached =>
+      'Instruction body is not cached yet. Reconnect and try again.';
+
+  @override
+  String get instructionSet_permissionDenied =>
+      'Read only: this device cannot manage instruction sets.';
+
+  @override
+  String instructionSet_syncFailed(String error) {
+    return 'Offline edits are not uploaded yet: $error';
+  }
+
+  @override
+  String get chat_instructionManage => 'Manage instructions';
+
+  @override
+  String get chat_instructionGroup => 'Instructions';
+
+  @override
+  String get chat_instructionPillHint => 'Add a note…';
+
+  @override
+  String get chat_instructionVariablesRequired =>
+      'Fill in the instruction variables first';
+
+  @override
+  String get instructionSet_builtin => 'Built-in';
+
+  @override
+  String get instructionSet_history => 'Version history';
+
+  @override
+  String get instructionSet_historyEmpty => 'No versions yet';
+
+  @override
+  String get instructionSet_restore => 'Restore this version';
+
+  @override
+  String get instructionSet_restored => 'Version restored';
+
+  @override
+  String get instructionSet_saveNewVersion => 'Save new version';
+
+  @override
+  String get instructionSet_copyContent => 'Copy body';
+
+  @override
+  String get instructionSet_editOriginal => 'Edit instruction';
+
+  @override
+  String get instructionSet_distill => 'Save as instruction';
+
+  @override
+  String get instructionSet_expandInstruction => 'Show instruction body';
+
+  @override
+  String get instructionSet_collapseInstruction => 'Hide instruction body';
+
+  @override
   String get storage_settingsEntrySub =>
       'Usage, recycle bin, snapshots and restore';
 

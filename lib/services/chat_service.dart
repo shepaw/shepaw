@@ -1353,7 +1353,7 @@ class ChatService {
     String? userMessageId,
 
     /// 指令集标题：写入用户消息 metadata，气泡只展示标题、内容隐式投递。
-    String? instructionName,
+    Object? instructionName,
 
     /// 主动重连进度回调：`(attempt, total)`。`attempt>0` 正在重连第几次；
     /// `attempt==0` 重连流程结束（成功或失败）。仅 ACP 协议触发。

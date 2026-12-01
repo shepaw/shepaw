@@ -3318,6 +3318,31 @@
   "chat_instructionOthers": "Other instructions",
   "chat_instructionPublic": "Public instructions",
   "chat_instructionLoadFailed": "Could not load the instruction. Please try again.",
+  "chat_instructionBodyNotCached": "Instruction body is not cached yet. Reconnect and try again.",
+  "instructionSet_permissionDenied": "Read only: this device cannot manage instruction sets.",
+  "instructionSet_syncFailed": "Offline edits are not uploaded yet: {error}",
+  "@instructionSet_syncFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "chat_instructionManage": "Manage instructions",
+  "chat_instructionGroup": "Instructions",
+  "chat_instructionPillHint": "Add a note…",
+  "chat_instructionVariablesRequired": "Fill in the instruction variables first",
+  "instructionSet_builtin": "Built-in",
+  "instructionSet_history": "Version history",
+  "instructionSet_historyEmpty": "No versions yet",
+  "instructionSet_restore": "Restore this version",
+  "instructionSet_restored": "Version restored",
+  "instructionSet_saveNewVersion": "Save new version",
+  "instructionSet_copyContent": "Copy body",
+  "instructionSet_editOriginal": "Edit instruction",
+  "instructionSet_distill": "Save as instruction",
+  "instructionSet_expandInstruction": "Show instruction body",
+  "instructionSet_collapseInstruction": "Hide instruction body",
   "storage_settingsEntrySub": "Usage, recycle bin, snapshots and restore",
   "instructionSet_nameLabel": "Name",
   "instructionSet_descLabel": "Description (optional)",

@@ -14,6 +14,8 @@ Future<void> createInstructionSetTable(Database db) async {
       owner_agent_id  TEXT NOT NULL,
       owner_agent_name TEXT NOT NULL DEFAULT '',
       visibility_version INTEGER NOT NULL DEFAULT 0,
+      pending_sync     INTEGER NOT NULL DEFAULT 0,
+      metadata_json    TEXT NOT NULL DEFAULT '{}',
       created_at      INTEGER NOT NULL,
       updated_at      INTEGER NOT NULL
     )

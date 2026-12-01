@@ -1,3 +1,4 @@
+import 'instruction_message.dart';
 import 'mention_entry.dart';
 import 'attachment_data.dart';
 import 'message.dart';
@@ -25,8 +26,8 @@ class QueuedMessage {
   /// 附件（仅群聊入队路径携带；DM 附件在入队前已立即发送）。
   final List<AttachmentData>? attachments;
 
-  /// 指令集预填标记：出队发送时写入消息 metadata，气泡只展示标题。
-  final String? instructionName;
+  /// 指令消息 metadata：旧 String 标题或结构化快照。
+  final Object? instructionName;
 
   /// 已经交到主机排队。本机不再出队重发，主机回合结束自己接着跑。
   bool hostOwned;
@@ -55,10 +56,7 @@ class QueuedMessage {
   }) {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final metadata = <String, dynamic>{};
-    final instruction = instructionName;
-    if (instruction != null && instruction.isNotEmpty) {
-      metadata['instruction'] = instruction;
-    }
+    instructionMessageMetadata(instructionName, metadata);
     final quote = replyQuoteText;
     if (quote != null && quote.isNotEmpty) {
       metadata['reply_quote'] = quote;

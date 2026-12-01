@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/models/acp_protocol.dart';
+import 'package:shepaw/models/instruction_set.dart';
 import 'package:shepaw/widgets/chat/slash_command_picker.dart';
 
 void main() {
@@ -45,6 +46,65 @@ void main() {
       final many = List.generate(50, (i) => SlashCommandInfo(name: 'cmd$i'));
       final out = SlashCommandPicker.filter(many, '');
       expect(out.length, 20);
+    });
+  });
+
+  group('SlashPaletteEntry instructions', () {
+    InstructionSet instruction(String name, String description) =>
+        InstructionSet(
+          id: name,
+          name: name,
+          content: '',
+          ownerAgentId: '',
+          createdAt: 1,
+          updatedAt: 2,
+          description: description,
+        );
+
+    test('empty query keeps the instruction group when commands fill the limit',
+        () {
+      final entries = SlashPaletteEntry.build(
+        commands: List.generate(
+          30,
+          (index) => SlashCommandInfo(name: 'cmd$index'),
+        ),
+        instructions: [
+          instruction('日报生成', '写每日总结'),
+          instruction('PR 评审', '按团队规范审代码'),
+        ],
+        instructionGroupLabel: '指令',
+      );
+      final out = SlashPaletteEntry.filter(entries, '');
+      expect(out, hasLength(20));
+      expect(out.where((entry) => entry.isHeader), hasLength(1));
+      expect(out.where((entry) => entry.instruction != null), isNotEmpty);
+      expect(out.last.isHeader, isFalse);
+    });
+
+    test('fuzzy matches instruction name + description with a group header', () {
+      final entries = SlashPaletteEntry.build(
+        commands: const [
+          SlashCommandInfo(name: 'plan', description: 'Plan work'),
+        ],
+        instructions: [
+          instruction('日报生成', '写每日总结'),
+          instruction('PR 评审', '按团队规范审代码'),
+        ],
+        instructionGroupLabel: '指令',
+      );
+      final byName = SlashPaletteEntry.filter(entries, '日报');
+      expect(byName.where((e) => e.isHeader), hasLength(1));
+      expect(
+        byName.where((e) => e.instruction?.name == '日报生成'),
+        hasLength(1),
+      );
+      final byDescription = SlashPaletteEntry.filter(entries, '团队规范');
+      expect(
+        byDescription.where((e) => e.instruction?.name == 'PR 评审'),
+        hasLength(1),
+      );
+      expect(SlashPaletteEntry.firstSelectable(byName), 1);
+      expect(SlashPaletteEntry.nextSelectable(byName, 1, -1), 1);
     });
   });
 

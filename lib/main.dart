@@ -13,6 +13,7 @@ import 'services/cli_bundle.dart';
 import 'services/cli_host.dart';
 import 'services/cli_language.dart';
 import 'services/desktop_window_auto_size.dart';
+import 'services/instruction_set_service.dart';
 import 'services/permission_service.dart';
 import 'peer/services/closed_socket.dart';
 import 'peer/services/peer_connection_manager.dart';
@@ -464,6 +465,7 @@ class _MyAppState extends State<MyApp> {
                   final code =
                       Localizations.maybeLocaleOf(context)?.languageCode;
                   if (code != null) {
+                    InstructionSetService.configureLocale(code);
                     unawaited(CliLanguage.sync(code));
                   }
                 }

@@ -8,6 +8,7 @@ import '../../models/message.dart';
 import '../../models/remote_agent.dart';
 import '../../models/attachment_data.dart';
 import '../../models/inference_log_entry.dart';
+import '../../models/instruction_message.dart';
 import '../local_database_service.dart';
 import '../task/task_models.dart';
 import '../cli_approval_coordinator.dart';
@@ -828,15 +829,12 @@ class AgentMessagingService {
   static Map<String, dynamic>? _userMessageMetadata({
     required String content,
     List<AttachmentData>? attachments,
-    String? instructionName,
+    Object? instructionName,
     String? replyQuoteText,
   }) {
     Map<String, dynamic>? meta =
         MessageImplicitPrompt.metadataForTurn(text: content, attachments: attachments);
-    if (instructionName != null && instructionName.isNotEmpty) {
-      meta ??= <String, dynamic>{};
-      meta['instruction'] = instructionName;
-    }
+    meta = instructionMessageMetadata(instructionName, meta);
     // 引用回复：选中部分文字随落库 metadata 持久化，气泡引用块优先展示。
     if (replyQuoteText != null && replyQuoteText.isNotEmpty) {
       meta ??= <String, dynamic>{};
@@ -879,7 +877,7 @@ class AgentMessagingService {
     /// UI bubble, local DB row, and host `user_message_id` share one UUID).
     String? userMessageId,
     /// 指令集标题：写入用户消息 metadata，气泡只展示标题、内容隐式投递。
-    String? instructionName,
+    Object? instructionName,
     /// 排队回合：不在发送当下登记 ActiveTask，等主机真正开跑再接管。
     bool deferredTurn = false,
 
@@ -1855,7 +1853,7 @@ class AgentMessagingService {
     List<AttachmentData>? attachments,
     Message? existingUserMessage,
     String? userMessageId,
-    String? instructionName,
+    Object? instructionName,
     bool deferredTurn = false,
   }) async {
     LoggerService().info('Relaying turn to host', tag: 'AgentMessagingService');

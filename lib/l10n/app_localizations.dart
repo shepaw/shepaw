@@ -11549,6 +11549,49 @@ abstract class AppLocalizations {
   /// **'指令加载失败，请重试'**
   String get chat_instructionLoadFailed;
 
+  /// Shown when a cached instruction has no locally cached body.
+  String get chat_instructionBodyNotCached;
+
+  /// Shown when the Hub role gate forbids managing instruction sets.
+  String get instructionSet_permissionDenied;
+
+  /// Shown when offline instruction edits have not been uploaded.
+  String instructionSet_syncFailed(String error);
+
+  /// Instruction picker management entry.
+  String get chat_instructionManage;
+
+  /// Instruction group in the slash palette.
+  String get chat_instructionGroup;
+
+  /// Hint for the note that accompanies an attached instruction.
+  String get chat_instructionPillHint;
+
+  /// Shown when required instruction variables are still empty.
+  String get chat_instructionVariablesRequired;
+
+  String get instructionSet_builtin;
+
+  String get instructionSet_history;
+
+  String get instructionSet_historyEmpty;
+
+  String get instructionSet_restore;
+
+  String get instructionSet_restored;
+
+  String get instructionSet_saveNewVersion;
+
+  String get instructionSet_copyContent;
+
+  String get instructionSet_editOriginal;
+
+  String get instructionSet_distill;
+
+  String get instructionSet_expandInstruction;
+
+  String get instructionSet_collapseInstruction;
+
   /// No description provided for @storage_settingsEntrySub.
   ///
   /// In zh, this message translates to:

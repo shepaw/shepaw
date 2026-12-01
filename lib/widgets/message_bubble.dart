@@ -2,12 +2,16 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show SelectedContent;
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:markdown/markdown.dart' as md;
 import '../l10n/app_localizations.dart';
 import '../models/client_device_info.dart';
+import '../models/instruction_message.dart';
 import '../models/llm_token_usage.dart';
 import '../models/message.dart';
+import '../screens/instruction_set_editor_screen.dart';
+import '../services/instruction_set_service.dart';
 import '../controllers/chat_message_window.dart';
 import '../theme/app_theme.dart';
 import '../utils/progress_content_utils.dart';
@@ -1019,10 +1023,19 @@ class MessageBubble extends StatelessWidget {
           isMyMessage: isMyMessage,
         );
       default:
-        // 指令集消息：气泡只展示指令标题，完整内容作为隐式消息投递给 agent。
-        final instructionTitle = message.metadata?['instruction'] as String?;
-        if (instructionTitle != null && instructionTitle.isNotEmpty) {
-          return _buildInstructionBubble(context, instructionTitle);
+        // 指令集消息：旧格式只有标题；新格式是可展开的结构化正文快照。
+        final instruction =
+            AttachedInstruction.parseMetadata(message.metadata?['instruction']);
+        if (instruction != null) {
+          // 旧 String metadata 只显示标题；新结构化 legacy 胶囊没有正文快照，
+          // 折叠态要把 message.content（用户补充说明 / 实际下发内容）一起显示。
+          final structuredLegacy =
+              message.metadata?['instruction'] is Map && instruction.legacy;
+          return _buildInstructionBubble(
+            context,
+            instruction,
+            fallbackText: structuredLegacy ? message.content : '',
+          );
         }
         final displayText = GroupTaskStatusParser.strip(_displayContent);
         final rawContent = displayText.isEmpty && _displayContent.isEmpty
@@ -1167,36 +1180,17 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
-  /// 指令集消息气泡：只展示指令标题 + 一个小图标，完整内容隐式投递给 agent。
-  Widget _buildInstructionBubble(BuildContext context, String title) {
-    final textColor = isMyMessage
-        ? Colors.white
-        : Theme.of(context).colorScheme.onSurface;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(
-          Icons.playlist_add_check_outlined,
-          size: 16,
-          color: textColor.withValues(alpha: 0.85),
-        ),
-        const SizedBox(width: 6),
-        Flexible(
-          child: Text(
-            title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: textColor,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              height: 1.3,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
+  /// 指令集消息气泡：折叠态展示标题 + 补充说明；展开态展示本次实际投递的正文。
+  Widget _buildInstructionBubble(
+    BuildContext context,
+    AttachedInstruction instruction, {
+    String fallbackText = '',
+  }) =>
+      _InstructionBubbleBody(
+        instruction: instruction,
+        isMyMessage: isMyMessage,
+        fallbackText: fallbackText,
+      );
 
   /// Collapsible progress/thinking block from [metadata.progress_content],
   /// or a live header indicator while streaming when a tool/thinking title is
@@ -1630,6 +1624,204 @@ class MessageBubble extends StatelessWidget {
         message.from.isAgent ? '🤖' : '👤',
         style: const TextStyle(fontSize: 24),
       ),
+    );
+  }
+}
+
+/// 指令气泡的折叠 / 展开局部状态。
+///
+/// 旧 String metadata 没有正文快照，只显示标题；新结构化 metadata 展开后
+/// 展示当时实际投递给 Agent 的 `content_snapshot`，即使原指令后来被改删。
+class _InstructionBubbleBody extends StatefulWidget {
+  const _InstructionBubbleBody({
+    required this.instruction,
+    required this.isMyMessage,
+    this.fallbackText = '',
+  });
+
+  final AttachedInstruction instruction;
+  final bool isMyMessage;
+
+  /// 结构化 legacy 胶囊没有正文快照时，用来展示用户补充说明。
+  final String fallbackText;
+
+  @override
+  State<_InstructionBubbleBody> createState() => _InstructionBubbleBodyState();
+}
+
+class _InstructionBubbleBodyState extends State<_InstructionBubbleBody> {
+  bool _expanded = false;
+
+  bool get _canExpand =>
+      !widget.instruction.legacy &&
+      widget.instruction.contentSnapshot.trim().isNotEmpty;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final textColor = widget.isMyMessage
+        ? Colors.white
+        : Theme.of(context).colorScheme.onSurface;
+    final instruction = widget.instruction;
+    final note = instruction.userNote.trim();
+    final fallback = widget.fallbackText.trim();
+    final showFallback = instruction.legacy &&
+        fallback.isNotEmpty &&
+        fallback != note &&
+        fallback != instruction.name;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          onTap: _canExpand
+              ? () => setState(() => _expanded = !_expanded)
+              : null,
+          borderRadius: BorderRadius.circular(6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('📌', style: TextStyle(fontSize: 14)),
+              const SizedBox(width: 4),
+              Icon(
+                Icons.playlist_add_check_outlined,
+                size: 16,
+                color: textColor.withValues(alpha: 0.85),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      instruction.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: textColor,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        height: 1.3,
+                      ),
+                    ),
+                    if (note.isNotEmpty)
+                      Text(
+                        note,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: textColor.withValues(alpha: 0.8),
+                          fontSize: 12,
+                          height: 1.3,
+                        ),
+                      ),
+                    if (showFallback)
+                      Text(
+                        fallback,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: textColor.withValues(alpha: 0.8),
+                          fontSize: 12,
+                          height: 1.3,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (_canExpand)
+                Icon(
+                  _expanded ? Icons.expand_less : Icons.expand_more,
+                  size: 18,
+                  color: textColor.withValues(alpha: 0.8),
+                ),
+            ],
+          ),
+        ),
+        if (_expanded && _canExpand) ...[
+          const SizedBox(height: 6),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 240),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: textColor.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: SingleChildScrollView(
+                child: MarkdownBody(
+                  data: instruction.contentSnapshot,
+                  styleSheet: MessageBubble._getStyleSheet(
+                    widget.isMyMessage,
+                    Theme.of(context).colorScheme,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 2),
+          Wrap(
+            spacing: 4,
+            children: [
+              TextButton.icon(
+                onPressed: () async {
+                  await Clipboard.setData(
+                    ClipboardData(text: instruction.contentSnapshot),
+                  );
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(l10n.chat_copiedToClipboard)),
+                  );
+                },
+                icon: const Icon(Icons.copy, size: 14),
+                label: Text(l10n.instructionSet_copyContent),
+                style: TextButton.styleFrom(foregroundColor: textColor),
+              ),
+              TextButton.icon(
+                onPressed: () => unawaited(_editOriginal(context, l10n)),
+                icon: const Icon(Icons.edit_outlined, size: 14),
+                label: Text(l10n.instructionSet_editOriginal),
+                style: TextButton.styleFrom(foregroundColor: textColor),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _editOriginal(
+    BuildContext context,
+    AppLocalizations l10n,
+  ) async {
+    final id = widget.instruction.id.trim();
+    if (id.isEmpty) {
+      _showFailure(context, l10n);
+      return;
+    }
+    try {
+      final item = await InstructionSetService.instance.getById(id);
+      if (!context.mounted) return;
+      if (item == null) {
+        _showFailure(context, l10n);
+        return;
+      }
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => InstructionSetEditorScreen(item: item),
+        ),
+      );
+    } catch (_) {
+      if (context.mounted) _showFailure(context, l10n);
+    }
+  }
+
+  void _showFailure(BuildContext context, AppLocalizations l10n) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(l10n.chat_instructionLoadFailed)),
     );
   }
 }

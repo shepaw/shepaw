@@ -344,6 +344,9 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
   /// 桌面菜单栏「新建玉简」的一次性标记，读完后立刻清掉。
   bool _jadeStartCreating = false;
 
+  /// 桌面菜单栏「新建指令」的一次性标记：只切右栏，不再叠一层全屏页。
+  bool _instructionStartCreating = false;
+
   /// 每个主菜单一份右栏。切菜单只改 [_leftMode]，不重建另外两个 Navigator。
   final Map<_LeftPanelMode, _DeskSlot> _slots = {
     _LeftPanelMode.conversations: _DeskSlot(
@@ -775,17 +778,18 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
     });
   }
 
-  /// Menu bar "New instruction".
+  /// Menu bar "New instruction": switch the right panel and open a new draft.
   void _newInstruction() {
-    if (_leftMode != _LeftPanelMode.mine) _showMode(_LeftPanelMode.mine);
+    setState(() {
+      _leftMode = _LeftPanelMode.mine;
+      _instructionStartCreating = true;
+      final slot = _slots[_LeftPanelMode.mine]!;
+      slot.minePage = MinePage.instructions;
+      slot.rightPanel = _RightPanelView.mineInstructions;
+      _publishRoute(slot);
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _onMinePageSelected(MinePage.instructions);
-      Navigator.push(
-        context,
-        MaterialPageRoute<void>(
-          builder: (_) => const InstructionSetScreen(startCreating: true),
-        ),
-      );
+      if (mounted) setState(() => _instructionStartCreating = false);
     });
   }
 
@@ -1116,7 +1120,10 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
         return const ModelManagementScreen();
 
       case _RightPanelView.mineInstructions:
-        return const InstructionSetScreen(embedded: true);
+        return InstructionSetScreen(
+          embedded: true,
+          startCreating: _instructionStartCreating,
+        );
 
       case _RightPanelView.mineSkills:
         return const SkillManagementScreen();
