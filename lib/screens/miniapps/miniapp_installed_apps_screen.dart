@@ -21,6 +21,7 @@ import '../../services/miniapp/miniapp_session.dart';
 import '../../services/miniapp/miniapp_share_service.dart';
 import 'miniapp_audit_view.dart';
 import 'miniapp_host_screen.dart';
+import 'miniapp_lifecycle_sheet.dart';
 import 'miniapp_permission_editor.dart';
 import 'miniapp_published_versions_screen.dart';
 import 'miniapp_share_open_screen.dart';
@@ -367,6 +368,23 @@ class _MiniAppInstalledAppsScreenState
                   icon: const Icon(Icons.history_outlined),
                   tooltip: '能力调用审计',
                   onPressed: () => _openAudit(<MiniAppInstalledApp>[app]),
+                ),
+                IconButton(
+                  key: Key('miniapp-lifecycle-open-${app.appId}'),
+                  icon: const Icon(Icons.system_update_alt_outlined),
+                  tooltip: '检查更新 / 卸载 / 回滚',
+                  onPressed: () => unawaited(
+                    showMiniAppLifecycleSheet(
+                      context: context,
+                      service: widget.service,
+                      app: app,
+                      // draftId 由面板从 get/生命周期信息里取；list 行没有草稿 id，
+                      // 不在这里伪造。主机不给 draft_id 时升级按钮应禁用。
+                      onChanged: () {
+                        if (mounted) unawaited(_refresh());
+                      },
+                    ),
+                  ),
                 ),
                 IconButton(
                   key: Key('miniapp-grants-${app.appId}'),

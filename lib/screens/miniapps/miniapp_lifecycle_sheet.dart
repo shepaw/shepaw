@@ -125,6 +125,12 @@ class _MiniAppLifecycleSheetState extends State<MiniAppLifecycleSheet> {
 
   Future<void> _select(_LifecycleAction action) async {
     if (_locked) return;
+    // list 行没有本机草稿 id：没有草稿就不能跑自装升级的 install.prepare，
+    // 与其发出一个必被主机拒的帧，不如在这里明确禁用并提示。
+    if (action == _LifecycleAction.upgrade && _draftId.isEmpty) {
+      setState(() => _status = '本机没有该应用的草稿，无法检查更新；请先在开发工具里打开草稿。');
+      return;
+    }
     if (action == _LifecycleAction.rollback && !_info.hasPreviousVersion) {
       return;
     }
@@ -371,7 +377,7 @@ class _MiniAppLifecycleSheetState extends State<MiniAppLifecycleSheet> {
               children: <Widget>[
                 OutlinedButton(
                   key: const Key('miniapp-lifecycle-upgrade'),
-                  onPressed: _locked
+                  onPressed: _locked || _draftId.isEmpty
                       ? null
                       : () => unawaited(_select(_LifecycleAction.upgrade)),
                   child: const Text('检查更新'),
