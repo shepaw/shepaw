@@ -4701,6 +4701,9 @@ class _ChatScreenState extends State<ChatScreen>
     if (channel.isEmpty) return;
     for (final event
         in PeerAgentClientService.instance.recoveryStatesFor(channel)) {
+      // 进页 / 回前台只回放失败态（要给「回填原文」入口）。「正在补回」只在
+      // 票据创建时与恢复驱动的低频重放里出现，不随每次开关页面重弹。
+      if (!peerRecoveryReplayOnEnter(event.phase)) continue;
       unawaited(_onPeerRecoveryEvent(event));
     }
   }
@@ -4749,7 +4752,7 @@ class _ChatScreenState extends State<ChatScreen>
         if (!mounted) return;
         showTopToast(
           context,
-          '这条回复没能补回，可手动重发',
+          peerRecoveryFailedMessage(event.reason),
           icon: Icons.wifi_off,
           color: Colors.orange,
           owner: owner,

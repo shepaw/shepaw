@@ -228,11 +228,14 @@ void main() {
       // 单测没有 sqflite binding；用内存 seam 顶替票据落盘。
       svc.debugPersistRecoveryTicketOverride = (_) async => true;
       svc.debugDeleteRecoveryTicketOverride = (_) async => true;
+      // 这一组测票据本身：让「续传无应答」立刻越过低频续传上限交给票据。
+      svc.debugResumeSlowPollCapOverride = Duration.zero;
     });
 
     tearDown(() async {
       svc.debugSendControlOverride = null;
       svc.debugResumeResponseTimeoutOverride = null;
+      svc.debugResumeSlowPollCapOverride = null;
       svc.debugPersistRecoveryTicketOverride = null;
       svc.debugDeleteRecoveryTicketOverride = null;
       svc.debugClearRecoveryForTest();

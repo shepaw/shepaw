@@ -141,6 +141,7 @@ class PeerRecoveryTicket {
     String? state,
     String? promptContent,
     String? channelId,
+    bool? hostActive,
   }) =>
       PeerRecoveryTicket(
         requestId: requestId,
@@ -155,7 +156,7 @@ class PeerRecoveryTicket {
         agentName: agentName,
         receivedLength: receivedLength,
         promptContent: promptContent ?? this.promptContent,
-        hostActive: hostActive,
+        hostActive: hostActive ?? this.hostActive,
         state: state ?? this.state,
         createdAtMs: createdAtMs,
         attempts: attempts ?? this.attempts,
@@ -243,10 +244,27 @@ class PeerTurnRecoveryEvent {
   final PeerTurnRecoveryPhase phase;
   final PeerRecoveryTicket ticket;
 
-  const PeerTurnRecoveryEvent(this.phase, this.ticket);
+  /// 失败原因（如主机回合以 error 结束时的错误文案）。只随事件走，不落库；
+  /// 冷启动 hydrate 出来的失败态没有它。
+  final String reason;
+
+  const PeerTurnRecoveryEvent(this.phase, this.ticket, {this.reason = ''});
 
   String get channelId => ticket.channelId;
   String get requestId => ticket.requestId;
   String get promptContent => ticket.promptContent;
   String get userMessageId => ticket.userMessageId;
+}
+
+/// 聊天页进页 / 回前台时是否回放该状态。只回放 failed：recovering 的
+/// 「正在补回」提示若每次开关页面都重弹，会让用户以为又断了一次。
+bool peerRecoveryReplayOnEnter(PeerTurnRecoveryPhase phase) =>
+    phase == PeerTurnRecoveryPhase.failed;
+
+/// 补回失败提示文案；主机回合以 error 结束时带上主机给的原因。
+String peerRecoveryFailedMessage(String reason) {
+  final r = reason.trim();
+  if (r.isEmpty) return '这条回复没能补回，可手动重发';
+  final short = r.length > 80 ? '${r.substring(0, 80)}…' : r;
+  return '这条回复没能完成（$short），可手动重发';
 }
