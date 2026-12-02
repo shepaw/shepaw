@@ -1,6 +1,7 @@
-/// 第二用户落地页：解析载荷后展示 manifest / 版本信息 / 签名包引用 / pin 判定。
+/// 第二用户落地页：解析载荷后展示 manifest / 版本信息 / 签名包引用 / pin 判定，
+/// 并提供进入 P2-E1-4 主机全链 + 用户授权确认页的 CTA。
 ///
-/// 不调用 install.commit，不写 `app_installs`；完整安装链是 P2-E1-4。
+/// 本页不直接写 `app_installs`、不直接授权；包字节与确认令牌都由主机把关。
 library;
 
 import 'dart:async';
@@ -11,6 +12,7 @@ import '../../services/miniapp/miniapp_install_service.dart';
 import '../../services/miniapp/miniapp_launch.dart';
 import '../../services/miniapp/miniapp_share_models.dart';
 import '../../services/miniapp/miniapp_share_service.dart';
+import 'miniapp_share_install_confirm_screen.dart';
 
 class MiniAppShareLandingScreen extends StatefulWidget {
   const MiniAppShareLandingScreen({
@@ -19,12 +21,17 @@ class MiniAppShareLandingScreen extends StatefulWidget {
     required this.source,
     this.service,
     this.initialResolution,
+    this.installService,
+    this.clientVersionReader,
   });
 
   final String link;
   final String source;
   final MiniAppShareService? service;
   final MiniAppShareResolution? initialResolution;
+  /// 测试注入：生产留空，由服务默认读取真实 App 版本。
+  final MiniAppInstallService? installService;
+  final MiniAppClientVersionReader? clientVersionReader;
 
   @override
   State<MiniAppShareLandingScreen> createState() =>
@@ -34,15 +41,22 @@ class MiniAppShareLandingScreen extends StatefulWidget {
 class _MiniAppShareLandingScreenState
     extends State<MiniAppShareLandingScreen> {
   late final MiniAppShareService _service;
+  late final MiniAppInstallService _installService;
   late final bool _ownsService;
   String? _parseError;
   String? _localError;
+  String? _installError;
+  bool _busy = false;
 
   @override
   void initState() {
     super.initState();
     _ownsService = widget.service == null;
     _service = widget.service ?? MiniAppShareService();
+    _installService = widget.installService ??
+        MiniAppInstallService(
+          clientVersionReader: widget.clientVersionReader,
+        );
     final parsed = MiniAppShareDeepLink.parse(widget.link);
     if (parsed == null || parsed.source != widget.source) {
       _parseError = '分享链接无效，或来源与落地页不一致';
@@ -67,6 +81,62 @@ class _MiniAppShareLandingScreenState
         setState(() => _localError = '${error.code}: ${error.message}');
       }
     }
+  }
+
+  Future<void> _prepareInstall(MiniAppShareResolution resolution) async {
+    final hint = _packageHint(resolution);
+    if (hint != null || _busy) {
+      setState(() => _installError = hint ?? '正在准备安装');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _installError = null;
+    });
+    try {
+      final prepared = await _installService.prepareShared(
+        link: widget.link,
+        source: widget.source,
+        packageFiles: resolution.packageFiles,
+        appId: resolution.appId,
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => MiniAppShareInstallConfirmScreen(
+            service: _installService,
+            prepare: prepared,
+            link: widget.link,
+            source: widget.source,
+            packageFiles: resolution.packageFiles,
+            resolution: resolution,
+          ),
+        ),
+      );
+    } on MiniAppInstallException catch (error) {
+      if (!mounted) return;
+      setState(() => _installError = '${error.code}: ${error.message}');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _installError = 'E_INPUT_INVALID: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 本批只支持链接内联或 resolve 回传的小包；大包走 pouch.write / Phase 2.5
+  /// channel zip 之前，必须明确提示，不能让 CTA 静默发出空 package_files。
+  String? _packageHint(MiniAppShareResolution resolution) {
+    if (resolution.packageFiles.isEmpty) {
+      return '安装包文件为空：链接未内联 pkg，本批需要带外传递；暂不能安装。'
+          '${resolution.packageHint.isEmpty ? '' : ' ${resolution.packageHint}'}';
+    }
+    if (!resolution.pkgInLink) {
+      return '安装包过大，pkg 未内联到链接；本批需要带外传递（pouch.write / '
+          'Phase 2.5 channel zip 后续支持），暂不能安装。'
+          '${resolution.packageHint.isEmpty ? '' : ' ${resolution.packageHint}'}';
+    }
+    return null;
   }
 
   @override
@@ -111,9 +181,8 @@ class _MiniAppShareLandingScreenState
   Widget _body(MiniAppShareResolution resolution) {
     final policy = resolution.sourcePolicy;
     final bundle = resolution.signatureBundle;
-    final diff = resolution.permissionDiff.isEmpty
-        ? const <Object?>['无权限差异（以 manifest 声明为准）']
-        : resolution.permissionDiff;
+    final diff = resolution.permissionDiffRows;
+    final packageHint = _packageHint(resolution);
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -132,12 +201,18 @@ class _MiniAppShareLandingScreenState
           Text('package_hash：${resolution.packageHash}'),
           Text('root_hash：${resolution.rootHash}'),
           const Divider(height: 24),
-          const Text('权限差异', style: TextStyle(fontWeight: FontWeight.bold)),
-          ...diff.map((item) => Text('· $item')),
+          Column(
+            key: const Key('miniapp-share-landing-permission-diff'),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('权限差异', style: TextStyle(fontWeight: FontWeight.bold)),
+              ...diff.map((item) => Text('· $item')),
+            ],
+          ),
           const SizedBox(height: 8),
           Text('可见范围：${_str(policy['audience'], '仅持有者 / 群成员')}'),
           Text('权限差异说明：${_str(policy['permission_difference'], '不进公开目录')}'),
-          Text('channel 提交：未开放；公开目录：未开放'),
+          const Text('channel 提交：未开放；公开目录：未开放'),
           const Divider(height: 24),
           Text(
             resolution.firstTrust
@@ -156,7 +231,40 @@ class _MiniAppShareLandingScreenState
           const Divider(height: 24),
           Text('manifest 字段数：${resolution.manifest.length}'),
           Text('版本信息字段数：${resolution.versionInfo.length}'),
-          Text('安装状态：${_str(resolution.install['deferred_to'], 'P2-E1-4')} 接手；本页不安装、不授权。'),
+          Text(
+            '安装包文件：${resolution.packageFiles.length} 个'
+            '（${resolution.pkgInLink ? '链接内联 pkg' : '未内联'}）',
+          ),
+          const Text(
+            '完整校验链（P2-E1-4）由主机在确认页执行；本页不直接安装、不直接授权，'
+            '点击下方按钮进入确认页。',
+          ),
+          if (packageHint != null)
+            Padding(
+              key: const Key('miniapp-share-package-hint'),
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                packageHint,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          if (_installError != null)
+            Padding(
+              key: const Key('miniapp-share-install-error'),
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                _installError!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          const SizedBox(height: 12),
+          FilledButton(
+            key: const Key('miniapp-share-install'),
+            onPressed: _busy || packageHint != null
+                ? null
+                : () => unawaited(_prepareInstall(resolution)),
+            child: Text(_busy ? '正在准备安装…' : '安装到本机'),
+          ),
           const SizedBox(height: 8),
           const Text('缺签名 / 过期 / 篡改一律拒绝，不会回退无条件信任；key 不一致走新应用安装流程。'),
         ],

@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:shepaw/peer/models/app_frames.dart';
 import 'package:shepaw/peer/services/peer_connection_manager.dart';
@@ -21,8 +22,21 @@ final String samplePackageHash = 'a' * 64;
 final String sampleRootHash = 'b' * 64;
 final String sampleBundleHash = 'c' * 64;
 
+/// E1-4 内联包：`[[rel, base64url(bytes)], ...]`，路径已按字典序排列。
+final List<List<String>> samplePackageFiles = <List<String>>[
+  <String>['app.json', 'eyJuYW1lIjoiQUkg5b6F5YqeIn0'],
+  <String>['signature.json', 'eyJrZXlJZCI6IjAxMjM0NTY3ODlhYmNkZWYifQ'],
+];
+
+String samplePackageB64() =>
+    base64Url.encode(utf8.encode(jsonEncode(samplePackageFiles)));
+
 String shareLinkFor(String source) =>
     'shepaw://app/com.example.todo/share?source=$source&p=abc-_1234';
+
+/// 主机规定 `pkg` 追加在 `p` 之后；E1-2 的 `split("&p=")` 用例依赖这个顺序。
+String shareLinkWithPackageFor(String source) =>
+    '${shareLinkFor(source)}&pkg=${samplePackageB64()}';
 
 class FakeShareHost {
   final StreamController<PeerControlEvent> _controller =
@@ -65,7 +79,13 @@ class FakeShareHost {
     } else if (phase == 'versions') {
       reply = result(frame, versionsBody());
     } else if (phase == 'create') {
-      reply = result(frame, createBody(source: frame['source'] as String? ?? 'link'));
+      reply = result(
+        frame,
+        createBody(
+          source: frame['source'] as String? ?? 'link',
+          includePackage: frame['include_package'] == true,
+        ),
+      );
     } else if (phase == 'resolve') {
       reply = result(frame, resolveBody(source: frame['source'] as String? ?? 'link'));
     } else {
@@ -123,8 +143,13 @@ Map<String, Object?> versionsBody() => <String, Object?>{
       'channel_submission': false,
     };
 
-Map<String, Object?> createBody({String source = 'link'}) {
-  final link = shareLinkFor(source);
+Map<String, Object?> createBody({
+  String source = 'link',
+  bool includePackage = true,
+}) {
+  final link = includePackage
+      ? shareLinkWithPackageFor(source)
+      : shareLinkFor(source);
   return <String, Object?>{
     'ok': true,
     'phase': 'create',
@@ -175,6 +200,9 @@ Map<String, Object?> createBody({String source = 'link'}) {
     'payload_b64': 'abc-_1234',
     'link': link,
     'qr_text': link,
+    'package_files': includePackage ? samplePackageFiles : <List<String>>[],
+    'pkg_in_link': includePackage,
+    'hint': includePackage ? '' : '安装包未内联，需带外传递',
     'shareable': true,
     'channel_submission': false,
     'install': <String, Object?>{'performed': false, 'deferred_to': 'P2-E1-4'},
@@ -184,55 +212,76 @@ Map<String, Object?> createBody({String source = 'link'}) {
 Map<String, Object?> resolveBody({
   String source = 'group',
   bool firstTrust = true,
-}) =>
-    <String, Object?>{
-      'ok': true,
-      'phase': 'resolve',
-      'app_id': 'com.example.todo',
+  bool includePackage = false,
+  Object? permissionDiff,
+}) {
+  final link = includePackage
+      ? shareLinkWithPackageFor(source)
+      : shareLinkFor(source);
+  return <String, Object?>{
+    'ok': true,
+    'phase': 'resolve',
+    'app_id': 'com.example.todo',
+    'version': '1.0.0',
+    'source': source,
+    'package_hash': samplePackageHash,
+    'root_hash': sampleRootHash,
+    'publisher': <String, Object?>{
+      'id': 'local',
+      'keyId': sampleKeyId,
+      'publicKey': 'public-key',
+    },
+    'publisher_id': 'local',
+    'key_id': sampleKeyId,
+    'public_key': 'public-key',
+    'issued_at': 1730000000000,
+    'expires_at': 1760000000000,
+    'manifest': <String, Object?>{
+      'name': 'AI 待办',
+      'description': '分享版本介绍',
+      'icon': 'assets/icon.png',
+      'homepage': 'https://example.com/todo',
+    },
+    'version_info': <String, Object?>{
       'version': '1.0.0',
-      'source': source,
-      'package_hash': samplePackageHash,
-      'root_hash': sampleRootHash,
-      'publisher': <String, Object?>{
-        'id': 'local',
-        'keyId': sampleKeyId,
-        'publicKey': 'public-key',
-      },
-      'publisher_id': 'local',
-      'key_id': sampleKeyId,
-      'public_key': 'public-key',
-      'issued_at': 1730000000000,
-      'expires_at': 1760000000000,
-      'manifest': <String, Object?>{'name': 'AI 待办'},
-      'version_info': <String, Object?>{
-        'version': '1.0.0',
-        'permissions': <Object?>['storage.read'],
-      },
-      'signature_bundle': <String, Object?>{
-        'scope': 'app:com.example.todo',
-        'package_path': 'package/1.0.0/',
-        'signature_path': 'signature.json',
-        'review_bundle_path': 'meta/review_bundle/1.0.0.json',
-        'review_bundle_hash': sampleBundleHash,
-      },
       'permissions': <Object?>['storage.read'],
-      'permission_diff': <Object?>['新增 storage.read'],
-      'source_policy': sourcePolicyBody(source),
-      'tofu': <String, Object?>{
-        'required': true,
-        'first_trust': firstTrust,
-        'status': firstTrust ? 'pinned' : 'matched',
-        'pin_collection': 'app_share_pins',
-        'pin_id': 'com.example.todo__local',
-        'pinned_tuple': <String, Object?>{
-          'app_id': 'com.example.todo',
-          'publisher_id': 'local',
-          'key_id': sampleKeyId,
+    },
+    'signature_bundle': <String, Object?>{
+      'scope': 'app:com.example.todo',
+      'package_path': 'package/1.0.0/',
+      'signature_path': 'signature.json',
+      'review_bundle_path': 'meta/review_bundle/1.0.0.json',
+      'review_bundle_hash': sampleBundleHash,
+    },
+    'permissions': <Object?>['storage.read'],
+    // 主机 publish.rs 的真实形状；旧 List<String> 桩由 permissionDiff 参数覆盖。
+    'permission_diff': permissionDiff ??
+        <String, Object?>{
+          'previous_version': '0.9.0',
+          'added': <Object?>['storage.read'],
+          'removed': <Object?>['notification.push'],
         },
+    'source_policy': sourcePolicyBody(source),
+    'tofu': <String, Object?>{
+      'required': true,
+      'first_trust': firstTrust,
+      'status': firstTrust ? 'pinned' : 'matched',
+      'pin_collection': 'app_share_pins',
+      'pin_id': 'com.example.todo__local',
+      'pinned_tuple': <String, Object?>{
+        'app_id': 'com.example.todo',
+        'publisher_id': 'local',
+        'key_id': sampleKeyId,
       },
-      'channel_submission': false,
-      'install': <String, Object?>{'performed': false, 'deferred_to': 'P2-E1-4'},
-    };
+    },
+    'link': link,
+    'package_files': includePackage ? samplePackageFiles : <List<String>>[],
+    'pkg_in_link': includePackage,
+    'hint': includePackage ? '' : '安装包未内联，需带外传递',
+    'channel_submission': false,
+    'install': <String, Object?>{'performed': false, 'deferred_to': 'P2-E1-4'},
+  };
+}
 
 Map<String, Object?> sourcePolicyBody(String source) => <String, Object?>{
       'source': source,

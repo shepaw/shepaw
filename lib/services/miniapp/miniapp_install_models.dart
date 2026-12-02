@@ -3,6 +3,80 @@
 /// 主机是唯一权威：这里只做形状解析，不缓存授权结论、不推断版本。
 library;
 
+/// 主机给回的权限差异：发布态是对象 `{previous_version, added, removed}`，
+/// E1-2 的旧测试桩曾用 `List<String>`。两种形状都收，统一产出可显示的行，
+/// 不能把对象静默丢成空列表（落地页会误报「无权限差异」）。
+class MiniAppPermissionDiff {
+  const MiniAppPermissionDiff({
+    this.previousVersion,
+    this.added = const <String>[],
+    this.removed = const <String>[],
+    this.legacyRows = const <String>[],
+  });
+
+  static const empty = MiniAppPermissionDiff();
+
+  factory MiniAppPermissionDiff.fromJson(Object? raw) {
+    if (raw is Map) {
+      final map = _object(raw);
+      final previous = _str(map['previous_version']);
+      return MiniAppPermissionDiff(
+        previousVersion: previous.isEmpty ? null : previous,
+        added: _strings(map['added']),
+        removed: _strings(map['removed']),
+      );
+    }
+    if (raw is List) {
+      return MiniAppPermissionDiff(legacyRows: _strings(raw));
+    }
+    return MiniAppPermissionDiff.empty;
+  }
+
+  final String? previousVersion;
+  final List<String> added;
+  final List<String> removed;
+  final List<String> legacyRows;
+
+  bool get isEmpty =>
+      added.isEmpty && removed.isEmpty && legacyRows.isEmpty;
+
+  /// 给 UI 的统一显示行；旧 `List<String>` 原样保留，对象拆成中文行。
+  List<String> get rows {
+    if (legacyRows.isNotEmpty) return legacyRows;
+    return <String>[
+      if (previousVersion != null && previousVersion!.isNotEmpty)
+        '对比版本：$previousVersion',
+      for (final permission in added) '新增 $permission',
+      for (final permission in removed) '移除 $permission',
+      if (added.isEmpty && removed.isEmpty)
+        '无权限差异（以 manifest 声明为准）',
+    ];
+  }
+}
+
+/// 主机 `chain` 报告里的一步；顺序由主机 D24 cl.7 固定，App 只读不重排。
+class MiniAppChainStep {
+  const MiniAppChainStep({
+    required this.name,
+    required this.status,
+    required this.detail,
+  });
+
+  factory MiniAppChainStep.fromJson(Object? raw) {
+    final map = _object(raw);
+    final detail = map['detail'];
+    return MiniAppChainStep(
+      name: _str(map['name'], _str(map['step'])),
+      status: _str(map['status']),
+      detail: detail is String ? detail : (detail?.toString() ?? ''),
+    );
+  }
+
+  final String name;
+  final String status;
+  final String detail;
+}
+
 /// 授权页里的一项权限。
 class MiniAppPermissionRequest {
   const MiniAppPermissionRequest({
@@ -17,12 +91,12 @@ class MiniAppPermissionRequest {
   factory MiniAppPermissionRequest.fromJson(Object? raw) {
     final map = _object(raw);
     return MiniAppPermissionRequest(
-      permission: map['permission'] as String? ?? map['capability'] as String? ?? '',
-      capability: map['capability'] as String? ?? '',
-      scope: map['scope'] as String? ?? '',
-      persistent: map['persistent'] as bool? ?? false,
-      defaultDecision: map['default'] as String? ?? 'deny',
-      current: map['current'] as String?,
+      permission: _str(map['permission'], _str(map['capability'])),
+      capability: _str(map['capability']),
+      scope: _str(map['scope']),
+      persistent: map['persistent'] == true,
+      defaultDecision: _decision(map['default']) ?? 'deny',
+      current: _decision(map['current']),
     );
   }
 
@@ -181,6 +255,179 @@ class MiniAppInstallResult {
   final bool channelSubmission;
 }
 
+/// P2-E1-4 `install.prepare` 的 group|link 结果。主机跑完 D24 cl.7 全链
+/// 才签发一次性 `approval_token`；App 只解析，不重算绑定、不生成令牌。
+class MiniAppSharedPrepare {
+  const MiniAppSharedPrepare({
+    required this.appId,
+    required this.version,
+    required this.installedVersion,
+    required this.name,
+    required this.description,
+    required this.icon,
+    required this.homepage,
+    required this.publisherId,
+    required this.keyId,
+    required this.publicKey,
+    required this.source,
+    required this.sourcePolicy,
+    required this.permissionDiff,
+    required this.permissions,
+    required this.warnings,
+    required this.approvalToken,
+    required this.approvalExpiresAt,
+    required this.approvalBinding,
+    required this.approvalBindingDigest,
+    required this.firstTrust,
+    required this.tofu,
+    required this.chain,
+    required this.shareable,
+    required this.channelSubmission,
+    required this.packageHash,
+    required this.rootHash,
+    required this.trustTier,
+    required this.clientVersion,
+    required this.upgrade,
+    required this.manifest,
+  });
+
+  factory MiniAppSharedPrepare.fromJson(
+    Object? raw, {
+    String? source,
+    String? clientVersion,
+  }) {
+    final map = _object(raw);
+    final manifest = _object(map['manifest']);
+    final publisher = _object(map['publisher']);
+    final tofu = _object(map['tofu']);
+    final permissionsRaw = map['permissions'];
+    return MiniAppSharedPrepare(
+      appId: _str(map['app_id']),
+      version: _str(map['version']),
+      installedVersion: _nullableStr(map['installed_version']),
+      name: _str(map['name'], _str(manifest['name'])),
+      description: _str(map['description'], _str(manifest['description'])),
+      icon: _str(map['icon'], _str(manifest['icon'])),
+      homepage: _str(map['homepage'], _str(manifest['homepage'])),
+      publisherId: _str(map['publisher_id'], _str(publisher['id'])),
+      keyId: _str(map['key_id'], _str(publisher['keyId'])),
+      publicKey: _str(map['public_key'], _str(publisher['publicKey'])),
+      source: _str(map['source'], source ?? ''),
+      sourcePolicy: _object(map['source_policy']),
+      permissionDiff: MiniAppPermissionDiff.fromJson(map['permission_diff']),
+      permissions: permissionsRaw is List
+          ? permissionsRaw
+              .map(MiniAppPermissionRequest.fromJson)
+              .where((item) => item.permission.isNotEmpty)
+              .toList(growable: false)
+          : const <MiniAppPermissionRequest>[],
+      warnings: _messageObjects(map['warnings']),
+      approvalToken: _str(map['approval_token']),
+      approvalExpiresAt: _int(map['approval_expires_at']) ?? 0,
+      approvalBinding: _object(map['approval_binding']),
+      approvalBindingDigest: _str(map['approval_binding_digest']),
+      firstTrust: map['first_trust'] == true || tofu['first_trust'] == true,
+      tofu: tofu,
+      chain: _chain(map['chain']),
+      shareable: map['shareable'] == true,
+      channelSubmission: map['channel_submission'] == true,
+      packageHash: _str(map['package_hash']),
+      rootHash: _str(map['root_hash']),
+      trustTier: _str(map['trust_tier']),
+      clientVersion: _str(map['client_version'], clientVersion ?? ''),
+      upgrade: map['upgrade'] == true,
+      manifest: manifest,
+    );
+  }
+
+  final String appId;
+  final String version;
+  final String? installedVersion;
+  final String name;
+  final String description;
+  final String icon;
+  final String homepage;
+  final String publisherId;
+  final String keyId;
+  final String publicKey;
+  final String source;
+  final Map<String, Object?> sourcePolicy;
+  final MiniAppPermissionDiff permissionDiff;
+  final List<MiniAppPermissionRequest> permissions;
+  final List<Map<String, Object?>> warnings;
+  final String approvalToken;
+  final int approvalExpiresAt;
+  final Map<String, Object?> approvalBinding;
+  final String approvalBindingDigest;
+  final bool firstTrust;
+  final Map<String, Object?> tofu;
+  final List<MiniAppChainStep> chain;
+  final bool shareable;
+  final bool channelSubmission;
+  final String packageHash;
+  final String rootHash;
+  final String trustTier;
+  final String clientVersion;
+  final bool upgrade;
+  final Map<String, Object?> manifest;
+
+  List<String> get permissionDiffRows => permissionDiff.rows;
+
+  Map<String, bool> defaultGrants() => <String, bool>{
+        for (final item in permissions)
+          item.permission: item.initiallyAllowed,
+      };
+}
+
+/// `install.commit` 的 group|link 结果：主机写安装态后回有序链与审计。
+class MiniAppSharedInstallResult {
+  const MiniAppSharedInstallResult({
+    required this.appId,
+    required this.installedVersion,
+    required this.source,
+    required this.chain,
+    required this.audit,
+    required this.grants,
+    required this.installSessionToken,
+    required this.trustTier,
+    required this.approvalBindingDigest,
+    required this.shareable,
+    required this.channelSubmission,
+  });
+
+  factory MiniAppSharedInstallResult.fromJson(
+    Object? raw, {
+    String? source,
+  }) {
+    final map = _object(raw);
+    return MiniAppSharedInstallResult(
+      appId: _str(map['app_id']),
+      installedVersion: _str(map['installed_version']),
+      source: _str(map['source'], source ?? ''),
+      chain: _chain(map['chain']),
+      audit: _messageObjects(map['audit']),
+      grants: _stringMap(map['grants']),
+      installSessionToken: _str(map['install_session_token']),
+      trustTier: _str(map['trust_tier']),
+      approvalBindingDigest: _str(map['approval_binding_digest']),
+      shareable: map['shareable'] == true,
+      channelSubmission: map['channel_submission'] == true,
+    );
+  }
+
+  final String appId;
+  final String installedVersion;
+  final String source;
+  final List<MiniAppChainStep> chain;
+  final List<Map<String, Object?>> audit;
+  final Map<String, String> grants;
+  final String installSessionToken;
+  final String trustTier;
+  final String approvalBindingDigest;
+  final bool shareable;
+  final bool channelSubmission;
+}
+
 class MiniAppInstalledApp {
   const MiniAppInstalledApp({
     required this.appId,
@@ -286,6 +533,33 @@ class MiniAppOpenedApp {
 
 Map<String, Object?> _object(Object? raw) =>
     raw is Map ? Map<String, Object?>.from(raw) : <String, Object?>{};
+
+String _str(Object? raw, [String fallback = '']) =>
+    raw is String ? raw : fallback;
+
+String? _nullableStr(Object? raw) =>
+    raw is String && raw.isNotEmpty ? raw : null;
+
+String? _decision(Object? raw) {
+  if (raw is String) return raw;
+  if (raw is bool) return raw ? 'allow' : 'deny';
+  return null;
+}
+
+List<Map<String, Object?>> _messageObjects(Object? raw) => raw is List
+    ? raw
+        .map((item) => item is Map
+            ? _object(item)
+            : <String, Object?>{'message': '$item'})
+        .toList(growable: false)
+    : const <Map<String, Object?>>[];
+
+List<MiniAppChainStep> _chain(Object? raw) => raw is List
+    ? raw
+        .map(MiniAppChainStep.fromJson)
+        .where((step) => step.name.isNotEmpty)
+        .toList(growable: false)
+    : const <MiniAppChainStep>[];
 
 List<Map<String, Object?>> _objects(Object? raw) => raw is List
     ? raw.map(_object).toList(growable: false)

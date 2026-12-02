@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:shepaw/peer/models/app_frames.dart';
 import 'package:shepaw/peer/services/peer_connection_manager.dart';
@@ -12,9 +13,31 @@ typedef FakeInstallReply = Map<String, dynamic> Function(
   Map<String, dynamic> frame,
 );
 
+/// E1-4 分享安装测试用的内联包字节（路径按字典序、无重复 rel）。
+final List<List<String>> sharedPackageFiles = <List<String>>[
+  <String>['app.json', 'eyJuYW1lIjoiQUkg5b6F5YqeIn0'],
+  <String>['signature.json', 'eyJrZXlJZCI6IjAxMjM0NTY3ODlhYmNkZWYifQ'],
+];
+
+final String sharedShareLink =
+    'shepaw://app/com.example.todo/share?source=group&p=abc-_1234'
+    '&pkg=${base64Url.encode(utf8.encode(jsonEncode(sharedPackageFiles)))}';
+
+const List<String> sharedChainNames = <String>[
+  'package_hash',
+  'extract_boundaries',
+  'per_file_hash',
+  'root',
+  'signature',
+  'source_attestation',
+  'revocation_blocklist',
+  'version_gate',
+  'permissions',
+];
+
 class FakeInstallHost {
   final StreamController<PeerControlEvent> _controller =
-      StreamController<PeerControlEvent>.broadcast();
+      StreamController<PeerControlEvent>.broadcast(sync: true);
   final List<Map<String, dynamic>> frames = <Map<String, dynamic>>[];
   FakeInstallReply? onRequest;
 
@@ -55,10 +78,14 @@ class FakeInstallHost {
     return true;
   }
 
-  MiniAppInstallService service() => MiniAppInstallService(
+  MiniAppInstallService service({
+    MiniAppClientVersionReader? clientVersionReader,
+  }) =>
+      MiniAppInstallService(
         send: send,
         peerId: 'host-p12',
         events: events,
+        clientVersionReader: clientVersionReader,
       );
 
   Map<String, dynamic> lastFrame() => frames.last;
@@ -215,4 +242,152 @@ Map<String, Object?> renderBody() => <String, Object?>{
       'derived': <String, Object?>{},
       'effects': <Object?>[],
       'list': null,
+    };
+
+List<Map<String, Object?>> sharedChain() => <Map<String, Object?>>[
+      for (final name in sharedChainNames)
+        <String, Object?>{
+          'name': name,
+          'status': 'ok',
+          'detail': '主机已通过',
+        },
+    ];
+
+Map<String, Object?> sharedPrepareBody({
+  String token = 'apt_shared_1',
+  bool firstTrust = true,
+  String source = 'group',
+  String version = '1.2.0',
+}) =>
+    <String, Object?>{
+      'ok': true,
+      'phase': 'prepare',
+      'app_id': 'com.example.todo',
+      'version': version,
+      'installed_version': '1.1.0',
+      'upgrade': true,
+      'package_hash': 'a' * 64,
+      'root_hash': 'b' * 64,
+      'source': source,
+      'trust_tier': 'self',
+      'name': 'AI 待办',
+      'description': '分享版本的介绍文案',
+      'icon': 'assets/icon.png',
+      'homepage': 'https://example.com/todo',
+      'manifest': <String, Object?>{
+        'name': 'AI 待办',
+        'description': '分享版本的介绍文案',
+        'icon': 'assets/icon.png',
+        'homepage': 'https://example.com/todo',
+      },
+      'publisher': <String, Object?>{
+        'id': 'local',
+        'keyId': '0123456789abcdef',
+        'publicKey': 'public-key',
+      },
+      'publisher_id': 'local',
+      'key_id': '0123456789abcdef',
+      'public_key': 'public-key',
+      'source_policy': <String, Object?>{
+        'source': source,
+        'audience': source == 'group' ? '仅群内成员可见' : '持链接者可见',
+        'public_directory': false,
+        'channel_submission': false,
+      },
+      // 真实主机对象形状，不是 E1-2 的 List<String> 假 host。
+      'permission_diff': <String, Object?>{
+        'previous_version': '1.1.0',
+        'added': <Object?>['camera.capture'],
+        'removed': <Object?>['notification.push'],
+      },
+      'permissions': <Object?>[
+        <String, Object?>{
+          'permission': 'storage.read',
+          'capability': 'storage.read',
+          'scope': '',
+          'persistent': false,
+          'default': 'allow',
+          'current': 'allow',
+        },
+        <String, Object?>{
+          'permission': 'agent.chat',
+          'capability': 'agent.chat',
+          'scope': '',
+          'persistent': false,
+          'default': 'allow',
+          'current': 'allow',
+        },
+        <String, Object?>{
+          'permission': 'camera.capture',
+          'capability': 'camera.capture',
+          'scope': '',
+          'persistent': false,
+          'default': 'deny',
+          'current': 'deny',
+        },
+        <String, Object?>{
+          'permission': 'notification.push',
+          'capability': 'notification.push',
+          'scope': '',
+          'persistent': true,
+          'default': 'deny',
+          'current': 'deny',
+        },
+      ],
+      'warnings': <Object?>[
+        <String, Object?>{
+          'field': 'minClientVersion',
+          'required': '2.0.0',
+          'found': '1.0.24',
+          'message': '当前 App 版本 1.0.24 低于 minClientVersion 2.0.0',
+        },
+      ],
+      'approval_token': token,
+      'approval_expires_at': 1795940000000,
+      'approval_binding': <String, Object?>{
+        'kind': 'install',
+        'app_id': 'com.example.todo',
+        'version': version,
+        'permissions_digest': 'perm-1',
+      },
+      'approval_binding_digest': 'bind-shared-1',
+      'first_trust': firstTrust,
+      'tofu': <String, Object?>{
+        'first_trust': firstTrust,
+        'status': firstTrust ? 'pinned' : 'matched',
+        'pin_collection': 'app_share_pins',
+        'pin_id': 'com.example.todo__local',
+      },
+      'chain': sharedChain(),
+      'client_version': '1.0.24',
+      'shareable': false,
+      'channel_submission': false,
+    };
+
+Map<String, Object?> sharedCommitBody({String source = 'group'}) =>
+    <String, Object?>{
+      'ok': true,
+      'phase': 'commit',
+      'app_id': 'com.example.todo',
+      'installed_version': '1.2.0',
+      'source': source,
+      'trust_tier': 'self',
+      'chain': sharedChain(),
+      'audit': <Object?>[
+        <String, Object?>{
+          'action': 'install',
+          'source': source,
+          'app_id': 'com.example.todo',
+          'version': '1.2.0',
+        },
+      ],
+      'grants': <String, Object?>{
+        'storage.read': 'allow',
+        'agent.chat': 'allow',
+        'camera.capture': 'deny',
+      },
+      'install_session_token': 'ist_shared',
+      'approval_binding_digest': 'bind-shared-1',
+      'shareable': false,
+      'channel_submission': false,
     };

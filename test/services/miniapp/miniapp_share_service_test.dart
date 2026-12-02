@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/services/miniapp/miniapp_install_service.dart';
+import 'package:shepaw/services/miniapp/miniapp_share_models.dart';
 import 'package:shepaw/services/miniapp/miniapp_share_service.dart';
 
 import 'miniapp_share_fake_host.dart';
@@ -23,7 +24,7 @@ void main() {
     expect(frame.containsKey('install_session_token'), false);
   });
 
-  test('share.create 生成二维码文本并绑定来源', () async {
+  test('share.create 默认请求内联 pkg，并把 package_files 暴露给作者侧', () async {
     final service = host.service();
     final invite = await service.createInvite(
       appId: 'com.example.todo',
@@ -33,12 +34,31 @@ void main() {
     );
     expect(invite.qrText, invite.link);
     expect(invite.link, contains('source=link&p='));
+    expect(invite.link, contains('&pkg='));
+    expect(invite.pkgInLink, isTrue);
+    expect(invite.packageFiles, samplePackageFiles);
     expect(invite.sourcePolicy['channel_submission'], false);
     expect(service.invite, isNotNull);
     final frame = host.lastFrame();
     expect(frame['phase'], 'create');
     expect(frame['source'], 'link');
+    expect(frame['include_package'], isTrue);
     expect(frame['ttl_ms'], 3600000);
+  });
+
+  test('includePackage=false 走 E1-2 兼容形状，不内联 pkg', () async {
+    final service = host.service();
+    final invite = await service.createInvite(
+      appId: 'com.example.todo',
+      version: '1.0.0',
+      source: 'link',
+      includePackage: false,
+    );
+    expect(invite.link, isNot(contains('&pkg=')));
+    expect(invite.pkgInLink, isFalse);
+    expect(invite.packageFiles, isEmpty);
+    expect(invite.packageHint, isNotEmpty);
+    expect(host.lastFrame()['include_package'], isFalse);
   });
 
   test('share.resolve 返回 TOFU 判定与签名包引用', () async {
@@ -55,6 +75,42 @@ void main() {
     expect(frame['source'], 'group');
     expect(frame['app_id'], 'com.example.todo');
     expect(frame['link'], sampleGroupShareLink);
+  });
+
+  test('resolve 暴露对象形 permission_diff、介绍字段与 package_files', () async {
+    final service = host.service();
+    final link = shareLinkWithPackageFor('group');
+    host.onRequest = (phase, frame) =>
+        host.result(frame, resolveBody(source: 'group', includePackage: true));
+    final resolution = await service.resolve(source: 'group', link: link);
+    expect(resolution.packageFiles, samplePackageFiles);
+    expect(resolution.pkgInLink, isTrue);
+    expect(resolution.name, 'AI 待办');
+    expect(resolution.description, '分享版本介绍');
+    expect(resolution.icon, 'assets/icon.png');
+    expect(resolution.homepage, 'https://example.com/todo');
+    expect(resolution.permissionDiff.previousVersion, '0.9.0');
+    expect(resolution.permissionDiff.added, <String>['storage.read']);
+    expect(resolution.permissionDiff.removed, <String>['notification.push']);
+    expect(
+      resolution.permissionDiffRows,
+      containsAll(<String>[
+        '对比版本：0.9.0',
+        '新增 storage.read',
+        '移除 notification.push',
+      ]),
+    );
+  });
+
+  test('MiniAppShareResolution 仍兼容旧 List<String> permission_diff', () {
+    final resolution = MiniAppShareResolution.fromJson(
+      resolveBody(
+        source: 'link',
+        permissionDiff: <Object?>['新增 storage.read'],
+      ),
+    );
+    expect(resolution.permissionDiffRows, <String>['新增 storage.read']);
+    expect(resolution.pkgInLink, isFalse);
   });
 
   test('主机错误映射成异常并落到 error 状态', () async {

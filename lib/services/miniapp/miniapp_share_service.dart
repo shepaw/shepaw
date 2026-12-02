@@ -72,6 +72,9 @@ class MiniAppShareService extends ChangeNotifier {
     required String version,
     required String source,
     int? ttlMs,
+    // 作者侧默认请求内联包字节；主机装不下链接上限时回 package_files +
+    // pkg_in_link:false + hint，由作者侧明确展示带外传递缺口。
+    bool includePackage = true,
   }) {
     return _guard('create', () async {
       _validateSource(source);
@@ -82,6 +85,7 @@ class MiniAppShareService extends ChangeNotifier {
           'app_id': appId,
           'version': version,
           'source': source,
+          'include_package': includePackage,
           if (ttlMs != null) 'ttl_ms': ttlMs,
         },
       );
@@ -118,7 +122,16 @@ class MiniAppShareService extends ChangeNotifier {
           'link': link,
         },
       );
-      resolution = MiniAppShareResolution.fromJson(reply);
+      final body = <String, Object?>{...reply, 'link': link};
+      // 老主机没有 pkg_in_link / package_files 时，仍能从已解析的链接读回
+      // 内联包；新主机显式回 false（带外大包）时以主机结论为准。
+      if (body['package_files'] == null && parsed.packageFiles.isNotEmpty) {
+        body['package_files'] = parsed.packageFiles;
+      }
+      if (body['pkg_in_link'] == null) {
+        body['pkg_in_link'] = parsed.hasInlinePackage;
+      }
+      resolution = MiniAppShareResolution.fromJson(body);
       return resolution!;
     });
   }

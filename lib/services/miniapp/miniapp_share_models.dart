@@ -1,6 +1,10 @@
 /// P2-E1-2 分享帧的纯数据模型；不引入新的状态框架或序列化代码生成。
 library;
 
+import 'miniapp_install_models.dart' show MiniAppPermissionDiff;
+import 'miniapp_launch.dart'
+    show MiniAppShareDeepLink, normalizeMiniAppPackageFiles;
+
 Map<String, Object?> _map(Object? raw) => raw is Map
     ? Map<String, Object?>.from(raw)
     : const <String, Object?>{};
@@ -18,6 +22,19 @@ int _int(Object? raw) {
 }
 
 bool _bool(Object? raw) => raw == true;
+
+/// 主机 `share.create` / `share.resolve` 都可能给回包文件数组；大包时主机
+/// 会把 `pkg` 从链接里摘掉、改由 `package_files` 带外返回（本批 UI 明确提示）。
+List<List<String>> _packageFiles(
+  Object? raw,
+  MiniAppShareDeepLink? parsedLink,
+) {
+  if (raw == null) return parsedLink?.packageFiles ?? <List<String>>[];
+  return normalizeMiniAppPackageFiles(raw) ?? <List<String>>[];
+}
+
+bool _pkgInLink(Object? raw, MiniAppShareDeepLink? parsedLink) =>
+    raw is bool ? raw : parsedLink?.hasInlinePackage == true;
 
 class MiniAppShareVersion {
   const MiniAppShareVersion({
@@ -91,11 +108,15 @@ class MiniAppShareInvite {
     required this.payloadB64,
     required this.link,
     required this.qrText,
+    required this.packageFiles,
+    required this.pkgInLink,
+    required this.packageHint,
   });
 
   factory MiniAppShareInvite.fromJson(Map<String, Object?> json) {
     final publisher = _map(json['publisher']);
     final link = _str(json['link']);
+    final parsedLink = link.isEmpty ? null : MiniAppShareDeepLink.parse(link);
     return MiniAppShareInvite(
       appId: _str(json['app_id']),
       version: _str(json['version']),
@@ -117,6 +138,9 @@ class MiniAppShareInvite {
       payloadB64: _str(json['payload_b64']),
       link: link,
       qrText: _str(json['qr_text'], link),
+      packageFiles: _packageFiles(json['package_files'], parsedLink),
+      pkgInLink: _pkgInLink(json['pkg_in_link'], parsedLink),
+      packageHint: _str(json['hint']),
     );
   }
 
@@ -140,6 +164,9 @@ class MiniAppShareInvite {
   final String payloadB64;
   final String link;
   final String qrText;
+  final List<List<String>> packageFiles;
+  final bool pkgInLink;
+  final String packageHint;
 }
 
 class MiniAppShareResolution {
@@ -163,10 +190,15 @@ class MiniAppShareResolution {
     required this.sourcePolicy,
     required this.tofu,
     required this.install,
+    required this.packageFiles,
+    required this.pkgInLink,
+    required this.packageHint,
   });
 
   factory MiniAppShareResolution.fromJson(Map<String, Object?> json) {
     final publisher = _map(json['publisher']);
+    final manifest = _map(json['manifest']);
+    final parsedLink = MiniAppShareDeepLink.parse(_str(json['link']));
     return MiniAppShareResolution(
       appId: _str(json['app_id']),
       version: _str(json['version']),
@@ -179,14 +211,18 @@ class MiniAppShareResolution {
       publicKey: _str(json['public_key'], _str(publisher['publicKey'])),
       issuedAt: _int(json['issued_at']),
       expiresAt: _int(json['expires_at']),
-      manifest: _map(json['manifest']),
+      manifest: manifest,
       versionInfo: _map(json['version_info']),
       signatureBundle: _map(json['signature_bundle']),
       permissions: _list(json['permissions']),
-      permissionDiff: _list(json['permission_diff']),
+      // 主机 publish.rs 的 permission_diff 是对象；旧 List<String> 桩保持兼容。
+      permissionDiff: MiniAppPermissionDiff.fromJson(json['permission_diff']),
       sourcePolicy: _map(json['source_policy']),
       tofu: _map(json['tofu']),
       install: _map(json['install']),
+      packageFiles: _packageFiles(json['package_files'], parsedLink),
+      pkgInLink: _pkgInLink(json['pkg_in_link'], parsedLink),
+      packageHint: _str(json['hint']),
     );
   }
 
@@ -196,6 +232,14 @@ class MiniAppShareResolution {
       _str(tofu['pin_collection'], 'app_share_pins');
   String get pinId => _str(tofu['pin_id']);
   Map<String, Object?> get pinTuple => _map(tofu['pinned_tuple']);
+
+  /// 确认页可复用的 manifest 介绍字段。
+  String get name => _str(manifest['name'], appId);
+  String get description => _str(manifest['description']);
+  String get icon => _str(manifest['icon']);
+  String get homepage => _str(manifest['homepage']);
+
+  List<String> get permissionDiffRows => permissionDiff.rows;
 
   final String appId;
   final String version;
@@ -212,8 +256,11 @@ class MiniAppShareResolution {
   final Map<String, Object?> versionInfo;
   final Map<String, Object?> signatureBundle;
   final List<Object?> permissions;
-  final List<Object?> permissionDiff;
+  final MiniAppPermissionDiff permissionDiff;
   final Map<String, Object?> sourcePolicy;
   final Map<String, Object?> tofu;
   final Map<String, Object?> install;
+  final List<List<String>> packageFiles;
+  final bool pkgInLink;
+  final String packageHint;
 }

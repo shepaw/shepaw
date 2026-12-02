@@ -74,7 +74,7 @@ class MiniAppShareInviteScreen extends StatelessWidget {
             const SizedBox(height: 8),
             Text('权限差异：${_str(policy['permission_difference'], '链接 / 群分发不进公开目录')}'),
             Text('可见范围：${_str(policy['audience'], '仅持有者 / 群成员')}'),
-            Text('channel 提交：未开放；公开目录：未开放'),
+            const Text('channel 提交：未开放；公开目录：未开放'),
             const SizedBox(height: 8),
             Text(
               'TOFU：第二用户首次解析会按 (app_id, publisher_id, key_id) 写 '
@@ -83,7 +83,13 @@ class MiniAppShareInviteScreen extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             const Text('仅 E1-1 app.publish 已冻结签名版本可分享；self 本机自装草稿不可分享。'),
-            const Text('本页不安装、不授权；完整安装校验由 P2-E1-4 接手。'),
+            Text(
+              invite.pkgInLink
+                  ? '安装包已内联 pkg（${invite.packageFiles.length} 个文件）；第二用户可直接进入安装确认页。'
+                  : '安装包未内联 pkg：本批需要带外传递；${invite.packageHint.isEmpty ? '暂不能完成第二用户安装。' : invite.packageHint}',
+              key: const Key('miniapp-share-invite-package-hint'),
+            ),
+            const Text('本页不安装、不授权；第二用户点链接进入 P2-E1-4 完整校验与授权确认页。'),
           ],
         ),
       ),

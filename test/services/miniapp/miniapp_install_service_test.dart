@@ -74,6 +74,158 @@ void main() {
     );
   });
 
+  test('prepareShared 的帧形状、主机链和对象形权限差异', () async {
+    final sharedService = host.service(
+      clientVersionReader: () async => '1.0.24',
+    );
+    host.onRequest = (op, frame) => host.result(frame, sharedPrepareBody());
+    final prepared = await sharedService.prepareShared(
+      link: sharedShareLink,
+      source: 'group',
+      packageFiles: sharedPackageFiles,
+      appId: 'com.example.todo',
+    );
+    final frame = host.lastFrame();
+    expect(frame['op'], 'install');
+    expect(frame['phase'], 'prepare');
+    expect(frame['source'], 'group');
+    expect(frame['link'], sharedShareLink);
+    expect(frame['app_id'], 'com.example.todo');
+    expect(frame['package_files'], sharedPackageFiles);
+    expect(frame['client_version'], '1.0.24');
+    expect(frame.containsKey('approval_token'), isFalse);
+    expect(frame.containsKey('preview_session_token'), isFalse);
+    expect(frame.containsKey('install_session_token'), isFalse);
+    expect(validateAppRequest(frame), isNull);
+    expect(prepared.appId, 'com.example.todo');
+    expect(prepared.version, '1.2.0');
+    expect(prepared.description, '分享版本的介绍文案');
+    expect(prepared.publisherId, 'local');
+    expect(prepared.keyId, '0123456789abcdef');
+    expect(prepared.approvalToken, 'apt_shared_1');
+    expect(prepared.approvalBindingDigest, 'bind-shared-1');
+    expect(prepared.firstTrust, isTrue);
+    expect(prepared.permissionDiff.previousVersion, '1.1.0');
+    expect(prepared.permissionDiff.added, <String>['camera.capture']);
+    expect(prepared.permissionDiff.removed, <String>['notification.push']);
+    expect(prepared.chain.map((step) => step.name), sharedChainNames);
+    expect(prepared.shareable, isFalse);
+    expect(prepared.channelSubmission, isFalse);
+    expect(prepared.defaultGrants()['agent.chat'], isTrue);
+    expect(prepared.defaultGrants()['notification.push'], isFalse);
+  });
+
+  test('commitShared 把 approval_token 放在确认门字段，包字节原样往返', () async {
+    final sharedService = host.service(
+      clientVersionReader: () async => '1.0.24',
+    );
+    host.onRequest = (op, frame) => host.result(frame, sharedCommitBody());
+    final result = await sharedService.commitShared(
+      approvalToken: 'apt_shared_1',
+      grants: const <String, bool>{
+        'storage.read': true,
+        'agent.chat': false,
+      },
+      link: sharedShareLink,
+      source: 'group',
+      packageFiles: sharedPackageFiles,
+    );
+    final frame = host.lastFrame();
+    expect(frame['op'], 'install');
+    expect(frame['phase'], 'commit');
+    expect(frame['source'], 'group');
+    expect(frame['link'], sharedShareLink);
+    expect(frame['package_files'], sharedPackageFiles);
+    expect(frame['client_version'], '1.0.24');
+    expect(frame['approval_token'], 'apt_shared_1');
+    expect(frame['grants'], <String, bool>{
+      'storage.read': true,
+      'agent.chat': false,
+    });
+    expect(frame.containsKey('preview_session_token'), isFalse);
+    expect(frame.containsKey('install_session_token'), isFalse);
+    expect(appSessionTokenKind(frame), isNull);
+    expect(validateAppRequest(frame), isNull);
+    expect(result.installedVersion, '1.2.0');
+    expect(result.source, 'group');
+    expect(result.chain.map((step) => step.name), sharedChainNames);
+    expect(result.audit, hasLength(1));
+  });
+
+  test('分享安装的主机闸门错误码原样透传', () async {
+    final sharedService = host.service(
+      clientVersionReader: () async => '1.0.24',
+    );
+    for (final code in <String>[
+      kAppErrorApprovalRequired,
+      kAppErrorClientUnsupported,
+      'E_APP_BLOCKED',
+      'E_PUBLISHER_PIN_MISMATCH',
+      kAppErrorPayloadTooLarge,
+      kAppErrorCacheTampered,
+    ]) {
+      host.onRequest = (op, frame) =>
+          host.error(frame, code, '主机拒绝了分享安装');
+      await expectLater(
+        sharedService.prepareShared(
+          link: sharedShareLink,
+          source: 'group',
+          packageFiles: sharedPackageFiles,
+        ),
+        throwsA(
+          isA<MiniAppInstallException>().having((e) => e.code, 'code', code),
+        ),
+        reason: 'code=$code',
+      );
+    }
+    host.onRequest = (op, frame) =>
+        host.error(frame, kAppErrorApprovalRequired, '令牌已消费');
+    await expectLater(
+      sharedService.commitShared(
+        approvalToken: 'apt_shared_1',
+        grants: const <String, bool>{'storage.read': true},
+        link: sharedShareLink,
+        source: 'group',
+        packageFiles: sharedPackageFiles,
+      ),
+      throwsA(
+        isA<MiniAppInstallException>()
+            .having((e) => e.code, 'code', kAppErrorApprovalRequired),
+      ),
+    );
+  });
+
+  test('client_version 非法或 package_files 畸形时不发帧', () async {
+    final badVersion = host.service(clientVersionReader: () async => '');
+    await expectLater(
+      badVersion.prepareShared(
+        link: sharedShareLink,
+        source: 'group',
+        packageFiles: sharedPackageFiles,
+      ),
+      throwsA(
+        isA<MiniAppInstallException>()
+            .having((e) => e.code, 'code', kAppErrorInputInvalid),
+      ),
+    );
+    final badFiles = host.service(clientVersionReader: () async => '1.0.24');
+    await expectLater(
+      badFiles.prepareShared(
+        link: sharedShareLink,
+        source: 'group',
+        packageFiles: <List<String>>[
+          <String>['app.json', 'abc'],
+          <String>['app.json', 'def'],
+        ],
+      ),
+      throwsA(
+        isA<MiniAppInstallException>()
+            .having((e) => e.code, 'code', kAppErrorInputInvalid),
+      ),
+    );
+    expect(host.frames, isEmpty);
+  });
+
   test('拒绝权限后 invoke 返回 E_PERMISSION_DENIED', () async {
     host.onRequest = (op, frame) {
       if (op == 'invoke') {
