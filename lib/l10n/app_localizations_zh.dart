@@ -1883,19 +1883,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chat_queueClearAll => '清空队列';
 
   @override
-  String get chat_queueDeleteConfirm => '删除这条待发送消息？';
-
-  @override
   String get chat_queueEditHint => '消息内容';
 
   @override
   String get chat_queueEditTitle => '编辑待发送消息';
-
-  @override
-  String get chat_queueMoveUp => '上移';
-
-  @override
-  String get chat_queueMoveDown => '下移';
 
   @override
   String get chat_queueCollapse => '收起';

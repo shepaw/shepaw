@@ -3560,12 +3560,6 @@ abstract class AppLocalizations {
   /// **'清空队列'**
   String get chat_queueClearAll;
 
-  /// No description provided for @chat_queueDeleteConfirm.
-  ///
-  /// In zh, this message translates to:
-  /// **'删除这条待发送消息？'**
-  String get chat_queueDeleteConfirm;
-
   /// No description provided for @chat_queueEditHint.
   ///
   /// In zh, this message translates to:
@@ -3577,18 +3571,6 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'编辑待发送消息'**
   String get chat_queueEditTitle;
-
-  /// No description provided for @chat_queueMoveUp.
-  ///
-  /// In zh, this message translates to:
-  /// **'上移'**
-  String get chat_queueMoveUp;
-
-  /// No description provided for @chat_queueMoveDown.
-  ///
-  /// In zh, this message translates to:
-  /// **'下移'**
-  String get chat_queueMoveDown;
 
   /// No description provided for @chat_queueCollapse.
   ///

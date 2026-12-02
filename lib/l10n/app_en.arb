@@ -780,11 +780,8 @@
     }
   },
   "chat_queueClearAll": "Clear all",
-  "chat_queueDeleteConfirm": "Delete this queued message?",
   "chat_queueEditHint": "Message content",
   "chat_queueEditTitle": "Edit queued message",
-  "chat_queueMoveUp": "Move up",
-  "chat_queueMoveDown": "Move down",
   "chat_queueCollapse": "Collapse",
   "chat_queueExpand": "Expand",
   "chat_queueBadge": "Queued {count}",

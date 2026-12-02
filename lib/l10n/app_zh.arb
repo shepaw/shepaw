@@ -1041,11 +1041,8 @@
     }
   },
   "chat_queueClearAll": "清空队列",
-  "chat_queueDeleteConfirm": "删除这条待发送消息？",
   "chat_queueEditHint": "消息内容",
   "chat_queueEditTitle": "编辑待发送消息",
-  "chat_queueMoveUp": "上移",
-  "chat_queueMoveDown": "下移",
   "chat_queueCollapse": "收起",
   "chat_queueExpand": "展开",
   "chat_queueBadge": "排队 {count}",
