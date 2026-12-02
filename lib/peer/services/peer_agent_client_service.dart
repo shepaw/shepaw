@@ -3243,13 +3243,21 @@ class PeerAgentClientService {
     ));
   }
 
+  /// 两个条件都满足才敢丢弃：mirror 没把这轮报成 running，**且** relay
+  /// 也认为可以收口。`queue_dropped` 本身就是主机已把条目移出队列的权威
+  /// 证据，不再要求 `session_ack{queued}` 到位（单播丢帧会让两端 Future
+  /// 挂到 watchdog）；relay 只在「没有排队确认且已经流出正文」时否决，
+  /// 避免同一个 request_id 复用时把正在输出的回合孤儿化。
   List<String> _queuedIdsToDrop(Iterable<String> requestIds) {
     final mirror = getIt.isRegistered<SessionRuntimeMirror>()
         ? getIt<SessionRuntimeMirror>()
         : null;
     return <String>[
       for (final id in requestIds)
-        if (id.isNotEmpty && mirror?.isRequestRunning(id) != true) id,
+        if (id.isNotEmpty &&
+            mirror?.isRequestRunning(id) != true &&
+            PouchTurnRelay.instance.canDiscardQueuedTurn(id))
+          id,
     ];
   }
 

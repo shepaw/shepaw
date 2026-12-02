@@ -179,6 +179,37 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
+  testWidgets('删除锁抑制下一轮事件循环的重复 tap，不发第二帧 remove',
+      (tester) async {
+    final notifier = ValueNotifier<SessionState>(withQueue(1));
+    addTearDown(notifier.dispose);
+    var deleteCalls = 0;
+    await tester.pumpWidget(wrap(notifier, onDelete: (_) => deleteCalls++));
+
+    final deleteButton = find.byKey(const Key('chat_queue_collapsed_delete'));
+    await tester.tap(deleteButton);
+    await tester.pump();
+    expect(deleteCalls, 1);
+    // 跨过下一个微任务 / 事件循环：microtask 解锁的老实现会让第二次点击
+    // 再发一帧 remove。乐观护盾在真机上通常同帧就移走行，面板这里验证的
+    // 只是「重复帧抑制」，不是可见的 loading 态。
+    await tester.pump();
+    await tester.tap(deleteButton);
+    await tester.pump();
+    expect(deleteCalls, 1, reason: '同一 id 在锁窗口内不能重复发 remove');
+    // 再跨一轮事件循环仍然锁着：15s 兜底之前连点都只发一次。
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.tap(deleteButton);
+    await tester.pump();
+    expect(deleteCalls, 1);
+
+    // 主机把队列清空：锁随权威快照解除，15s 兜底 Timer 一并取消。
+    notifier.value = SessionState.empty('agent:a:s1');
+    await tester.pump();
+    expect(find.byKey(_badgeKey), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('≥2 条时展开态「清空全部」仍要二次确认', (tester) async {
     var cleared = 0;
     final notifier = ValueNotifier<SessionState>(withQueue(2));
@@ -497,7 +528,8 @@ void main() {
     expect(syncCalls, 0);
   });
 
-  testWidgets('onWithdrawAsync 返回 false 时提示失败，不走同步 onWithdraw', (tester) async {
+  testWidgets('onWithdrawAsync 返回 false 时不走同步 onWithdraw 且保留队列行',
+      (tester) async {
     final asyncIds = <String>[];
     var syncCalls = 0;
     final notifier = ValueNotifier<SessionState>(withQueue(1));
@@ -514,9 +546,24 @@ void main() {
     await tester.tap(find.byKey(const Key('chat_queue_collapsed_withdraw')));
     await tester.pumpAndSettle();
 
-    expect(asyncIds, ['t2']);
-    expect(syncCalls, 0);
-    expect(find.byType(SnackBar), findsNothing);
+    expect(asyncIds, ['t2'], reason: '异步撤回回调收到条目 id');
+    expect(syncCalls, 0, reason: '有 onWithdrawAsync 时不能再走同步 onWithdraw');
+    // 失败 Toast 由控制器经事件总线发 ShowSnackBarEvent，这个 widget harness
+    // 没有该管线，无法在这里断言「Toast 真的出现」；那一侧由
+    // test/controllers/chat_queue_send_path_test.dart 的控制器用例覆盖。
+    // 所以这里断言面板真正拥有的效果：不抛异常、不卸载、队列行仍在，
+    // 且面板不自己叠一条 SnackBar。
+    expect(tester.takeException(), isNull);
+    expect(find.byType(SnackBar), findsNothing, reason: '面板不重复弹 Toast');
+    expect(find.byType(ChatQueuePanel), findsOneWidget);
+    expect(find.byKey(_badgeKey), findsOneWidget);
+    expect(find.text('排队消息'), findsOneWidget,
+        reason: 'ACK 失败时队列行的完整正文仍在');
+    expect(
+      find.byKey(const Key('chat_queue_collapsed_withdraw')),
+      findsOneWidget,
+      reason: 'ACK 失败时条目仍在队列里，撤回入口不能消失',
+    );
   });
 
   testWidgets('展开行撤回同样走 onWithdrawAsync，抛错视为 ACK 失败', (tester) async {

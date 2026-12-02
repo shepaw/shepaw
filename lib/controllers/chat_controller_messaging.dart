@@ -9,6 +9,13 @@ part of 'chat_controller.dart';
 // ---------------------------------------------------------------------------
 
 mixin _MessagingOps on _ChatControllerBase {
+  /// 纯附件回合的正文占位：主机靠 `attachments` 与自己的 `[implicit]` 提示
+  /// 表达附件，App 靠 `activatedBubbleAttachmentRefs` 渲染引用。绝不能把
+  /// `saveAttachment` 写进气泡的 `📷 Image: ... (pouch://...)` 描述当正文：
+  /// 那会变成模型看到的 user message、被持久化进聊天历史、还在激活气泡里
+  /// 原样显示，且与主机签名的 `attachments[].pouch_uri` 重复。
+  String _attachmentTurnContent() => '[附件]';
+
   void _forgetDiscardedOutgoing(String? messageId) {
     if (messageId == null || messageId.isEmpty) return;
     messages.removeWhere((message) => message.id == messageId);
@@ -434,32 +441,73 @@ mixin _MessagingOps on _ChatControllerBase {
       hostQueueNonEmpty: runtimeState?.queue.isNotEmpty ?? false,
     );
 
-    // Save all pending attachments and build AttachmentData list.
-    // 纯附件（无正文）没有文本回合可把 pouch_uri 带进主机队列，沿用旧的
-    // 「逐条发送」路径；排队期零气泡只对带正文（或群聊正文+附件）的发送生效。
-    final deferChatInsert = earlyDeferUi && content.trim().isNotEmpty;
+    // 上传期间可能切频道：这次发送的身份快照必须在 await 之前固定。尤其
+    // `isGroupMode` 现在决定纯附件走哪条路由，晚读会拿 B 的身份把 A 的附件
+    // 发给 DM 并解引用 `agentId!`。
+    final sendChannelId = currentChannelId;
+    final sendIsGroupMode = isGroupMode;
+    final sendAgentId = agentId;
+    final sendParentGroupId = sendIsGroupMode
+        ? (groupChannel?.groupFamilyId ?? currentChannelId)
+        : null;
+
+    // 群聊纯附件由 processGroupMessage 的那一条用户气泡承载引用：不能再
+    // 提前插一份附件气泡，否则内存里两条气泡、本地 / 主机各留一行用户记录。
+    // 非排队 DM 纯附件仍走旧的 sendAttachmentToAgent，气泡必须照旧上屏。
+    final pureAttachment = content.trim().isEmpty;
+    final deferChatInsert = earlyDeferUi || (sendIsGroupMode && pureAttachment);
+    var attachmentRejectionNotified = false;
     final persisted = await attachmentCoordinator.persistPending(
       pending: attachmentsToSend,
-      channelId: currentChannelId ?? '',
+      channelId: sendChannelId ?? '',
       userId: getUserId(),
       userName: getUserName(),
-      agentId: agentId ?? '',
-      channelType: isGroupMode ? 'group' : null,
-      parentGroupId: isGroupMode
-          ? (groupChannel?.groupFamilyId ?? currentChannelId)
-          : null,
+      agentId: sendAgentId ?? '',
+      channelType: sendIsGroupMode ? 'group' : null,
+      parentGroupId: sendParentGroupId,
       deferChatInsert: deferChatInsert,
       deleteSavedMessage: (messageId) => chatService.deleteMessage(messageId),
       onMessageSaved: (message) {
+        // 上传途中切了频道：A 的附件气泡不能挂进 B 的聊天流。
+        if (currentChannelId != sendChannelId) return;
         messages.add(message);
         messageIdMap[message.id] = message;
         _notify();
         _emit(RequestScrollToBottomEvent(force: true));
       },
+      onAttachmentRejected: (reason) {
+        if (attachmentRejectionNotified) return;
+        attachmentRejectionNotified = true;
+        // 语义化 key：由聊天页按当前 locale 解析，超限与构建失败分开提示。
+        _emit(ShowSnackBarEvent(
+          reason == 'oversize'
+              ? 'chat_queueAttachmentTooLarge'
+              : 'chat_queueAttachmentBuildFailed',
+        ));
+      },
     );
     final savedAttachmentMessages = persisted.messages;
     final attachmentDataList = persisted.data;
     final hasAttachments = attachmentDataList.isNotEmpty;
+
+    /// 撤回这次 persistPending 已经上屏 / 落库的附件：气泡同步撤，SQLite 行
+    /// 异步删。拒收 Toast 已经由 onAttachmentRejected 弹过，这里不重复提示。
+    void withdrawPersistedAttachmentUi() {
+      for (final message in savedAttachmentMessages) {
+        _forgetDiscardedOutgoing(message.id);
+        unawaited(() async {
+          try {
+            await chatService.deleteMessage(message.id);
+          } catch (_) {}
+        }());
+      }
+    }
+
+    // 上传期间切频道：不把 A 的回合发给 B，也不在 B 里留 A 的附件行。
+    if (currentChannelId != sendChannelId) {
+      withdrawPersistedAttachmentUi();
+      return;
+    }
 
     // 「这条立刻发还是排队」由主机 SessionRuntime 裁决，App 一律把消息交出去。
     // 旧代码用本地 isProcessing + 静默秒数猜上一轮有没有结束，正是气泡提前
@@ -467,25 +515,62 @@ mixin _MessagingOps on _ChatControllerBase {
     var disposition = ChatSendPlanner.decide(
       content: content,
       hasAttachments: hasAttachments,
-      isGroupMode: isGroupMode,
-      hasAgent: agentId != null,
+      isGroupMode: sendIsGroupMode,
+      hasAgent: sendAgentId != null,
     );
 
     switch (disposition) {
       case ChatSendDisposition.empty:
       case ChatSendDisposition.noAgent:
+        // 附件全被拒收时 persistPending 已经补了气泡 / DB 行，而这里没有
+        // 任何回合会接管它们：必须撤回，否则聊天里挂一条永不投递的孤儿。
+        if (persisted.rejectedCount > 0 && !hasAttachments) {
+          withdrawPersistedAttachmentUi();
+        }
         return;
       case ChatSendDisposition.attachmentsOnly:
-        if (!isGroupMode) {
-          for (final msg in savedAttachmentMessages) {
-            await sendAttachmentToAgent(msg);
+        // 纯附件也要交给主机 SessionRuntime 裁决：合成一条短占位正文，与文本
+        // 回合共用 deferredTurn / onHostQueued 路径。逐条 sendAttachmentToAgent
+        // 会抢上一轮的 streaming 锚点；群聊更是一条都不发，附件气泡和 DB 行
+        // 却已经插好，成了永不投递的孤儿。
+        if (earlyDeferUi || sendIsGroupMode) {
+          final attachmentContent = _attachmentTurnContent();
+          if (sendIsGroupMode) {
+            await processGroupMessage(
+              attachmentContent,
+              replyToId: capturedReplyToId,
+              replyQuoteText: capturedReplyQuoteText,
+              attachments: hasAttachments ? attachmentDataList : null,
+              attachmentMessages:
+                  hasAttachments ? savedAttachmentMessages : null,
+              mentions: mentions,
+              instructionName: instructionName,
+              deferredTurn: earlyDeferUi,
+            );
+          } else {
+            await processMessage(
+              attachmentContent,
+              replyToId: capturedReplyToId,
+              replyQuoteText: capturedReplyQuoteText,
+              attachments: hasAttachments ? attachmentDataList : null,
+              attachmentMessages:
+                  hasAttachments ? savedAttachmentMessages : null,
+              instructionName: instructionName,
+              deferredTurn: earlyDeferUi,
+            );
           }
+          return;
+        }
+        // 非排队 DM 保留旧的逐条发送：此时没有上一轮在跑，不存在抢锚点问题。
+        for (final msg in savedAttachmentMessages) {
+          await sendAttachmentToAgent(msg);
         }
         return;
       case ChatSendDisposition.queueText:
         // 防御性分支：主机是唯一裁决者，正常路径不该再命中这里。真到了也
-        // 一律直接交出去，绝不往本机塞第二份待发列表。
-        if (hasAttachments && !isGroupMode) {
+        // 一律直接交出去，绝不往本机塞第二份待发列表。排队时附件不能再用
+        // 旧逐条发送路径重复开一个回合，统一随正文帧交给主机。
+        if (!earlyDeferUi && hasAttachments && !sendIsGroupMode) {
           for (final msg in savedAttachmentMessages) {
             await sendAttachmentToAgent(msg);
           }
@@ -802,6 +887,7 @@ mixin _MessagingOps on _ChatControllerBase {
     final sendQueueSessionKey = _queueSessionKey ?? '';
     String cachedTurnContent = content;
     VoidCallback? stopQueuedContentWatch;
+    VoidCallback? stopHostStartWatch;
     // `streaming.begin(Q.id)` 会顶掉上一轮的锚点：撤回时原样交还，否则
     // P 的下一片 chunk 会在空锚点上造出幽灵「...」气泡。
     final previousStreamingAnchor =
@@ -836,8 +922,10 @@ mixin _MessagingOps on _ChatControllerBase {
     void ensureOptimisticQueueItem(String userMessageId) {
       if (optimisticQueueOpId != null) return;
       final mirror = _queueMirror;
-      final key = _queueSessionKey;
-      if (mirror == null || key == null || key.isEmpty) return;
+      // 0ms 横幅必须和 hostConvergedWithoutThisTurn / 正文监听挂在同一份
+      // 发送时捕获的 session_key：切频道后 _queueSessionKey 已属于别的会话。
+      final key = sendQueueSessionKey;
+      if (mirror == null || key.isEmpty) return;
       optimisticQueueOpId = mirror.addOptimisticQueuedItem(
         sessionKey: key,
         requestId: 'opt_$userMessageId',
@@ -849,6 +937,8 @@ mixin _MessagingOps on _ChatControllerBase {
     /// 本回合从未激活就把共用状态交还给上一轮。已经接管过 UI 的回合
     /// 走自己的收尾，绝不把正在输出的 P 复位。
     void restorePreviousTurnState() {
+      // 迟到的 queued 回执可能来自已经切走的频道：此时共用状态全属于 B。
+      if (currentChannelId != sendChannelId) return;
       if (uiActivated) return;
       // 发送当下就 defer 的回合从未碰过任何共用状态：prevProcessing /
       // previousStreamingAnchor 都是上一轮 P 的。P 可能已经收尾并清掉了
@@ -1064,6 +1154,18 @@ mixin _MessagingOps on _ChatControllerBase {
         _emit(RequestScrollToBottomEvent(force: !isUserScrolledUp));
         return true;
       }
+
+      // 排过队的回合出队时主机不补发 session_ack{started}，只有
+      // session.state(running, turn_id=<request_id>) + message.created；
+      // 一整轮没有 chunk 时首帧激活永远等不到。按 turn_id 认领 running
+      // 快照，复用上面的幂等 activateTurnUi()。
+      stopHostStartWatch = watchHostTurnStart(
+        userMessageId: optimistic.user.id,
+        sessionKey: sendQueueSessionKey,
+        onStarted: () {
+          activateTurnUi();
+        },
+      );
 
       /// 外部刷新把流式占位顶掉时，按原始乐观占位的位置和身份原地补回，
       /// 并带上本轮累积的 metadata 与已经收到的正文。不能用 `DateTime.now()`
@@ -1283,6 +1385,19 @@ mixin _MessagingOps on _ChatControllerBase {
               },
             );
 
+      // 无 chunk 的延迟回合：发帧正常返回且主机确实给了这一轮的回复时，
+      // 补一次幂等激活，别把用户气泡和占位整轮丢掉。主机快照收敛（idle /
+      // 队列里已经没有本条）本身**不能**证明这一轮开跑过：别台设备删掉排队
+      // 条、或 running 快照丢帧都会让它为真，凭空补出一条从未跑过的气泡。
+      // 排队回合的主激活路径是 watchHostTurnStart（认领 turn_id）；这里只
+      // 认「sendMessageToAgent 真的返回了 agentResponse」。
+      if (initiallyDeferred &&
+          !uiActivated &&
+          !sendFailed &&
+          agentResponse != null) {
+        activateTurnUi();
+      }
+
       final handledHistorySupplement = await _handleHistorySupplementIfNeeded(
         remoteAgent: remoteAgent,
         userId: userId,
@@ -1395,6 +1510,7 @@ mixin _MessagingOps on _ChatControllerBase {
       }
       // 监听只属于这一回合，且没有走 queued 分支的暂存引用也不能留着。
       stopQueuedContentWatch?.call();
+      stopHostStartWatch?.call();
       final cid = sendChannelId;
       final id = outgoingUserMessageId;
       if (cid != null && cid.isNotEmpty && id != null && id.isNotEmpty) {
@@ -2160,6 +2276,7 @@ mixin _MessagingOps on _ChatControllerBase {
     final sendQueueSessionKey = _queueSessionKey ?? '';
     String cachedTurnContent = content;
     VoidCallback? stopQueuedContentWatch;
+    VoidCallback? stopHostStartWatch;
     String? optimisticQueueOpId;
     var optimisticQueueSettled = false;
 
@@ -2185,8 +2302,10 @@ mixin _MessagingOps on _ChatControllerBase {
     void ensureOptimisticQueueItem() {
       if (optimisticQueueOpId != null) return;
       final mirror = _queueMirror;
-      final key = _queueSessionKey;
-      if (mirror == null || key == null || key.isEmpty) return;
+      // 与 hostConvergedWithoutThisTurn / 正文监听同一份发送时捕获的 key：
+      // 切频道后不能再把 A 的 0ms 横幅挂到 B 的会话上。
+      final key = sendQueueSessionKey;
+      if (mirror == null || key.isEmpty) return;
       optimisticQueueOpId = mirror.addOptimisticQueuedItem(
         sessionKey: key,
         requestId: 'opt_$sendUserMessageId',
@@ -2197,6 +2316,8 @@ mixin _MessagingOps on _ChatControllerBase {
 
     /// 从未激活的回合收尾：把共用状态原样交还上一轮（包括停止按钮）。
     void restorePreviousSharedState() {
+      // 切频道后这一份 isProcessing / token / 滚动态属于 B 的回合。
+      if (currentChannelId != sendChannelId) return;
       if (uiActivated || myEpoch != null) return;
       if (sharedStateOwned) {
         if (identical(acpCancellationToken, turnToken)) {
@@ -2323,6 +2444,16 @@ mixin _MessagingOps on _ChatControllerBase {
       sessionKey: sendQueueSessionKey,
       channelId: sendChannelId ?? '',
       onContent: (next) => cachedTurnContent = next,
+    );
+    // 排过队的群回合出队时只有 session.state(running, turn_id=<request_id>)，
+    // 没有 session_ack{started}；整轮没有 onAgentStart / chunk 时也必须补建
+    // 用户气泡并推进 gate。只用发送时捕获的 session_key 认领。
+    stopHostStartWatch = watchHostTurnStart(
+      userMessageId: sendUserMessageId,
+      sessionKey: sendQueueSessionKey,
+      onStarted: () {
+        if (deferUi) activateGroupTurnUi();
+      },
     );
 
     /// 每个群流式帧都先确认本回合已激活（首帧即 session_ack started 的等价
@@ -2546,6 +2677,7 @@ mixin _MessagingOps on _ChatControllerBase {
       }
       debugGroupAllDoneForTest = null;
       stopQueuedContentWatch?.call();
+      stopHostStartWatch?.call();
       // 只在本回合**确实激活过**（myEpoch 只在 activateGroupTurnUi 里赋值）
       // 且代际仍是自己的时候清理。排队回合没激活 / 失败 / 被拒时，共用
       // 状态全属于上一轮，一个字段都不能碰。
@@ -2693,7 +2825,7 @@ mixin _MessagingOps on _ChatControllerBase {
         await attachmentService.buildAttachmentData(attachmentMessage);
     if (attachmentData == null) return;
     if (attachmentData.exceedsSizeLimit) {
-      _emit(ShowSnackBarEvent('File too large (max 20MB) to send to agent'));
+      _emit(ShowSnackBarEvent('chat_queueAttachmentTooLarge'));
       return;
     }
 

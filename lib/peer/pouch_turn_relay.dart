@@ -53,6 +53,8 @@ class QueueMutationAck {
     this.snapshot,
     this.message,
     this.persistWarning,
+    this.legacyOk = false,
+    this.removedAttachments = const <Map<String, dynamic>>[],
   });
 
   final String status;
@@ -63,6 +65,18 @@ class QueueMutationAck {
   /// 内存与广播已生效，只有磁盘没写上。操作本身按成功收敛。
   final String? persistWarning;
 
+  /// `remove` / `clear` 真正删掉的排队条所带的附件（文件名 + pouch_uri 配对）。
+  /// 主机只在 `queue_ack` 定向回执里下发，edit / move / reorder / noop / 老主机
+  /// 均为空；撤回路径据此把纯附件排队条放回输入框，不再依赖 `previews()`。
+  final List<Map<String, dynamic>> removedAttachments;
+
+  /// 老主机只回 `kind:'queue_ok'`，既没有 `affected_ids` 也没有快照。
+  /// 判据只是「op 名字认识」（`edit|remove|move|clear`），**不检查是否真的删掉
+  /// 了条目**：空队列上的 `clear`、迟到的 `remove` 同样回 queue_ok。
+  /// 它只够用来停止本地等待（[releaseLocalWaits]），不是删除证据，绝不能驱动
+  /// 草稿 / 附件回填或 `gone`。只有 legacy 帧置位，v2 的 `queue_ack` 恒为假。
+  final bool legacyOk;
+
   bool get accepted => const <String>{
         'ok',
         'noop',
@@ -72,13 +86,22 @@ class QueueMutationAck {
   bool get changed => status == 'ok';
   bool get alreadyStarted => status == 'already_started';
 
-  /// 主机确实命中并删掉了排队条目。
+  /// 主机确实命中并删掉了排队条目：只认 `status=ok` 且 `affected_ids` 非空。
   ///
   /// [accepted] 的语义保持不变：`noop` / `not_found` / `already_started`
-  /// 同样是「主机收下了这次改动并给了权威快照」，控制器必须先解除本地
-  /// 等待；但只有本 getter 为真时才有条目真的出队，才该释放这些回合的
-  /// 本地 Future（另一台设备删掉排队条时会另有 `queue_dropped` 定向帧）。
+  /// 同样是「主机收下了这次改动并给了权威快照」，控制器必须先收敛护盾；
+  /// 但只有本 getter 为真时才有条目真的出队，才该回填草稿 / 附件、标记
+  /// `gone`（另一台设备删掉排队条时会另有 `queue_dropped` 定向帧）。
+  /// 老主机的 `queue_ok` 不带 affected_ids，且压根不保证删过东西，不能算。
   bool get removed => status == 'ok' && affectedIds.isNotEmpty;
+
+  /// 是否该解开本机还在等的发送 Future / 恢复票据。
+  ///
+  /// 老主机的 `queue_ok` 至少说明主机受理并给了终态回执（`session_ack{queued}`
+  /// 丢帧时也可能只剩这一帧），足以停止本地等待；但它**不是**删除证明，
+  /// 所以 [removed] 与 `gone` 都不认 [legacyOk]。控制器 `_sendQueueChange`
+  /// 用本 getter 决定释放，撤回的草稿 / 附件回填只跟 [removed] 走。
+  bool get releaseLocalWaits => removed || legacyOk;
 }
 
 /// 客户端把群编排 / 本机回合交给持有储物袋的主机。
@@ -1061,6 +1084,36 @@ class PouchTurnRelay {
     pending.completer.complete();
   }
 
+  /// `queue_dropped` 本身就是「主机已把这条从队列里摘掉」的权威证据。
+  ///
+  /// `session_ack{disposition:'queued'}` 是单播且可能丢帧，而 `queue_dropped`
+  /// 是 live 帧、会先于 durable `session.state` 到达；等 `noteHostQueue` 补上
+  /// `hostQueued` 时没有重试，强行要求 `hostQueued` 会让 service `_pending`、
+  /// relay `_pending` 和发送 Future 一直挂到 25h / 30min watchdog。
+  /// 只保留一条保护：**没有排队确认且已经流出正文**的 running 回合不能丢弃
+  /// （running 快照丢帧时同理，避免把流式回合孤儿化）。没有在途回合时没有
+  /// 可孤儿化的东西，返回 true。service 的 `_queuedIdsToDrop` 用同一判据。
+  bool canDiscardQueuedTurn(String requestId) {
+    final pending = _pending[requestId];
+    if (pending == null) return true; // 没有 relay 在途回合可孤儿化
+    if (!pending.hostQueued && pending.receivedContentLength > 0) return false;
+    return true;
+  }
+
+  /// 测试 seam：观察在途回合的排队 / 正文标记，验证 `session_ack{queued}`
+  /// 丢帧时 `queue_dropped` 仍能同时解开 service 与 relay 的等待。
+  @visibleForTesting
+  ({bool hostQueued, bool heardFromHost, int receivedContentLength})?
+      debugPendingFlags(String requestId) {
+    final pending = _pending[requestId];
+    if (pending == null) return null;
+    return (
+      hostQueued: pending.hostQueued,
+      heardFromHost: pending.heardFromHost,
+      receivedContentLength: pending.receivedContentLength,
+    );
+  }
+
   /// 测试 seam：造一个挂在 relay `_pending` 上的在途回合，验证
   /// [settlePendingForHostIdle] 真能把等着的 Future 解开。
   /// 线上不调用；不设 watchdog（单测不跑 30 分钟）。
@@ -1317,6 +1370,26 @@ class PouchTurnRelay {
       final rawStatus = (data['status'] as String?)?.trim() ?? '';
       status = rawStatus.isEmpty ? 'error' : rawStatus;
     }
+    // 只有 remove / clear 真正删掉条目时才带 `removed_attachments`。
+    // 脏值一律丢掉：撤回路径要按 pouch_uri 重建附件，非 pouch:// 引用和
+    // 缺 file_name 的条目都不能塞给调用方（后者统一兜底为「附件」）。
+    final rawRemovedAttachments = data['removed_attachments'];
+    final removedAttachments = <Map<String, dynamic>>[];
+    if (rawRemovedAttachments is List) {
+      for (final entry in rawRemovedAttachments) {
+        if (entry is! Map) continue;
+        final uri = entry['pouch_uri'];
+        if (uri is! String || !uri.startsWith('pouch://')) continue;
+        final rawName = entry['file_name'];
+        final fileName = rawName is String && rawName.trim().isNotEmpty
+            ? rawName
+            : '附件';
+        removedAttachments.add(<String, dynamic>{
+          'file_name': fileName,
+          'pouch_uri': uri,
+        });
+      }
+    }
     final warning = data['persist_warning'];
     return QueueMutationAck(
       status: status,
@@ -1324,6 +1397,10 @@ class PouchTurnRelay {
       snapshot: snapshot,
       message: data['message'] as String?,
       persistWarning: warning is String && warning.isNotEmpty ? warning : null,
+      // 老主机用 `queue_ok` 代替 `queue_ack`，帧里既没有 affected_ids 也没有
+      // 快照。它只能进 [QueueMutationAck.releaseLocalWaits]，不能进 `removed`。
+      legacyOk: kind == 'queue_ok',
+      removedAttachments: removedAttachments,
     );
   }
 
@@ -1377,15 +1454,15 @@ class PouchTurnRelay {
       return;
     }
     // 另一台设备删掉了这条排队回合：定向终止，不再等 25 小时队列 watchdog。
-    // 只在主机确实把它排队、而且还没流出任何正文时收口：同一个 request_id
-    // 被复用（一条在跑、一条已删）时，running 那条的流不能被孤儿化。
+    // 与 [canDiscardQueuedTurn] 同源：queue_dropped 自己就是主机已移除的
+    // 证据，不需要等可能丢帧的 `session_ack{queued}`；只保护「没排队确认且
+    // 已流出正文」的 running 回合，避免同一 request_id 复用时孤儿化流。
     if (kind == 'queue_dropped') {
       final pending = _pending[requestId];
       // service 的 releaseQueuedLocalWaits 可能已经先 complete 过：这里仍要
       // 把 _pending 里的槽位清掉，discardPending 自己对 completed 是 no-op。
       final safeToDiscard = pending != null &&
-          pending.hostQueued &&
-          (!pending.heardFromHost || pending.receivedContentLength == 0);
+          (pending.hostQueued || pending.receivedContentLength == 0);
       if (safeToDiscard) {
         discardPending(requestId);
         final dropped = _pending.remove(requestId);

@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import '../models/attachment_data.dart';
 import '../models/message.dart';
 import '../models/pending_attachment.dart';
@@ -11,12 +13,16 @@ class PersistedAttachments {
   final List<Message> messages;
   final List<AttachmentData> data;
 
+  /// 排队期上传/构建失败的附件数：气泡与 SQLite 行都已保留，只是没进帧。
+  final int rejectedCount;
+
   const PersistedAttachments({
     required this.messages,
     required this.data,
+    this.rejectedCount = 0,
   });
 
-  bool get isEmpty => messages.isEmpty && data.isEmpty;
+  bool get isEmpty => messages.isEmpty && data.isEmpty && rejectedCount == 0;
   bool get isNotEmpty => !isEmpty;
 }
 
@@ -130,7 +136,12 @@ class PendingAttachmentQueue {
 class ChatAttachmentCoordinator {
   ChatAttachmentCoordinator(this._attachmentService);
 
-  final AttachmentService _attachmentService;
+  AttachmentService _attachmentService;
+
+  /// 测试 seam：替换底层附件服务，不碰 controller 的 late final 字段。
+  @visibleForTesting
+  set debugAttachmentServiceForTest(AttachmentService service) =>
+      _attachmentService = service;
 
   /// Persist each pending file and build sendable [AttachmentData] entries.
   ///
@@ -154,6 +165,10 @@ class ChatAttachmentCoordinator {
     void Function(Message message)? onMessageSaved,
     bool deferChatInsert = false,
     Future<void> Function(String messageId)? deleteSavedMessage,
+
+    /// 排队期构建失败 / 超限的附件：DB 行和气泡都还给用户，同时通知调用方
+    /// 弹一次提示，不能静默丢掉上传结果。
+    void Function(String reason)? onAttachmentRejected,
   }) async {
     if (pending.isEmpty) {
       return const PersistedAttachments(messages: [], data: []);
@@ -161,6 +176,7 @@ class ChatAttachmentCoordinator {
 
     final savedMessages = <Message>[];
     final attachmentDataList = <AttachmentData>[];
+    var rejectedCount = 0;
 
     for (final att in pending) {
       final message = await _attachmentService.saveAttachment(
@@ -179,30 +195,38 @@ class ChatAttachmentCoordinator {
       }
       if (message == null) continue;
 
-      // 排队中的附件只保留 `AttachmentData`（含 pouch_uri）：气泡不插、
-      // 临时 DB 行不留，否则跨端删除 / 重启后聊天记录里会挂孤儿附件气泡。
-      if (deferChatInsert) {
-        if (deleteSavedMessage != null) {
-          try {
-            await deleteSavedMessage(message.id);
-          } catch (_) {
-            // 删不掉也不能把上传结果丢掉：主机仍持有 pouch 引用。
-          }
-        }
-      } else {
-        savedMessages.add(message);
-        onMessageSaved?.call(message);
-      }
+      // 所有保存下来的 Message 都要交给调用方：排队回合用它们的描述串出
+      // 非空正文、出队时用 metadata 上的 pouch:// 引用补渲染。非排队模式
+      // 才立刻把附件气泡插进聊天流。
+      savedMessages.add(message);
+      if (!deferChatInsert) onMessageSaved?.call(message);
 
       final attData = await _attachmentService.buildAttachmentData(message);
-      if (attData != null && !attData.exceedsSizeLimit) {
-        attachmentDataList.add(attData);
+      if (attData == null || attData.exceedsSizeLimit) {
+        if (deferChatInsert) {
+          // 上传结果拿不到 / 超大：保留刚写的临时 DB 行并补上气泡，绝不
+          // 让「零气泡」把附件吞成一条文本回合。
+          rejectedCount++;
+          onMessageSaved?.call(message);
+          onAttachmentRejected
+              ?.call(attData == null ? 'build_failed' : 'oversize');
+        }
+        continue;
+      }
+      attachmentDataList.add(attData);
+      if (deferChatInsert && deleteSavedMessage != null) {
+        try {
+          await deleteSavedMessage(message.id);
+        } catch (_) {
+          // 删不掉也不能把上传结果丢掉：主机仍持有 pouch 引用。
+        }
       }
     }
 
     return PersistedAttachments(
       messages: savedMessages,
       data: attachmentDataList,
+      rejectedCount: rejectedCount,
     );
   }
 

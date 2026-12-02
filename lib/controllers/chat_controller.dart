@@ -109,6 +109,7 @@ class _QueueAckOutcome {
     required this.accepted,
     required this.changed,
     required this.removed,
+    this.removedAttachments = const <Map<String, dynamic>>[],
     this.gone = false,
   });
 
@@ -116,11 +117,16 @@ class _QueueAckOutcome {
       : accepted = false,
         changed = false,
         removed = false,
+        removedAttachments = const <Map<String, dynamic>>[],
         gone = false;
 
   final bool accepted;
   final bool changed;
   final bool removed;
+
+  /// 定向 `queue_ack` 带回、这次真的删掉的排队条附件（name + pouch_uri）。
+  /// 主机 `previews()` 不再发 `attachment_uris`，撤回回填只能信这份定向回执。
+  final List<Map<String, dynamic>> removedAttachments;
 
   /// `already_started` / `not_found`：条目已经不在可编辑队列里。
   final bool gone;
@@ -2260,6 +2266,55 @@ abstract class _ChatControllerBase extends ChangeNotifier
     return () => mirror.changes.removeListener(capture);
   }
 
+  /// 排队回合被主机提升为 running 时立刻接管 UI。
+  ///
+  /// `session_ack{started}` 只在「提交即开跑」时发；真正排过队的回合出队时
+  /// 主机只广播 `session.state(state=running, turn_id=<request_id>)`，再发
+  /// `message.created` / chunk。若这一轮恰好没有任何 chunk（缓存命中、
+  /// 立即失败、空回复），只靠 `onStreamChunk` 激活就永远建不出用户气泡、
+  /// 流式占位与 ActiveTask，停止按钮也整轮缺失。按 turn_id 认领 running
+  /// 快照补上这条兜底路径，和首帧激活共用同一个幂等 `activateTurnUi()`。
+  ///
+  /// relay 的 `request_id` 是内部生成的 uuid，**不等于** `user_message_id`：
+  /// 先在带排队项的快照里按 `user_message_id` 找到权威 `request_id` 缓存
+  /// 下来，再用它认领 `turn_id`。必须等一份比发送时更新的 running 快照，
+  /// 否则「上一轮 P 正在跑 + 本条刚入队」会被误认成自己开跑，提前建出气泡。
+  /// 排队快照整个丢了时这里不激活，由发送成功路径的兜底 `activateTurnUi()`
+  /// 与 durable `message.created` 补齐。
+  VoidCallback? watchHostTurnStart({
+    required String userMessageId,
+    required String sessionKey,
+    required void Function() onStarted,
+  }) {
+    final mirror = _queueMirror;
+    if (mirror == null || sessionKey.isEmpty) return null;
+    final bare = bareMessageId(userMessageId);
+    if (bare.isEmpty) return null;
+    final initialRevision = mirror.peek(sessionKey)?.value.revision ?? 0;
+    var fired = false;
+    String? hostRequestId;
+    void capture() {
+      if (fired) return;
+      final state = mirror.peek(sessionKey)?.value;
+      if (state == null) return;
+      for (final item in state.queue) {
+        if (item.optimistic || !queueIdentityKeys(item).contains(bare)) continue;
+        hostRequestId = item.requestId;
+      }
+      if (!state.isRunning || state.revision <= initialRevision) return;
+      if (hostRequestId == null) return;
+      final turnId = bareMessageId(state.turnId);
+      final wanted = bareMessageId(hostRequestId!);
+      if (turnId.isEmpty || wanted.isEmpty || turnId != wanted) return;
+      fired = true;
+      onStarted();
+    }
+
+    mirror.changes.addListener(capture);
+    capture();
+    return () => mirror.changes.removeListener(capture);
+  }
+
   static String _queueFailureKey(String op) {
     if (op == 'edit') return 'chat_queueEditFailed';
     if (op == 'move' || op == 'reorder') return 'chat_queueReorderFailed';
@@ -2304,6 +2359,9 @@ abstract class _ChatControllerBase extends ChangeNotifier
     );
     if (outcome.changed) return QueueEditResult.applied;
     if (outcome.gone) return QueueEditResult.gone;
+    // 主机对「正文没变」的编辑回 status=noop：内容已经是用户输入的那份，
+    // 弹层应当按成功关闭，不能显示内联错误，也不能弹 Toast。
+    if (outcome.accepted) return QueueEditResult.applied;
     return QueueEditResult.failed;
   }
 
@@ -2369,8 +2427,12 @@ abstract class _ChatControllerBase extends ChangeNotifier
   }
 
   /// 只有 `status=ok && affectedIds.isNotEmpty` 才回填草稿：`already_started`
-  /// / `not_found` / `noop` 都带权威快照，但条目根本没被这次操作删掉，
-  /// 把正文塞回输入框会诱导用户在回合已经开跑后再发一遍。
+  /// / `not_found` / `noop` / 老主机 `queue_ok` 都带权威快照或表示主机收到了，
+  /// 但条目根本没被这次操作删掉，把正文塞回输入框会诱导用户在回合已经开跑
+  /// 后再发一遍。
+  /// 附件也要一并回填：只用定向 `queue_ack.removed_attachments` 里 name +
+  /// `pouch_uri` 成对的数据。主机 `previews()` 已不再发 `attachment_uris`，
+  /// 而 `attachment_names` 与 URI 的下标本来就不保证对齐。
   Future<bool> withdrawQueuedMessageAsync(String id) async {
     if (_rejectOptimisticQueueOp(id) || !_queueHas(id)) return false;
     String? content;
@@ -2394,9 +2456,30 @@ abstract class _ChatControllerBase extends ChangeNotifier
       itemId: id,
       opId: opId,
     );
-    if (outcome.removed && content != null && content.isNotEmpty) {
+    final restoredAttachments = <AttachmentData>[];
+    for (var i = 0; i < outcome.removedAttachments.length; i++) {
+      final entry = outcome.removedAttachments[i];
+      final uri = entry['pouch_uri'];
+      if (uri is! String || !uri.startsWith('pouch://')) continue;
+      final name = entry['file_name'];
+      restoredAttachments.add(AttachmentData.fromJson(<String, dynamic>{
+        'file_name': name is String && name.trim().isNotEmpty
+            ? name
+            : '附件 ${i + 1}',
+        'mime_type': 'application/octet-stream',
+        'size': 0,
+        'type': 'file',
+        // `_restorePendingAttachments` 优先用 pouch:// 引用重建，
+        // 不需要把文件字节重新搬一遍。
+        'extra': <String, dynamic>{'pouch_uri': uri},
+      }));
+    }
+    // 纯附件排队条正文为空，也要靠附件把它放回输入框。
+    final hasText = content != null && content.isNotEmpty;
+    if (outcome.removed && (hasText || restoredAttachments.isNotEmpty)) {
       _restoreQueueToComposer(
         failedContent: content,
+        failedAttachments: restoredAttachments,
         replyToId: replyToId,
         replyQuoteText: replyQuote,
       );
@@ -2573,7 +2656,11 @@ abstract class _ChatControllerBase extends ChangeNotifier
       // 只有主机明确说「删掉了这些 id」才解开本机等待。not_found /
       // already_started / noop 都表示条目不是被这次操作删掉的：护盾按快照
       // 收敛即可，绝不能把仍在跑 / 已开跑的回合当排队条释放掉。
-      if ((op == 'remove' || op == 'clear') && ack.removed) {
+      // 老主机 `queue_ok` 对任何已知 op 都回（包括空队列上的过期 remove），
+      // 它不能算 removed（否则会凭空回填草稿），但必须停止本地等待，否则
+      // 发送 Future 与恢复票据会挂到 25h watchdog；主机用 releaseLocalWaits
+      // 把这两件事分开。
+      if ((op == 'remove' || op == 'clear') && ack.releaseLocalWaits) {
         PeerAgentClientService.instance.releaseQueuedLocalWaits(
           <String>{...ids, ...ack.affectedIds}.toList(),
         );
@@ -2587,6 +2674,7 @@ abstract class _ChatControllerBase extends ChangeNotifier
         accepted: true,
         changed: ack.changed,
         removed: ack.removed,
+        removedAttachments: ack.removedAttachments,
         gone: ack.alreadyStarted || ack.status == 'not_found',
       );
     } catch (e) {

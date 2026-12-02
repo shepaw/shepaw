@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/peer/pouch_turn_relay.dart';
 import 'package:shepaw/peer/services/hub_event_client.dart';
+import 'package:shepaw/peer/services/session_runtime_mirror.dart';
+import 'package:shepaw/service_locator.dart' show getIt;
 import 'package:shepaw/services/chat_service.dart';
 import 'package:shepaw/services/messaging/agent_messaging_service.dart';
 import 'package:shepaw/services/task/task_models.dart';
@@ -96,25 +100,93 @@ void main() {
     });
   });
 
-  group('queue_ack 的 accepted / removed 语义', () {
-    test('already_started / not_found 是 accepted，但绝不是 removed', () {
-      const alreadyStarted = QueueMutationAck(status: 'already_started');
-      const notFound = QueueMutationAck(status: 'not_found');
-      const noop = QueueMutationAck(status: 'noop');
-      const removed = QueueMutationAck(
-        status: 'ok',
-        affectedIds: <String>['q1'],
-      );
+  group('queue_ack 的权威快照收敛', () {
+    test('线上帧经 relay 解析出 accepted/changed/removed 并落地权威快照', () async {
+      // 不再手搓 QueueMutationAck 再把自己的字段抄回帧里自证。ACK 全部由
+      // 真实 `relay.mutateQueue` + `onEvent` 解析出来；removed 门控本地等待
+      // 与撤回草稿的行为由 test/controllers/chat_queue_send_path_test.dart 的
+      // 'queue_ack not_found 不解开本地等待，ok+affectedIds 才解开'、
+      // '老主机 queue_ok 释放本地等待但不回填草稿，v2 ok 才回填' 覆盖。
+      final mirror = SessionRuntimeMirror();
+      final registeredMirror = !getIt.isRegistered<SessionRuntimeMirror>();
+      if (registeredMirror) {
+        getIt.registerSingleton<SessionRuntimeMirror>(mirror);
+        addTearDown(() => getIt.unregister<SessionRuntimeMirror>());
+      }
+      final active = registeredMirror ? mirror : getIt<SessionRuntimeMirror>();
+      final relay = PouchTurnRelay.instance;
+      relay.resetForPouchSwitch();
+      addTearDown(() {
+        relay.debugSendControlOverride = null;
+        relay.resetForPouchSwitch();
+      });
 
-      expect(alreadyStarted.accepted, isTrue);
-      expect(notFound.accepted, isTrue);
-      expect(noop.accepted, isTrue);
-      expect(alreadyStarted.removed, isFalse);
-      expect(notFound.removed, isFalse);
-      expect(noop.removed, isFalse);
-      expect(removed.accepted, isTrue);
-      expect(removed.changed, isTrue);
-      expect(removed.removed, isTrue);
+      Map<String, dynamic> authoritative(int revision) => <String, dynamic>{
+            'session_key': 'queue_ack_effect',
+            'revision': revision,
+            'state': 'idle',
+            'turn_id': '',
+            'peer_id': 'peer-x',
+            'queue': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'request_id': 'q1',
+                'position': 1,
+                'preview': '排队',
+                'content': '排队全文',
+              },
+            ],
+            'at': 1000 + revision,
+            'hub_id': 'hub-test',
+          };
+
+      Future<QueueMutationAck> ackFromWire(
+        String status,
+        int revision,
+        List<String> affectedIds,
+      ) {
+        relay.debugSendControlOverride = (peerId, frame) async {
+          scheduleMicrotask(() => relay.onEvent(<String, dynamic>{
+                'request_id': frame['request_id'],
+                'kind': 'queue_ack',
+                'status': status,
+                'affected_ids': affectedIds,
+                'snapshot': authoritative(revision),
+              }));
+          return true;
+        };
+        return relay.mutateQueue(
+          hostPeerId: 'peer-x',
+          channelId: 'queue_ack_effect',
+          op: 'remove',
+          itemId: 'q1',
+          itemIds: <String>['q1'],
+        );
+      }
+
+      // status → accepted / changed / removed。
+      final expectations = <String, List<bool>>{
+        'already_started': <bool>[true, false, false],
+        'not_found': <bool>[true, false, false],
+        'noop': <bool>[true, false, false],
+        'ok': <bool>[true, true, true],
+      };
+      var revision = 0;
+      for (final entry in expectations.entries) {
+        final expected = entry.value;
+        final ack = await ackFromWire(
+          entry.key,
+          ++revision,
+          entry.key == 'ok' ? <String>['q1'] : <String>[],
+        );
+        expect(ack.status, entry.key);
+        expect(ack.accepted, expected[0], reason: '${entry.key}: accepted');
+        expect(ack.changed, expected[1], reason: '${entry.key}: changed');
+        expect(ack.removed, expected[2], reason: '${entry.key}: removed');
+      }
+
+      // 真实副作用：随帧权威快照只能经 onEvent 落到镜像（不是 ack 字段自证）。
+      expect(active.stateFor('queue_ack_effect').revision, 4);
+      expect(active.stateFor('queue_ack_effect').queue.single.requestId, 'q1');
     });
   });
 

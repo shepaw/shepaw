@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shepaw/controllers/chat_controller.dart';
 import 'package:shepaw/peer/pouch_turn_relay.dart';
 import 'package:shepaw/peer/services/peer_agent_client_service.dart';
 import 'package:shepaw/peer/services/session_runtime_mirror.dart';
@@ -67,9 +68,10 @@ void main() {
     int revision = 7,
     List<Map<String, dynamic>>? queue,
     String hubId = 'hub-a',
+    String sessionKey = 'agent:a:s1',
   }) =>
       <String, dynamic>{
-        'session_key': 'agent:a:s1',
+        'session_key': sessionKey,
         'revision': revision,
         'state': 'idle',
         'turn_id': '',
@@ -258,6 +260,243 @@ void main() {
     expect(relay.debugPendingQueueOpIds, isEmpty);
   });
 
+  test('旧主机 queue_ok 只解除本地等待、不证明删除（草稿不回填），迟到 queue_ack 快照仍收敛',
+      () async {
+    final frames = <Map<String, dynamic>>[];
+    relay.debugSendControlOverride = (peerId, frame) async {
+      frames.add(Map<String, dynamic>.from(frame));
+      // mutateQueue 先登记 opId 再发帧，同步回包能真实走完 ACK 路径。
+      relay.onEvent(<String, dynamic>{
+        'request_id': frame['request_id'],
+        'kind': 'queue_ok',
+      });
+      return true;
+    };
+    mirror.apply(snapshot(
+      revision: 7,
+      queue: <Map<String, dynamic>>[queuedItem('q1'), queuedItem('q2')],
+    ));
+
+    // 1) 回执语义：老主机只要认识 op 名就回 queue_ok，空队列 clear / 迟到的
+    // remove 也回。它不能算 removed，只能算「可以停止本地等待」。
+    final legacyAck = await relay.mutateQueue(
+      hostPeerId: 'host-1',
+      channelId: 'ch-1',
+      op: 'remove',
+      sessionKey: 'agent:a:s1',
+      itemId: 'q1',
+      itemIds: const <String>['q1'],
+    );
+    expect(frames.single['type'], 'pouch_session_queue');
+    expect(legacyAck.status, 'ok');
+    expect(legacyAck.legacyOk, isTrue);
+    expect(legacyAck.affectedIds, isEmpty);
+    expect(legacyAck.snapshot, isNull);
+    expect(legacyAck.removedAttachments, isEmpty);
+    expect(legacyAck.removed, isFalse,
+        reason: 'queue_ok 不保证删过条目，不能驱动草稿 / 附件回填或 gone');
+    expect(legacyAck.releaseLocalWaits, isTrue,
+        reason: '但足以停止本地等待，否则发送 Future 挂到 25h watchdog');
+    expect(const QueueMutationAck(status: 'ok').removed, isFalse);
+    expect(const QueueMutationAck(status: 'ok').releaseLocalWaits, isFalse,
+        reason: 'v2 queue_ack 没有 affectedIds 时也不能释放');
+    expect(
+      const QueueMutationAck(
+        status: 'ok',
+        affectedIds: <String>['q1'],
+      ).removed,
+      isTrue,
+    );
+
+    // 2) 控制器 seam：真实跑一次撤回。legacyOk 必须解开本机在途等待，
+    // 但绝不能把 q1 的正文 / 附件放回输入框（旧的 removed=true 就会）。
+    const cid = 'psess_legacy_ok';
+    final controller = ChatController(
+      agentId: 'legacy-agent',
+      initialAgentName: 'A1',
+      initialChannelId: cid,
+      getUserId: () => 'u',
+      getUserName: () => 'U',
+    );
+    addTearDown(controller.dispose);
+    controller.currentChannelId = cid;
+    controller.debugSkipReloadsForTest = true;
+    controller.debugAgentSourcePeerId = 'peer-legacy';
+    final key = controller.sessionRuntimeKey!;
+    mirror.apply(snapshot(
+      sessionKey: key,
+      revision: 7,
+      queue: <Map<String, dynamic>>[queuedItem('q1')],
+    ));
+    final wait = svc.debugSeedPendingTurn(
+      requestId: 'q1',
+      peerId: 'peer-legacy',
+      channelId: cid,
+    );
+    addTearDown(svc.debugClearPendingForTest);
+    final events = <ChatEvent>[];
+    final subscription = controller.events.listen(events.add);
+    addTearDown(subscription.cancel);
+
+    final restored = await controller.withdrawQueuedMessageAsync('q1');
+    // 事件总线异步投递：先让微任务落地再断言有没有 Restore 事件。
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    expect(restored, isFalse, reason: 'removed=false 的撤回不能报告成功');
+    expect(events.whereType<RestoreQueueToComposerEvent>(), isEmpty,
+        reason: '旧的 removed=true 会把 q1 全文塞回输入框，诱导重复发送');
+    await expectLater(
+      wait.timeout(const Duration(seconds: 1)),
+      completes,
+      reason: '控制器必须按 ack.releaseLocalWaits 解开本机等待',
+    );
+    expect(svc.hasInflightForChannel(cid), isFalse);
+
+    // 3) 超时后迟到的 queue_ack 带权威快照，仍是唯一的收敛源。
+    relay.debugSendControlOverride = (peerId, frame) async {
+      frames.add(Map<String, dynamic>.from(frame));
+      return true;
+    };
+    final lateFuture = relay.mutateQueue(
+      hostPeerId: 'host-1',
+      channelId: 'ch-1',
+      op: 'remove',
+      sessionKey: 'agent:a:s1',
+      itemId: 'q2',
+      itemIds: const <String>['q2'],
+      timeout: const Duration(milliseconds: 20),
+    );
+    await pumpEventQueue();
+    final lateId = frames.last['request_id'] as String;
+    await expectLater(lateFuture, throwsA(isA<TimeoutException>()));
+    expect(relay.debugPendingQueueOpIds, isEmpty);
+    expect(
+      () => relay.onEvent(<String, dynamic>{
+        'request_id': lateId,
+        'kind': 'queue_ack',
+        'status': 'ok',
+        'affected_ids': <String>['q2'],
+        'snapshot': snapshot(revision: 8, queue: <Map<String, dynamic>>[]),
+      }),
+      returnsNormally,
+    );
+    await pumpEventQueue();
+    expect(mirror.stateFor('agent:a:s1').revision, 8);
+    expect(mirror.stateFor('agent:a:s1').queue, isEmpty,
+        reason: '迟到 ACK 的权威快照照样收敛镜像');
+    expect(relay.debugPendingQueueOpIds, isEmpty);
+  });
+
+  test('queue_dropped 不越过 relay 守卫：已收正文的 running 回合不被 service 丢弃',
+      () async {
+    const id = 'dup-running-1';
+    final svcFuture = svc.debugSeedPendingTurn(
+      requestId: id,
+      peerId: 'peer-1',
+      channelId: 'ch-dup',
+    );
+    final relayFuture = relay.debugSeedRelayPending(requestId: id);
+    var relayCompleted = false;
+    var svcCompleted = false;
+    unawaited(relayFuture.then((_) => relayCompleted = true));
+    unawaited(svcFuture.then((_) => svcCompleted = true));
+
+    relay.onSessionAck(<String, dynamic>{
+      'request_id': id,
+      'disposition': 'queued',
+    });
+    relay.onEvent(<String, dynamic>{
+      'request_id': id,
+      'kind': 'chunk',
+      'chunk': '已经流出的正文',
+      'offset': 0,
+    });
+    // running 快照丢帧：mirror 查不到这条，单靠 isRequestRunning 会误放。
+    expect(mirror.isRequestRunning(id), isFalse);
+    final flags = relay.debugPendingFlags(id);
+    expect(flags?.hostQueued, isFalse,
+        reason: 'chunk 进度帧已经解除排队标记');
+    expect(flags!.receivedContentLength, greaterThan(0));
+    expect(relay.canDiscardQueuedTurn(id), isFalse);
+    expect(relay.canDiscardQueuedTurn('no-such-turn'), isTrue,
+        reason: 'relay 没有在途回合时没有可孤儿化的东西');
+    expect(relay.debugPendingFlags('no-such-turn'), isNull);
+
+    svc.debugInjectControlForTest(
+      'pouch_turn_event',
+      <String, dynamic>{
+        'request_id': id,
+        'kind': 'queue_dropped',
+        'end_reason': 'cancelled',
+        'session_key': 'agent:a:s1',
+      },
+      peerId: 'peer-1',
+    );
+    await pumpEventQueue();
+    expect(relayCompleted, isFalse,
+        reason: 'service 先跑的 releaseQueuedLocalWaits 不能无条件 discardPending');
+    expect(svcCompleted, isFalse);
+    expect(relay.isWatching(id), isTrue);
+    expect(svc.hasInflightForChannel('ch-dup'), isTrue);
+
+    // 回合自己收尾时 done 仍能解开 relay 的 completer。
+    relay.onEvent(<String, dynamic>{'request_id': id, 'kind': 'done'});
+    await expectLater(relayFuture, completes);
+    svc.debugClearPendingForTest();
+  });
+
+  test('session_ack{queued} 丢帧时 queue_dropped 同时解开 service 与 relay 等待',
+      () async {
+    const id = 'queued-ack-lost';
+    // 单播回执整帧丢失：两端都只挂着「已发出、还没任何主机帧」的在途回合。
+    final svcFuture = svc.debugSeedPendingTurn(
+      requestId: id,
+      peerId: 'peer-1',
+      channelId: 'ch-ack-lost',
+    );
+    final relayFuture = relay.debugSeedRelayPending(requestId: id);
+    final flags = relay.debugPendingFlags(id);
+    expect(flags, isNotNull);
+    expect(flags!.hostQueued, isFalse);
+    expect(flags.heardFromHost, isFalse);
+    expect(flags.receivedContentLength, 0);
+    expect(mirror.isRequestRunning(id), isFalse);
+    expect(relay.canDiscardQueuedTurn(id), isTrue,
+        reason: 'queue_dropped 自己就是主机移除证据，不能等 hostQueued');
+
+    var svcCompleted = false;
+    var relayCompleted = false;
+    unawaited(svcFuture.then((_) => svcCompleted = true));
+    unawaited(relayFuture.then((_) => relayCompleted = true));
+
+    // 走 service 的真实 control handler：releaseQueuedLocalWaits → relay.onEvent。
+    svc.debugInjectControlForTest(
+      'pouch_turn_event',
+      <String, dynamic>{
+        'request_id': id,
+        'kind': 'queue_dropped',
+        'end_reason': 'cancelled',
+        'session_key': 'agent:a:s1',
+      },
+      peerId: 'peer-1',
+    );
+    await pumpEventQueue();
+    expect(svcCompleted, isTrue, reason: 'service 的等待不能被旧 hostQueued 闸门挂死');
+    expect(relayCompleted, isTrue, reason: 'relay 的 queue_dropped 守卫必须同源放行');
+    await expectLater(
+      svcFuture.timeout(const Duration(seconds: 1)),
+      completes,
+    );
+    await expectLater(
+      relayFuture.timeout(const Duration(seconds: 1)),
+      completes,
+    );
+    expect(svc.hasInflightForChannel('ch-ack-lost'), isFalse);
+    expect(relay.isWatching(id), isFalse);
+    expect(relay.debugPendingFlags(id), isNull,
+        reason: 'relay 的 _pending 槽位也要被摘掉');
+    svc.debugClearPendingForTest();
+  });
+
   test('resetForPouchSwitch 以 error ack 收口在途队列改动', () async {
     final frames = <Map<String, dynamic>>[];
     relay.debugSendControlOverride = (peerId, frame) async {
@@ -349,6 +588,91 @@ void main() {
     );
     expect(mirror.stateFor('agent:a:s1').hostPeerId, 'peer-b',
         reason: 'ACK 快照要归到回执来自的那台主机');
+  });
+
+  test('queue_ack 的 removed_attachments 只收合法 pouch:// 配对并补齐文件名',
+      () async {
+    relay.debugSendControlOverride = (peerId, frame) async {
+      relay.onEvent(<String, dynamic>{
+        'request_id': frame['request_id'],
+        'kind': 'queue_ack',
+        'status': 'ok',
+        'affected_ids': <String>['q-att'],
+        'removed_attachments': <Object?>[
+          <String, dynamic>{
+            'file_name': 'a.pdf',
+            'pouch_uri': 'pouch://p/a.pdf',
+          },
+          <String, dynamic>{'pouch_uri': 'pouch://p/b.png'}, // 缺文件名
+          <String, dynamic>{
+            'file_name': '',
+            'pouch_uri': 'pouch://p/c.png',
+          }, // 空文件名
+          <String, dynamic>{
+            'file_name': 7,
+            'pouch_uri': 'pouch://p/d.png',
+          }, // 非字符串文件名
+          <String, dynamic>{
+            'file_name': 'e.png',
+            'pouch_uri': 'file:///tmp/e.png',
+          }, // 非 pouch://
+          <String, dynamic>{
+            'file_name': 'f.png',
+            'pouch_uri': '',
+          }, // 空 uri
+          <String, dynamic>{'file_name': 'g.png'}, // 缺 uri
+          'not-a-map',
+          42,
+          <String, dynamic>{
+            'file_name': 'h.png',
+            'pouch_uri': 'pouch://p/h.png',
+            'extra': 'ignored',
+          },
+        ],
+        'snapshot': snapshot(revision: 8),
+      });
+      return true;
+    };
+    final ack = await relay.mutateQueue(
+      hostPeerId: 'host-1',
+      channelId: 'ch-1',
+      op: 'remove',
+      sessionKey: 'agent:a:s1',
+      itemId: 'q-att',
+      itemIds: const <String>['q-att'],
+    );
+    expect(ack.removed, isTrue);
+    expect(ack.releaseLocalWaits, isTrue);
+    expect(ack.removedAttachments, <Map<String, dynamic>>[
+      <String, dynamic>{'file_name': 'a.pdf', 'pouch_uri': 'pouch://p/a.pdf'},
+      <String, dynamic>{'file_name': '附件', 'pouch_uri': 'pouch://p/b.png'},
+      <String, dynamic>{'file_name': '附件', 'pouch_uri': 'pouch://p/c.png'},
+      <String, dynamic>{'file_name': '附件', 'pouch_uri': 'pouch://p/d.png'},
+      <String, dynamic>{'file_name': 'h.png', 'pouch_uri': 'pouch://p/h.png'},
+    ], reason: '脏值跳过、缺名字兜底、只保留成对字段给撤回路径');
+
+    // 老主机 / edit / move / noop 都没有该字段；字段类型不对也不能凭空造附件。
+    expect(const QueueMutationAck(status: 'ok').removedAttachments, isEmpty);
+    relay.debugSendControlOverride = (peerId, frame) async {
+      relay.onEvent(<String, dynamic>{
+        'request_id': frame['request_id'],
+        'kind': 'queue_ack',
+        'status': 'noop',
+        'removed_attachments': 'not-a-list',
+      });
+      return true;
+    };
+    final noopAck = await relay.mutateQueue(
+      hostPeerId: 'host-1',
+      channelId: 'ch-1',
+      op: 'move',
+      itemId: 'q-att',
+    );
+    expect(noopAck.status, 'noop');
+    expect(noopAck.removedAttachments, isEmpty);
+    expect(noopAck.removed, isFalse);
+    expect(noopAck.releaseLocalWaits, isFalse);
+    expect(relay.debugPendingQueueOpIds, isEmpty);
   });
 
   test('queue_dropped 释放本机等待并收口 relay 的 _pending 排队回合', () async {

@@ -107,6 +107,15 @@ class QueuedItem {
   final String? replyQuote;
   final int attachmentCount;
   final List<String> attachmentNames;
+
+  /// DEPRECATED（只保留老主机兼容解析，撤回路径已不读本字段）。
+  ///
+  /// 旧主机 `previews()` 曾随排队条下发 `attachment_uris`；新主机已停止
+  /// 下发，撤回时一律改用 `queue_ack.removed_attachments` 的
+  /// 「file_name + pouch_uri」配对（`QueueMutationAck.removedAttachments`）重建
+  /// 待发送附件。字段与解析留着只是让旧快照仍能被无损投影 / copy，别再拿它
+  /// 判断某个排队条有没有附件。老主机没有该字段时恒为空列表。
+  final List<String> attachmentUris;
   final String? instructionName;
   final int? queuedAtMs;
 
@@ -123,6 +132,7 @@ class QueuedItem {
     this.replyQuote,
     this.attachmentCount = 0,
     this.attachmentNames = const <String>[],
+    this.attachmentUris = const <String>[],
     this.instructionName,
     this.queuedAtMs,
     this.optimistic = false,
@@ -133,6 +143,15 @@ class QueuedItem {
     final names = json['attachment_names'] is List
         ? (json['attachment_names'] as List)
             .whereType<String>()
+            .toList(growable: false)
+        : const <String>[];
+    // 老主机兼容解析：只收非空字符串 uri；非字符串 / 空串一律跳过。
+    // 该字段已不再供撤回使用，这里也不再按 pouch:// 前缀过滤（老主机可能
+    // 给别的引用形式），投影只是原样保留，别丢字段。
+    final uris = json['attachment_uris'] is List
+        ? (json['attachment_uris'] as List)
+            .whereType<String>()
+            .where((uri) => uri.trim().isNotEmpty)
             .toList(growable: false)
         : const <String>[];
     return QueuedItem(
@@ -146,6 +165,7 @@ class QueuedItem {
       attachmentCount:
           (json['attachment_count'] as num?)?.toInt() ?? names.length,
       attachmentNames: names,
+      attachmentUris: uris,
       instructionName: json['instruction_name'] as String?,
       queuedAtMs: (json['queued_at_ms'] as num?)?.toInt(),
     );
@@ -162,6 +182,7 @@ class QueuedItem {
     String? replyQuote,
     int? attachmentCount,
     List<String>? attachmentNames,
+    List<String>? attachmentUris,
     String? instructionName,
     int? queuedAtMs,
     bool? optimistic,
@@ -176,6 +197,7 @@ class QueuedItem {
         replyQuote: replyQuote ?? this.replyQuote,
         attachmentCount: attachmentCount ?? this.attachmentCount,
         attachmentNames: attachmentNames ?? this.attachmentNames,
+        attachmentUris: attachmentUris ?? this.attachmentUris,
         instructionName: instructionName ?? this.instructionName,
         queuedAtMs: queuedAtMs ?? this.queuedAtMs,
         optimistic: optimistic ?? this.optimistic,
@@ -511,7 +533,7 @@ class SessionRuntimeMirror {
   /// 主机权威状态（未被乐观护盾投影）。revision / hub 身份只认这一份。
   final Map<String, SessionState> _rawStates = {};
 
-  /// opId → 在途乐观队列操作。ACK 成功 / 失败 / 8 秒兜底都从这里摘除。
+  /// opId → 在途乐观队列操作。ACK 成功 / 失败 / 15 秒兜底都从这里摘除。
   final Map<String, _PendingQueueOp> _pendingOps = {};
   final Uuid _queueOpUuid = const Uuid();
   int _queueOpSeq = 0;
@@ -679,12 +701,18 @@ class SessionRuntimeMirror {
   ///
   /// `_rawStates` 只存主机权威快照；[notifierFor] 暴露的是
   /// `applyPendingOps(raw)` 的投影。投影绝不伪造 revision。
+  ///
+  /// [ttl] 必须盖住 `PouchTurnRelay.mutateQueue` 的最坏投递预算：
+  /// `_sendControlFrame(waitForReconnect: 6s)` + `completer.future.timeout(6s)`
+  /// = 12s，再加 3s 余量。TTL 比真实 ACK 短时护盾先过期，刚删的条目闪回、
+  /// 编辑过的正文回滚，而真 ACK 的 `settleQueueMutation` 又因 opId 已被
+  /// 摘掉而空转。过期行为本身（失败回滚 + 从最新 raw 重投影）保持不变。
   String registerQueueMutation({
     required String sessionKey,
     required QueueMutationKind kind,
     List<String> targetIds = const <String>[],
     Map<String, dynamic>? payload,
-    Duration ttl = const Duration(seconds: 8),
+    Duration ttl = const Duration(seconds: 15),
   }) {
     final notifier = notifierFor(sessionKey);
     _rawStates.putIfAbsent(sessionKey, () => notifier.value);
@@ -877,7 +905,7 @@ class SessionRuntimeMirror {
           final item = op.optimisticItem;
           if (item == null) break;
           // 老主机快照可能只有 turn `request_id`，没有 `user_message_id`；
-          // `peerhist_` 壳也要按同一口径剥掉，否则 8s TTL 里会出现两条。
+          // `peerhist_` 壳也要按同一口径剥掉，否则护盾窗口里会出现两条。
           final duplicate =
               queue.any((queued) => queueItemsOverlap(item, queued));
           if (!duplicate) queue.add(item.withPosition(queue.length + 1));
@@ -998,7 +1026,7 @@ class SessionRuntimeMirror {
       }
       final live = item.opIds.where(_pendingOps.containsKey).toList();
       final toSettle = <String>{...live};
-      // 旧 saved / 主机已推进 revision：不能让同 id 的新护盾再挂 8 秒。
+      // 旧 saved / 主机已推进 revision：不能让同 id 的新护盾再挂一个 TTL。
       // 投影仍从当前 raw 出发，因此不会凭空复活已被主机删掉的条目。
       if (raw.revision != item.state.revision || live.isEmpty) {
         for (final entry in _pendingOps.entries) {

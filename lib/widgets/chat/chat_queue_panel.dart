@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show Timer, unawaited;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
@@ -12,6 +12,12 @@ import '../../peer/services/session_runtime_mirror.dart';
 
 const Duration _queueAnimDuration = Duration(milliseconds: 220);
 const double _queueExpandedMaxHeight = 220;
+
+/// 同步 void `onDelete` 没有 ACK Future 可等：锁最长保留 15s（与
+/// [SessionRuntimeMirror.registerQueueMutation] 的护盾 TTL 对齐），真实作用
+/// 是抑制同一条目的重复 `remove` 帧。乐观护盾通常在同帧就把行从投影里摘掉，
+/// 所以这**不是**给用户看的 loading 态：spinner 可能一帧都画不出来。
+const Duration _deleteFallback = Duration(seconds: 15);
 const Key _queueBadgeKey = Key('chat_queue_badge');
 const Key _queueCollapsedRowKey = Key('chat_queue_collapsed_row');
 const Key _queueExpandedTitleKey = Key('chat_queue_expanded_title');
@@ -83,15 +89,33 @@ class ChatQueuePanel extends StatefulWidget {
 class _ChatQueuePanelState extends State<ChatQueuePanel> {
   bool _expanded = false;
 
-  /// 同步 void 删除回调没有 ACK 可等：本帧内锁住对应行，避免连点重复发帧。
-  /// 主机快照把条目移走后自动清理；microtask 解锁也不会留下挂起的 Timer。
+  /// 同步 void 删除回调没有 ACK 可等：按 id 压住最多 15s 的重复点击，避免
+  /// 一次连点发出第二帧 `remove`。主机快照把条目移走或兜底到期就解锁。
+  /// **这不是可见的 loading 状态**：乐观护盾同帧移除行时锁会立刻被
+  /// [_buildPanel] 清掉，折叠行本来也没有 spinner。失败 Toast 与条目回滚
+  /// 由控制器的事件总线负责，这里不额外弹。
   final Set<String> _pendingDeletes = <String>{};
+  final Map<String, Timer> _deleteTimers = <String, Timer>{};
 
   bool get _showExpanded => !widget.compactOnly && _expanded;
 
   void _toggleExpanded() {
     if (widget.compactOnly) return;
     setState(() => _expanded = !_expanded);
+  }
+
+  @override
+  void dispose() {
+    for (final timer in _deleteTimers.values) {
+      timer.cancel();
+    }
+    _deleteTimers.clear();
+    super.dispose();
+  }
+
+  void _clearDeleteLock(String id) {
+    _deleteTimers.remove(id)?.cancel();
+    _pendingDeletes.remove(id);
   }
 
   @override
@@ -122,9 +146,14 @@ class _ChatQueuePanelState extends State<ChatQueuePanel> {
   }
 
   Widget _buildPanel(BuildContext context, List<_QueueView> items) {
-    if (items.isEmpty) return const SizedBox.shrink();
+    // 主机快照把条目移走就解锁。放在 items.isEmpty 早退之前：单条删除成功
+    // 时队列会整空，那时也必须把锁与兜底 Timer 一起清掉。乐观护盾常常在
+    // 同帧就移走条目，于是这里顺手清锁，展开行的 spinner 并不会真的绘制。
     final alive = items.map((item) => item.id).toSet();
-    _pendingDeletes.retainWhere(alive.contains);
+    for (final id in _pendingDeletes.toList(growable: false)) {
+      if (!alive.contains(id)) _clearDeleteLock(id);
+    }
+    if (items.isEmpty) return const SizedBox.shrink();
 
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -395,11 +424,15 @@ class _ChatQueuePanelState extends State<ChatQueuePanel> {
     if (_pendingDeletes.contains(id)) return;
     setState(() => _pendingDeletes.add(id));
     widget.onDelete(id);
-    // 回调是同步 void，没有 ACK Future：本帧防双击，下一微任务解锁。
-    // 真正失败时由主机快照回滚条目并弹 Toast，这里不留下挂起 Timer。
-    unawaited(Future<void>.microtask(() {
-      if (mounted) setState(() => _pendingDeletes.remove(id));
-    }));
+    // 同步 void 回调没有 ACK：锁只用来保证「最多 15s 内不再对同一 id 发
+    // 第二帧 remove」，不是可见 loading。条目从快照消失或兜底到期即解锁；
+    // 护盾同帧移走条目时，锁会由 _buildPanel 直接清掉。
+    _deleteTimers[id]?.cancel();
+    _deleteTimers[id] = Timer(_deleteFallback, () {
+      _deleteTimers.remove(id);
+      if (!mounted) return;
+      if (_pendingDeletes.remove(id)) setState(() {});
+    });
   }
 
   Future<void> _withdraw(String id) async {
@@ -612,8 +645,15 @@ class _QueueExpandedRow extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
                     child: Row(
-                      children:
-                          _queueMetadataPills(context, item, compact: false),
+                      // 和折叠行一样给每颗 pill 一个 Flexible：窄屏上 3 颗
+                      // 微标 / 很长的 instructionName 否则会把 Row 撑溢出。
+                      children: _queueMetadataPills(
+                            context,
+                            item,
+                            compact: false,
+                          )
+                          .map((pill) => Flexible(child: pill))
+                          .toList(growable: false),
                     ),
                   ),
               ],

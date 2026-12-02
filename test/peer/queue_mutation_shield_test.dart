@@ -346,13 +346,47 @@ void main() {
       revision: 2,
       queue: <Map<String, dynamic>>[item('q1'), item('q2')],
     ));
+    // 显式给 8s：默认 TTL 已抬到 15s（6s 重连 + 6s ACK + 余量），
+    // 这里继续验证「TTL 到期就失败回滚 + 从 raw 重投影」这条行为本身。
+    mirror.registerQueueMutation(
+      sessionKey: key,
+      kind: QueueMutationKind.remove,
+      targetIds: const <String>['q1'],
+      ttl: const Duration(seconds: 8),
+    );
+    expect(ids(mirror), <String>['q2']);
+    await tester.pump(const Duration(seconds: 8));
+    expect(ids(mirror), <String>['q1', 'q2']);
+    expect(mirror.stateFor(key).revision, 2);
+  });
+
+  testWidgets('默认护盾 TTL 盖住 6s 重连 + 6s ACK：过了 8 秒仍挡住旧快照',
+      (tester) async {
+    final mirror = SessionRuntimeMirror();
+    addTearDown(mirror.dispose);
+    mirror.apply(snap(
+      revision: 2,
+      queue: <Map<String, dynamic>>[item('q1'), item('q2')],
+    ));
     mirror.registerQueueMutation(
       sessionKey: key,
       kind: QueueMutationKind.remove,
       targetIds: const <String>['q1'],
     );
-    expect(ids(mirror), <String>['q2']);
+    // 先精确卡在旧默认的 8s：默认若被改回 8s，Timer 在这一刻就会过期，
+    // 下面两条断言立即失败（不是靠后面 9s / 15s 的宽松窗口蒙混过去）。
     await tester.pump(const Duration(seconds: 8));
+    expect(mirror.debugHasActiveQueueTimer, isTrue,
+        reason: '真实 ACK 最长 12s 才到，护盾不能先过期');
+    expect(ids(mirror), <String>['q2'], reason: '8s 时删掉的 q1 不能闪回');
+    await tester.pump(const Duration(seconds: 1));
+    expect(mirror.debugHasActiveQueueTimer, isTrue,
+        reason: '真实 ACK 最长 12s 才到，护盾不能先过期');
+    expect(ids(mirror), <String>['q2']);
+
+    // 15s 兜底照常过期并从最新 raw 重投影，行为不变。
+    await tester.pump(const Duration(seconds: 6));
+    expect(mirror.debugHasActiveQueueTimer, isFalse);
     expect(ids(mirror), <String>['q1', 'q2']);
     expect(mirror.stateFor(key).revision, 2);
   });

@@ -263,6 +263,58 @@ void main() {
     expect(item.preview, '很长的一句正文');
   });
 
+  test('QueuedItem 兼容旧主机 attachment_uris（撤回已不用该字段）', () {
+    // 仅回归旧快照的解析兼容性：新主机 previews() 不再下发 attachment_uris，
+    // 撤回排队条的附件改由 queue_ack.removed_attachments 的成对字段提供
+    // （见 test/peer/queue_mutation_ack_test.dart）。
+    final mirror = SessionRuntimeMirror();
+    addTearDown(mirror.dispose);
+    mirror.apply(snap(
+      revision: 3,
+      state: 'idle',
+      turnId: '',
+      queue: <Map<String, dynamic>>[
+        <String, dynamic>{
+          'request_id': 'q1',
+          'position': 1,
+          'preview': '附件',
+          'content': '',
+          'attachment_count': 2,
+          'attachment_names': <String>['a.pdf', 'b.png'],
+          'attachment_uris': <Object?>[
+            'pouch://files/a.pdf',
+            '',
+            42,
+            '   ',
+            'pouch://files/b.png',
+          ],
+        },
+      ],
+    ));
+    final item = mirror.stateFor('agent:a:s1').queue.single;
+    expect(item.attachmentUris, <String>[
+      'pouch://files/a.pdf',
+      'pouch://files/b.png',
+    ], reason: '非字符串 / 空白串一律跳过，旧字段只做无损投影');
+    expect(item.attachmentNames, <String>['a.pdf', 'b.png']);
+    expect(item.attachmentCount, 2);
+    // 非自指的 copy helper 断言：显式传入新值时该字段真的被覆盖。
+    expect(
+      item
+          .copyWith(
+            attachmentUris: const <String>['pouch://files/c.txt'],
+          )
+          .attachmentUris,
+      <String>['pouch://files/c.txt'],
+    );
+    expect(
+      const QueuedItem(requestId: 'q2', position: 1, preview: '')
+          .attachmentUris,
+      isEmpty,
+      reason: '新主机没有该字段时默认空列表，不代表排队条没有附件',
+    );
+  });
+
   test('排队深度与位置来自主机队列，App 不再自己猜', () {
     final mirror = SessionRuntimeMirror();
     addTearDown(mirror.dispose);

@@ -1944,6 +1944,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chat_queueFull => '当前会话排队已达上限（50 条）';
 
   @override
+  String get chat_queueAttachmentTooLarge => '附件超过 20MB，无法发送给 Agent';
+
+  @override
+  String get chat_queueAttachmentBuildFailed => '附件处理失败，未能发送给 Agent';
+
+  @override
   String get chat_queueClearAllShort => '清空全部';
 
   @override

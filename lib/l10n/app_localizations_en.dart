@@ -2023,6 +2023,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chat_queueFull => 'This session\'s queue is full (50 messages)';
 
   @override
+  String get chat_queueAttachmentTooLarge =>
+      'Attachment is over 20MB and cannot be sent to the agent';
+
+  @override
+  String get chat_queueAttachmentBuildFailed =>
+      'Attachment could not be prepared and was not sent to the agent';
+
+  @override
   String get chat_queueClearAllShort => 'Clear all';
 
   @override

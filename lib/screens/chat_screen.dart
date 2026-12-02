@@ -729,6 +729,16 @@ class _ChatScreenState extends State<ChatScreen>
       final att = attachments[i];
       final added = await _tryRestoreStoreRefAttachment(att);
       if (added) continue;
+      // 撤回回填的引用只有 pouch_uri + 名字，没有文件字节：储物袋 ACL /
+      // 主机离线导致引用重建失败时绝不能落一个 0 字节的假附件。
+      if (att.bytes.isEmpty) {
+        LoggerService().warning(
+          '_restorePendingAttachments: no bytes and store ref restore failed, '
+          'skipping ${att.fileName}',
+          tag: 'ChatScreen',
+        );
+        continue;
+      }
       try {
         final dir = await getTemporaryDirectory();
         final file = File(
@@ -862,6 +872,12 @@ class _ChatScreenState extends State<ChatScreen>
         return l10n.chat_queueReorderFailed;
       case 'chat_queueFull':
         return l10n.chat_queueFull;
+      // 排队期附件被拒收：控制器按 reason 发语义化 key，中文 UI 不再显示
+      // 硬编码英文，超限与构建失败也分开说明。
+      case 'chat_queueAttachmentTooLarge':
+        return l10n.chat_queueAttachmentTooLarge;
+      case 'chat_queueAttachmentBuildFailed':
+        return l10n.chat_queueAttachmentBuildFailed;
       // 0ms 乐观排队条还没拿到主机 request_id：此时任何队列改动都会
       // not_found，用现成的「请稍候」词条轻提示，等权威快照自动收口。
       case 'chat_queueStillSubmitting':

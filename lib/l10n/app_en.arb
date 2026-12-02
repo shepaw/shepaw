@@ -813,6 +813,8 @@
   "chat_queueEditFailed": "Edit failed, please retry",
   "chat_queueReorderFailed": "Reorder failed, please retry",
   "chat_queueFull": "This session's queue is full (50 messages)",
+  "chat_queueAttachmentTooLarge": "Attachment is over 20MB and cannot be sent to the agent",
+  "chat_queueAttachmentBuildFailed": "Attachment could not be prepared and was not sent to the agent",
   "chat_queueClearAllShort": "Clear all",
   "chat_queueQuote": "Quote",
   "chat_queueInstruction": "Instruction",

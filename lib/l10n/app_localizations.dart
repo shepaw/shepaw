@@ -3674,6 +3674,18 @@ abstract class AppLocalizations {
   /// **'当前会话排队已达上限（50 条）'**
   String get chat_queueFull;
 
+  /// No description provided for @chat_queueAttachmentTooLarge.
+  ///
+  /// In zh, this message translates to:
+  /// **'附件超过 20MB，无法发送给 Agent'**
+  String get chat_queueAttachmentTooLarge;
+
+  /// No description provided for @chat_queueAttachmentBuildFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'附件处理失败，未能发送给 Agent'**
+  String get chat_queueAttachmentBuildFailed;
+
   /// No description provided for @chat_queueClearAllShort.
   ///
   /// In zh, this message translates to:
