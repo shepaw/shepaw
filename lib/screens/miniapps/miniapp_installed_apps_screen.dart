@@ -19,7 +19,9 @@ import '../../services/miniapp/miniapp_installed_executor.dart';
 import '../../services/miniapp/miniapp_runtime_types.dart';
 import '../../services/miniapp/miniapp_session.dart';
 import '../../services/miniapp/miniapp_share_service.dart';
+import 'miniapp_audit_view.dart';
 import 'miniapp_host_screen.dart';
+import 'miniapp_permission_editor.dart';
 import 'miniapp_published_versions_screen.dart';
 import 'miniapp_share_open_screen.dart';
 
@@ -29,6 +31,7 @@ class MiniAppInstalledAppsScreen extends StatefulWidget {
     required this.service,
     this.initialApps,
     this.sessionOpener,
+    this.groupNameResolver,
   });
 
   final MiniAppInstallService service;
@@ -38,6 +41,9 @@ class MiniAppInstalledAppsScreen extends StatefulWidget {
 
   /// 测试注入：替换「open + render → 会话」这一段。
   final Future<MiniAppSession> Function(String appId)? sessionOpener;
+
+  /// 测试注入：群共享 scope 的群名查询；生产走 LocalApiService / ChannelDao。
+  final MiniAppGroupNameResolver? groupNameResolver;
 
   @override
   State<MiniAppInstalledAppsScreen> createState() =>
@@ -183,7 +189,8 @@ class _MiniAppInstalledAppsScreenState
       final message =
           error is MiniAppInstallException ? error.message : '$error';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${l10n.miniapp_installFailed}: $code $message')),
+        SnackBar(
+            content: Text('${l10n.miniapp_installFailed}: $code $message')),
       );
     } finally {
       if (mounted) setState(() => _openingAppId = null);
@@ -191,55 +198,77 @@ class _MiniAppInstalledAppsScreenState
   }
 
   Future<void> _editPermissions(MiniAppInstalledApp app) async {
-    final l10n = AppLocalizations.of(context);
     try {
+      // 授权边界在主机：detail() 的 get 回包带主机签发的 approval_token，
+      // 编辑器只把逐项 decision 交回 permission op，UI 不生成令牌。
       final detail = await widget.service.detail(app.appId);
       if (!mounted) return;
-      final decisions = Map<String, bool>.from(
-        detail.grants.map((key, value) => MapEntry(key, value == 'allow')),
-      );
       final saved = await showDialog<bool>(
         context: context,
-        builder: (dialogContext) => StatefulBuilder(
-          builder: (context, setDialogState) => AlertDialog(
-            title: Text(l10n.miniapp_installPermissions),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final entry in decisions.entries)
-                    SwitchListTile(
-                      key: Key('miniapp-grant-${entry.key}'),
-                      title: Text(entry.key),
-                      value: entry.value,
-                      onChanged: (value) => setDialogState(
-                        () => decisions[entry.key] = value,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(false),
-                child: Text(l10n.miniapp_cancel),
-              ),
-              FilledButton(
-                key: const Key('miniapp-grant-save'),
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: Text(l10n.miniapp_installConfirm),
-              ),
-            ],
-          ),
+        builder: (_) => MiniAppPermissionEditor(
+          detail: detail,
+          groupNameResolver: widget.groupNameResolver,
+          onSave: (grants) async {
+            try {
+              await widget.service.setPermissions(
+                appId: app.appId,
+                approvalToken: detail.approvalToken,
+                grants: grants,
+              );
+              return null;
+            } on MiniAppInstallException catch (error) {
+              // E_SCOPE_NOT_GRANTABLE 要留在对话框里点名 capability/scope，
+              // 不能吞掉后当成保存成功。
+              return formatMiniAppPermissionError(error, grants);
+            } catch (error) {
+              return '保存授权失败：$error';
+            }
+          },
         ),
       );
       if (saved != true || !mounted) return;
-      await widget.service.setPermissions(
-        appId: app.appId,
-        approvalToken: detail.approvalToken,
-        grants: decisions,
-      );
       await _refresh();
+    } on MiniAppInstallException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${error.code}: ${error.message}')),
+      );
+    }
+  }
+
+  /// 审计入口：用既有 op `get` 拉最新 app_audit 行（不新增管理 op）。
+  /// 多应用入口合并各行；主机或 list 任一处给了行都可查。
+  Future<void> _openAudit(List<MiniAppInstalledApp> apps) async {
+    if (apps.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('还没有安装应用')),
+        );
+      }
+      return;
+    }
+    try {
+      final details = await Future.wait(
+        apps.map((app) => widget.service.detail(app.appId)).toList(),
+      );
+      if (!mounted) return;
+      final rows = <Map<String, Object?>>[
+        for (final detail in details) ...detail.audit,
+      ];
+      if (rows.isEmpty) {
+        for (final app in apps) {
+          rows.addAll(app.audit);
+        }
+      }
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => MiniAppAuditView(
+            app: details.first,
+            entries: rows,
+            title: apps.length > 1 ? '全部应用 · 能力调用审计' : null,
+          ),
+        ),
+      );
     } on MiniAppInstallException catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -256,6 +285,12 @@ class _MiniAppInstalledAppsScreenState
       appBar: AppBar(
         title: Text(l10n.miniapp_myApps),
         actions: [
+          IconButton(
+            key: const Key('miniapp-audit-open'),
+            icon: const Icon(Icons.history_outlined),
+            tooltip: '能力调用审计（全部应用）',
+            onPressed: () => _openAudit(_apps),
+          ),
           IconButton(
             key: const Key('miniapp-installed-published'),
             icon: const Icon(Icons.share_outlined),
@@ -328,6 +363,12 @@ class _MiniAppInstalledAppsScreenState
               mainAxisSize: MainAxisSize.min,
               children: [
                 IconButton(
+                  key: Key('miniapp-audit-open-${app.appId}'),
+                  icon: const Icon(Icons.history_outlined),
+                  tooltip: '能力调用审计',
+                  onPressed: () => _openAudit(<MiniAppInstalledApp>[app]),
+                ),
+                IconButton(
                   key: Key('miniapp-grants-${app.appId}'),
                   icon: const Icon(Icons.security_outlined),
                   tooltip: l10n.miniapp_installPermissions,
@@ -335,8 +376,7 @@ class _MiniAppInstalledAppsScreenState
                 ),
                 TextButton(
                   key: Key('miniapp-open-${app.appId}'),
-                  onPressed:
-                      _openingAppId != null ? null : () => _open(app),
+                  onPressed: _openingAppId != null ? null : () => _open(app),
                   child: Text(l10n.miniapp_open),
                 ),
               ],
