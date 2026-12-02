@@ -2216,12 +2216,19 @@ class _PendingRequest {
   /// 发 resume_req，直到任一应答到达或 [resumePollDeadline] 到点。
   Timer? resumeSlowPollTimer;
 
-  /// 低频续传的截止时刻（首次进入时置位，不随重连刷新）。到点仍一帧应答
-  /// 都没有，才交给恢复票据从 transcript 兜底。
+  /// 低频续传的截止时刻：连续这么久既没有 resume 应答、也没有任何主机业务
+  /// 帧，才交给恢复票据从 transcript 兜底。收到主机帧会顺延（活回合不能因为
+  /// 续传帧恰好全丢就被判死）；任一 resume 应答到达后清空，新一轮断连重新
+  /// 计时，避免复用上一轮的过期截止。
   DateTime? resumePollDeadline;
 
   /// 已发过几次低频续传，用于退避。
   int resumeSlowPollAttempts = 0;
+
+  /// 每发一帧 resume_req 自增一次。应答看门狗只认自己发帧时的序号，
+  /// 防止「上一帧的看门狗」在新探针在途时误判续传失败、把已接回的回合
+  /// 重新拖进慢轮询（resumeInFlight 会在守候期间被别的探针重新置位）。
+  int resumeProbeSeq = 0;
 
   /// 最近一张审批卡到达的时刻。闸门过期后允许 stall probe。
   DateTime? lastApprovalOpenedAt;
@@ -2369,21 +2376,23 @@ class PeerAgentClientService {
   /// 「任务已丢失」快得多，也能把消息及时交回输入框重试。
   static const Duration deliveryProbeDelay = Duration(milliseconds: 2500);
 
-  /// 单帧丢失/握手竞态导致 resume_req 石沉大海时，在判死前重发 resume_req
-  /// 的次数。hub 侧应答是幂等的（drop-prefix 去重 + known 超界收敛），重发
-  /// 只会补回丢失的后缀，不会重复投递。旧 hub（不支持续传）会在重试耗尽后
-  /// 得到与以前一致的明确失败，只是判定延迟从 10s 放宽到 (N+1)×10s —— 远低于
-  /// 30min 挂起硬顶，可接受。
+  /// 单帧丢失/握手竞态导致 resume_req 石沉大海时，在转入低频续传前重发
+  /// resume_req 的次数。hub 侧应答是幂等的（drop-prefix 去重 + known 超界
+  /// 收敛），重发只会补回丢失的后缀，不会重复投递。旧 hub（不支持续传）会在
+  /// 重试耗尽后进入有界低频续传，只有 [resumeSlowPollCap] 到点仍无任何应答
+  /// 才开恢复票据。
   ///
   /// 背景：长任务（Claude Code 回合）跨多次重连时，重连瞬间的噪声/半开竞态会
   /// 偶发吞掉恰好那一帧 resume_req；hub 端从未收到 → 永不回复 → 原实现 10s 后
   /// 直接判死整个回合并提示「请重新发送」，即使 hub 与任务都还活着；
-  /// 现在改为开恢复票据，自愈补回而不是让用户重发。
+  /// 现在保留在途回合继续探测，不写失败消息、不诱导重复发送。
   static const int resumeRetryCount = 2;
 
-  /// 断连续传重试耗尽后，继续低频探测的总时长上限。与恢复票据「主机仍在跑」
-  /// 的宽限期 [kPeerRecoveryGiveUpWhenHostActive] 对齐：旧 hub 不认
-  /// resume_req、或主机长期离线时，到点才交给恢复票据。
+  /// 断连续传重试耗尽后，继续低频探测的「无主机帧」时长上限。与恢复票据
+  /// 「主机仍在跑」的宽限期 [kPeerRecoveryGiveUpWhenHostActive] 对齐：旧 hub
+  /// 不认 resume_req、或主机长期离线时，到点才交给恢复票据。期间只要收到
+  /// 任何主机业务帧（流式分片 / 排队回执 / 审批卡）就重新计时，正常出字的
+  /// 活回合不会因为续传帧恰好丢了被判死。
   static const Duration resumeSlowPollCap = Duration(minutes: 45);
 
   /// 恢复票据收到 `streaming`（主机回合还活着）后，下一轮尝试最迟在这之后。
@@ -2699,6 +2708,15 @@ class PeerAgentClientService {
   /// 终态帧，不会反复复活。
   final Set<String> _recoveryRevived = <String>{};
 
+  /// 本进程已经向用户展示过「正在补回」的票据。进页回放 / 驱动低频重放 /
+  /// 票据创建都走 [claimRecoveryToast]：每张票据只提示一次，既不会每次
+  /// 开关页面都重弹，也不会让冷启动 hydrate 出来的票据全程没有任何提示。
+  final Set<String> _recoveryToastAnnounced = <String>{};
+
+  /// 返回 true 表示这是本进程第一次为该票据展示恢复提示。
+  bool claimRecoveryToast(String requestId) =>
+      requestId.isNotEmpty && _recoveryToastAnnounced.add(requestId);
+
   /// 最终没补回来的票据：聊天页重新打开时据此给一次「可手动重发」提示。
   /// 不写聊天历史；上限 50 条，用户点重发后由 [dismissRecoveryFailure] 撤掉。
   final Map<String, PeerRecoveryTicket> _recoveryFailures = {};
@@ -2858,6 +2876,7 @@ class PeerAgentClientService {
     _recoveryCancelled.clear();
     _recoveryDoneKicked.clear();
     _recoveryRevived.clear();
+    _recoveryToastAnnounced.clear();
     _recoveryInFlight.clear();
     _recoveryFailures.clear();
     _handoffCancelled.clear();
@@ -3049,6 +3068,7 @@ class PeerAgentClientService {
       if (!samePeerRecoveryChannel(ticket.channelId, channelId)) continue;
       _recoveryTickets.remove(ticket.requestId);
       _recoveryInFlight.remove(ticket.requestId);
+      _recoveryToastAnnounced.remove(ticket.requestId);
       _handoffCancelled.remove(ticket.requestId);
       unawaited(sendCancel(ticket.peerId, ticket.requestId));
       unawaited(_deleteRecoveryTicket(ticket.requestId));
@@ -3060,6 +3080,7 @@ class PeerAgentClientService {
     for (final entry in _recoveryFailures.entries.toList()) {
       if (!samePeerRecoveryChannel(entry.value.channelId, channelId)) continue;
       _recoveryFailures.remove(entry.key);
+      _recoveryToastAnnounced.remove(entry.key);
       unawaited(_deleteRecoveryTicket(entry.key));
       _recoveryController.add(PeerTurnRecoveryEvent(
         PeerTurnRecoveryPhase.cancelled,
@@ -3357,13 +3378,23 @@ class PeerAgentClientService {
   @visibleForTesting
   Duration? debugResumeResponseTimeoutOverride;
 
-  /// Test seam: 低频续传的总时长上限（默认 [resumeSlowPollCap]）。
+  /// Test seam: 低频续传的「无主机帧」时长上限（默认 [resumeSlowPollCap]）。
   @visibleForTesting
   Duration? debugResumeSlowPollCapOverride;
 
   /// Test seam: 低频续传每轮的固定间隔（默认按 [resumeSlowPollDelay] 退避）。
   @visibleForTesting
   Duration? debugResumeSlowPollDelayOverride;
+
+  /// Test seam: 该在途回合是否仍处于低频续传（截止时刻已置位）。
+  @visibleForTesting
+  bool debugResumeSlowPollActive(String requestId) =>
+      _pending[requestId]?.resumePollDeadline != null;
+
+  /// Test seam: 低频续传当前截止时刻，用来验证「收到主机帧会顺延」。
+  @visibleForTesting
+  int? debugResumePollDeadlineMs(String requestId) =>
+      _pending[requestId]?.resumePollDeadline?.millisecondsSinceEpoch;
 
   @visibleForTesting
   Duration? debugRecoveryHostActiveRetryOverride;
@@ -3392,6 +3423,12 @@ class PeerAgentClientService {
   @visibleForTesting
   Future<void> debugResumeSuspendedTurns(String peerId) =>
       _resumeSuspendedTurns(peerId);
+
+  /// Test seam: 模拟断连时在途回合被挂起（复位 resumeInFlight），用来构造
+  /// 「上一帧 sendControl 还没返回、重连已发出新探针」的竞态。
+  @visibleForTesting
+  void debugSuspendPendingForPeer(String peerId) =>
+      _suspendPendingForPeer(peerId);
 
   /// Test seam: deliver a control frame as if it came from the peer
   /// connection, so unit tests can answer relay requests they captured via
@@ -3660,6 +3697,7 @@ class PeerAgentClientService {
     _recoveryCancelled.clear();
     _recoveryDoneKicked.clear();
     _recoveryRevived.clear();
+    _recoveryToastAnnounced.clear();
     _handoffCancelled.clear();
   }
 
@@ -4349,7 +4387,12 @@ class PeerAgentClientService {
         await _markRecoveryFailed(ticket);
         continue;
       }
-      _recoveryTickets[ticket.requestId] = ticket;
+      // 冷启动后宽限期从本进程第一次「同步成功但 transcript 还没回复」重新
+      // 起算：落盘里可能残留上一进程最后一轮同步写下的旧 firstMissAtMs，
+      // 直接沿用会在首帧 resume 应答到达前把仍在跑的回合判死。
+      _recoveryTickets[ticket.requestId] = ticket.firstMissAtMs > 0
+          ? ticket.copyWith(firstMissAtMs: 0)
+          : ticket;
     }
     await _trimRecoveryFailures();
     if (_recoveryTickets.isNotEmpty || _recoveryFailures.isNotEmpty) {
@@ -4522,7 +4565,10 @@ class PeerAgentClientService {
       }
       if (!stillValid()) return;
       if (recovered) {
-        await _finishRecovery(advanced, recovered: true);
+        // 用内存里的最新票据收口：探针应答可能已在 syncHistory 的 await
+        // 期间更新过 hostActive / firstMissAtMs / nextAttemptAtMs。
+        await _finishRecovery(_recoveryTickets[requestId] ?? advanced,
+            recovered: true);
         return;
       }
       // 第一次「同步成功但远端还没有回复」才是宽限期起点；落盘保存，
@@ -4627,6 +4673,10 @@ class PeerAgentClientService {
     } finally {
       _recoveryFinishing.remove(requestId);
       _recoveryCancelled.remove(requestId);
+      // 票据已经收口：这张票据的「done 即时对账」名额随之作废，避免
+      // 200 条上限淘汰后同名 request_id 的旧帧又触发一次多余对账。
+      _recoveryDoneKicked.remove(requestId);
+      _recoveryToastAnnounced.remove(requestId);
     }
   }
 
@@ -4636,6 +4686,7 @@ class PeerAgentClientService {
   ) async {
     await _deleteRecoveryTicket(requestId);
     _recoveryFailures.remove(requestId);
+    _recoveryToastAnnounced.remove(requestId);
     _recoveryController.add(PeerTurnRecoveryEvent(
       PeerTurnRecoveryPhase.cancelled,
       ticket,
@@ -4879,7 +4930,13 @@ class PeerAgentClientService {
     final requestId = data['request_id'];
     if (requestId is! String) return;
     final p = _pending[requestId];
-    if (p == null || p.heardFromHost) return;
+    if (p == null) return;
+    // 慢轮询期间任何主机业务帧都证明这一轮还活着：顺延截止时刻，别让
+    // 「续传应答恰好全丢、但 live chunk 一直在到」的健康回合被交给票据。
+    if (p.resumePollDeadline != null) {
+      p.resumePollDeadline = DateTime.now().add(_effectiveResumeSlowPollCap);
+    }
+    if (p.heardFromHost) return;
     p.heardFromHost = true;
     p.deliveryProbeTimer?.cancel();
     p.deliveryProbeTimer = null;
@@ -12428,7 +12485,7 @@ class PeerAgentClientService {
         tag: 'PeerApproval',
       );
       final sent = await _sendResumeReq(peerId, requestId, p);
-      if (!sent) {
+      if (!sent.sent) {
         // 仍未连通 —— 回滚标志，等下一次 connected 事件重试。
         p.resumeInFlight = false;
         p.resumePurpose = _ResumePurpose.none;
@@ -12436,7 +12493,7 @@ class PeerAgentClientService {
         continue;
       }
       _watchResumeResponse(peerId, requestId, resumeRetryCount,
-          failOnExhausted: true);
+          failOnExhausted: true, probeSeq: sent.seq);
     }
   }
 
@@ -12477,7 +12534,7 @@ class PeerAgentClientService {
     _PendingRequest p,
   ) async {
     final sent = await _sendResumeReq(peerId, requestId, p);
-    if (!sent) {
+    if (!sent.sent) {
       p.resumeInFlight = false;
       p.resumePurpose = _ResumePurpose.none;
       p.resumeBaseLength = null;
@@ -12485,7 +12542,8 @@ class PeerAgentClientService {
     }
     // 只探测一次：旧 hub 不认识 resume_req，反复发只会制造噪声。
     // 应答丢失时退回到原有的慢路径（活性超时 / 断连续传）。
-    _watchResumeResponse(peerId, requestId, 0, failOnExhausted: false);
+    _watchResumeResponse(peerId, requestId, 0,
+        failOnExhausted: false, probeSeq: sent.seq);
   }
 
   /// 投递确认判定「主机没收到」后，用同一个 request_id 原样补发一次。
@@ -12558,7 +12616,7 @@ class PeerAgentClientService {
       tag: 'PeerApproval',
     );
     final sent = await _sendResumeReq(peerId, requestId, p);
-    if (!sent) {
+    if (!sent.sent) {
       p.resumeInFlight = false;
       p.resumePurpose = _ResumePurpose.none;
       p.resumeBaseLength = null;
@@ -12570,6 +12628,7 @@ class PeerAgentClientService {
       requestId,
       resumeRetryCount,
       failOnExhausted: false,
+      probeSeq: sent.seq,
     );
     // 不依赖 resume 带回 done：远端 transcript 有助手回复即收口。
     unawaited(_reconcileInflightFromRemoteHistory(p, requestId));
@@ -12605,13 +12664,14 @@ class PeerAgentClientService {
       p.resumeBaseLength = p.receivedLength;
       unawaited(() async {
         final sent = await _sendResumeReq(peerId, requestId, p);
-        if (!sent) {
+        if (!sent.sent) {
           p.resumeInFlight = false;
           p.resumePurpose = _ResumePurpose.none;
           p.resumeBaseLength = null;
           return;
         }
-        _watchResumeResponse(peerId, requestId, 0, failOnExhausted: false);
+        _watchResumeResponse(peerId, requestId, 0,
+            failOnExhausted: false, probeSeq: sent.seq);
       }());
     });
   }
@@ -12619,8 +12679,17 @@ class PeerAgentClientService {
   void _stopCatchUp(_PendingRequest p) {
     p.catchUpTimer?.cancel();
     p.catchUpTimer = null;
+    _clearResumeSlowPoll(p);
+  }
+
+  /// 清掉低频续传的全部状态：定时器、截止时刻、退避计数。任一 resume 应答
+  /// 到达（续传已接上）或回合收尾时调用，下一轮断连会重新起算截止时刻，
+  /// 不会复用上一轮已经过期的 deadline 把健康回合立刻判死。
+  void _clearResumeSlowPoll(_PendingRequest p) {
     p.resumeSlowPollTimer?.cancel();
     p.resumeSlowPollTimer = null;
+    p.resumePollDeadline = null;
+    p.resumeSlowPollAttempts = 0;
   }
 
   /// 断连续传三帧无应答后的低频续传：保留在途回合（发送 Future、流式占位、
@@ -12670,7 +12739,10 @@ class PeerAgentClientService {
       if (p.completer.isCompleted || !identical(_pending[requestId], p)) {
         return;
       }
-      if (!sent) {
+      // 发帧的 await 期间应答到了：_onTurnResumeResp 已把回合接回并清掉
+      // 慢轮询状态，这里不能再补一个会误判「续传失败」的看门狗。
+      if (p.suspendedSince == null || p.resumePollDeadline == null) return;
+      if (!sent.sent) {
         p.resumeInFlight = false;
         p.resumePurpose = _ResumePurpose.none;
         p.resumeBaseLength = null;
@@ -12679,7 +12751,8 @@ class PeerAgentClientService {
       }
       // 应答到达前若连接又断，suspend 会复位 resumeInFlight，看门狗随之
       // 退役；重连后 _resumeSuspendedTurns 重新接手，耗尽后回到这里。
-      _watchResumeResponse(peerId, requestId, 0, failOnExhausted: true);
+      _watchResumeResponse(peerId, requestId, 0,
+          failOnExhausted: true, probeSeq: sent.seq);
     });
   }
 
@@ -12708,45 +12781,59 @@ class PeerAgentClientService {
     }
   }
 
-  /// 发一帧 resume_req（断点取 p.receivedLength 当前值）。
+  /// 发一帧 resume_req（断点取 p.receivedLength 当前值），返回「是否发出」
+  /// 与这一帧的序号：看门狗必须凭这个序号认领自己守候的帧，不能等
+  /// `sendControl` 返回后再读 [resumeProbeSeq] —— 那段 await 里断连重连
+  /// 可能已经发出了下一帧。
   ///
   /// 走 [PeerConnectionManager.sendControl] 的探活 + 等重连路径：半开连接
-  /// 上 `sink.add` 会静默成功，帧到不了主机，而续传看门狗只认应答 —— 于是
-  /// 三帧都「发出去了」却没人回，30 秒后误判成「对端不支持续传」。
-  Future<bool> _sendResumeReq(
+  /// 上 `sink.add` 会静默成功，帧到不了主机。因此续传应答一直不来时不能
+  /// 立刻判死：断连续传会转入低频续传，只有长时间连主机业务帧都没有才
+  /// 交给恢复票据（见 [_scheduleResumeSlowPoll]）。
+  Future<({bool sent, int seq})> _sendResumeReq(
     String peerId,
     String requestId,
     _PendingRequest p,
-  ) {
+  ) async {
+    // 每帧一个序号：迟到的看门狗只对「自己这一帧」负责。
+    final seq = ++p.resumeProbeSeq;
     final frame = <String, dynamic>{
       'type': 'agent_turn_resume_req',
       'request_id': requestId,
       'known_content_length': p.receivedLength,
     };
     final override = debugSendControlOverride;
-    if (override != null) return override(peerId, frame);
-    return PeerConnectionManager.instance.sendControl(
+    if (override != null) {
+      return (sent: await override(peerId, frame), seq: seq);
+    }
+    final sent = await PeerConnectionManager.instance.sendControl(
       peerId,
       frame,
       waitForReconnect: _controlReconnectWait,
     );
+    return (sent: sent, seq: seq);
   }
 
-  /// 单次 resume 应答看门狗。应答到达（[_onTurnResumeResp] 复位
-  /// resumeInFlight）或连接再次断开（[suspend] 复位 resumeInFlight）后自行
-  /// 退役；无应答则重发 resume_req（帧可能被重连竞态吞掉，hub 端幂等），
-  /// 重试耗尽后开恢复票据，不再按「对端不支持续传」判死。
+  /// 单次 resume 应答看门狗。只会处理自己守候的那一帧（[resumeProbeSeq]
+  /// 不匹配就直接退役）；应答到达（[_onTurnResumeResp] 复位 resumeInFlight）
+  /// 或连接再次断开（[suspend] 复位 resumeInFlight）后同样退役；无应答则
+  /// 重发 resume_req（帧可能被重连竞态吞掉，hub 端幂等）。断连续传的重试
+  /// 耗尽后不判死，转入 [_scheduleResumeSlowPoll]，只有上限到点才开票据。
   void _watchResumeResponse(
     String peerId,
     String requestId,
     int retriesLeft, {
     required bool failOnExhausted,
+    required int probeSeq,
   }) {
     final p = _pending[requestId];
     if (p == null || p.completer.isCompleted || !p.resumeInFlight) return;
     Timer(_effectiveResumeResponseTimeout, () async {
       final cur = _pending[requestId];
       if (cur == null || cur.completer.isCompleted) return;
+      // 只认自己守候的那一帧：补拉 / 重连发出的新探针会推进序号，旧的
+      // 看门狗即便在 `resumeInFlight` 被重新置位时醒来也必须直接退役。
+      if (cur.resumeProbeSeq != probeSeq) return;
       if (!cur.resumeInFlight) return;
       if (retriesLeft > 0) {
         _log.warning(
@@ -12759,7 +12846,7 @@ class PeerAgentClientService {
         // known_content_length 需反映最新 receivedLength。
         cur.resumeBaseLength = cur.receivedLength;
         final resent = await _sendResumeReq(peerId, requestId, cur);
-        if (!resent) {
+        if (!resent.sent) {
           // 连接又不可用 —— 回滚标志，等下一次 connected 事件重新走 resume。
           cur.resumeInFlight = false;
           cur.resumePurpose = _ResumePurpose.none;
@@ -12771,6 +12858,7 @@ class PeerAgentClientService {
           requestId,
           retriesLeft - 1,
           failOnExhausted: failOnExhausted,
+          probeSeq: resent.seq,
         );
         return;
       }
@@ -12950,6 +13038,9 @@ class PeerAgentClientService {
     final delta = appliedDeltaLen;
     p.suspendedSince = null;
     p.upstreamReconnectingSince = null;
+    // 续传应答到手 = 这一轮已经接上。清掉慢轮询状态，否则下一次断连会
+    // 复用上一轮可能已过期的 deadline，把刚接回的健康回合立刻判死。
+    _clearResumeSlowPoll(p);
 
     final status = data['status'] as String? ?? 'lost';
     _log.info(
@@ -13132,11 +13223,14 @@ class PeerAgentClientService {
   Future<void> _reviveFailedRecovery(PeerRecoveryTicket failed) async {
     final requestId = failed.requestId;
     if (isPeerRecoveryTicketExpired(failed, now: DateTime.now())) return;
-    if (!_recoveryRevived.add(requestId)) return;
-    if (_recoveryFinishing.containsKey(requestId) ||
+    // 先做完所有否决检查，再消耗「每进程只复活一次」的名额：被停止 /
+    // 正在收口的票据不该白占掉这次机会，否则真正的迟到 done 再也补不回来。
+    if (_recoveryCancelled.contains(requestId) ||
+        _recoveryFinishing.containsKey(requestId) ||
         _recoveryTickets.containsKey(requestId)) {
       return;
     }
+    if (_recoveryRevived.contains(requestId)) return;
     // 内存态先于任何 await 切换：此刻的停止能在 _recoveryTickets 里找到它。
     final revived = failed.copyWith(
       state: kPeerRecoveryStateRecovering,
@@ -13145,7 +13239,6 @@ class PeerAgentClientService {
     );
     _recoveryFailures.remove(requestId);
     _recoveryTickets[requestId] = revived;
-    _recoveryDoneKicked.add(requestId);
     _log.info(
       'failed recovery ticket got host done requestId=$requestId — reviving',
       tag: _tag,
@@ -13156,11 +13249,15 @@ class PeerAgentClientService {
       return;
     }
     if (!persisted) {
-      // 写不进去就退回失败态，别让内存和磁盘各说各话。
+      // 写不进去就退回失败态，别让内存和磁盘各说各话；一次性名额不消耗，
+      // 下次重连补发的同一终态帧还能再试（否则用户永远停在「手动重发」）。
       _recoveryTickets.remove(requestId);
       _recoveryFailures[requestId] = failed;
       return;
     }
+    // 落盘成功才算真正复活过。
+    _recoveryRevived.add(requestId);
+    _recoveryDoneKicked.add(requestId);
     _recoveryController.add(PeerTurnRecoveryEvent(
       PeerTurnRecoveryPhase.recovering,
       revived,

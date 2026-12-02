@@ -177,6 +177,25 @@ void main() {
     expect(attempts, ['req-live']);
   });
 
+  test('复活落盘失败不消耗一次性名额，下次 done 仍能复活', () async {
+    var persistOk = false;
+    svc.debugPersistRecoveryTicketOverride = (_) async => persistOk;
+    svc.debugSeedRecoveryTicket(ticket(state: kPeerRecoveryStateFailed));
+    inject('req-live', {'status': 'done'});
+    await settle();
+
+    expect(svc.debugHasRecoveryFailure('req-live'), isTrue);
+    expect(svc.debugRecoveryTicket('req-live'), isNull);
+    expect(attempts, isEmpty, reason: '没复活成功就不对账');
+
+    persistOk = true;
+    inject('req-live', {'status': 'done'});
+    await settle();
+    expect(svc.debugRecoveryTicket('req-live'), isNotNull,
+        reason: '落盘失败不该让迟到 done 永远停在「手动重发」');
+    expect(attempts, ['req-live']);
+  });
+
   test('failed 票据已过 TTL → 迟到 done 不复活', () async {
     svc.debugSeedRecoveryTicket(ticket(
       state: kPeerRecoveryStateFailed,
@@ -210,12 +229,25 @@ void main() {
     );
   });
 
-  test('进页只回放 failed，不重放「正在补回」', () {
+  test('进页回放 failed 与 recovering，但恢复提示每进程只弹一次', () {
     expect(peerRecoveryReplayOnEnter(PeerTurnRecoveryPhase.failed), isTrue);
     expect(
       peerRecoveryReplayOnEnter(PeerTurnRecoveryPhase.recovering),
-      isFalse,
+      isTrue,
+      reason: '冷启动 hydrate 出来的票据没有 creation 事件，进页要给一次提示',
     );
+    expect(peerRecoveryReplayOnEnter(PeerTurnRecoveryPhase.recovered), isFalse);
+    expect(peerRecoveryReplayOnEnter(PeerTurnRecoveryPhase.cancelled), isFalse);
+    expect(
+      svc.claimRecoveryToast('req-live'),
+      isTrue,
+    );
+    expect(
+      svc.claimRecoveryToast('req-live'),
+      isFalse,
+      reason: '创建 / 进页回放 / 驱动低频重放共用一次名额',
+    );
+    expect(svc.claimRecoveryToast(''), isFalse);
     expect(peerRecoveryFailedMessage(''), '这条回复没能补回，可手动重发');
     expect(peerRecoveryFailedMessage('  '), '这条回复没能补回，可手动重发');
     expect(peerRecoveryFailedMessage('x' * 200).length, lessThan(120));

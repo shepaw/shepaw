@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/peer/services/peer_agent_client_service.dart';
 import 'package:shepaw/peer/services/peer_turn_recovery.dart';
@@ -270,6 +272,178 @@ void main() {
       await _waitUntil(() => outcomes.isNotEmpty);
       expect(outcomes.single, isA<PeerChatResult>());
       expect(svc.hasInflightForChannel('ch-retry-3'), isFalse);
+    });
+
+    test('续传应答到手后清掉慢轮询状态，下一轮断连不复用过期截止', () async {
+      svc.debugResumeSlowPollDelayOverride = const Duration(milliseconds: 20);
+      svc.debugResumeSlowPollCapOverride = const Duration(milliseconds: 400);
+      final outcomes = <Object>[];
+      svc
+          .debugSeedPendingTurn(
+            requestId: 'req-1',
+            peerId: 'peer-1',
+            localAgentId: 'local-1',
+            channelId: 'ch-retry',
+            suspended: true,
+            allowRecovery: true,
+          )
+          .then(outcomes.add, onError: outcomes.add);
+
+      await svc.debugResumeSuspendedTurns('peer-1');
+      await _waitUntil(() => svc.debugResumeSlowPollActive('req-1'));
+      expect(svc.debugResumePollDeadlineMs('req-1'), isNotNull);
+
+      svc.debugInjectControlForTest(
+        'agent_turn_resume_resp',
+        {'request_id': 'req-1', 'status': 'streaming', 'delta': '接上了'},
+        peerId: 'peer-1',
+      );
+      expect(outcomes, isEmpty);
+      expect(
+        svc.debugResumeSlowPollActive('req-1'),
+        isFalse,
+        reason: '续上后必须清掉 deadline，否则下次断连会把健康回合立刻判死',
+      );
+
+      svc.debugInjectControlForTest(
+        'agent_turn_resume_resp',
+        {'request_id': 'req-1', 'status': 'done', 'content': '接上了'},
+        peerId: 'peer-1',
+      );
+      await _waitUntil(() => outcomes.isNotEmpty);
+    });
+
+    test('慢轮询期间持续出字 → 截止时刻顺延，不交给票据', () async {
+      svc.debugResumeSlowPollDelayOverride = const Duration(milliseconds: 20);
+      svc.debugResumeSlowPollCapOverride = const Duration(milliseconds: 300);
+      final outcomes = <Object>[];
+      svc
+          .debugSeedPendingTurn(
+            requestId: 'req-1',
+            peerId: 'peer-1',
+            localAgentId: 'local-1',
+            channelId: 'ch-retry',
+            suspended: true,
+            allowRecovery: true,
+          )
+          .then(outcomes.add, onError: outcomes.add);
+
+      await svc.debugResumeSuspendedTurns('peer-1');
+      await _waitUntil(() => svc.debugResumeSlowPollActive('req-1'));
+      final first = svc.debugResumePollDeadlineMs('req-1')!;
+      for (var i = 0; i < 3; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        svc.debugInjectControlForTest(
+          'agent_chunk',
+          {'request_id': 'req-1', 'content': '字$i'},
+          peerId: 'peer-1',
+        );
+      }
+      expect(svc.debugResumePollDeadlineMs('req-1'), greaterThan(first),
+          reason: 'live chunk 证明主机还活着，不能按 45min 上限把回合判死');
+      expect(outcomes, isEmpty);
+      expect(svc.debugRecoveryTicket('req-1'), isNull);
+
+      svc.debugInjectControlForTest(
+        'agent_done',
+        {'request_id': 'req-1', 'content': '字'},
+        peerId: 'peer-1',
+      );
+      await _waitUntil(() => outcomes.isNotEmpty);
+    });
+
+    test('发帧 await 期间断连重连 → 仍按同一回合续上，不误判死', () async {
+      final gate = Completer<bool>();
+      var firstSend = true;
+      svc.debugSendControlOverride = (peerId, json) async {
+        sentFrames.add((peerId: peerId, json: json));
+        if (json['type'] == 'agent_turn_resume_req' && firstSend) {
+          firstSend = false;
+          return gate.future;
+        }
+        return true;
+      };
+      svc.debugResumeResponseTimeoutOverride = const Duration(milliseconds: 60);
+      svc.debugResumeSlowPollDelayOverride = const Duration(milliseconds: 20);
+      final outcomes = <Object>[];
+      svc
+          .debugSeedPendingTurn(
+            requestId: 'req-1',
+            peerId: 'peer-1',
+            localAgentId: 'local-1',
+            channelId: 'ch-retry',
+            suspended: true,
+            allowRecovery: true,
+          )
+          .then(outcomes.add, onError: outcomes.add);
+
+      // 第一帧的 sendControl 挂住；期间断连复位 resumeInFlight，重连又发出
+      // 第二帧。放行后旧帧的看门狗只认自己的序号，不能把它当成新帧。
+      final pending = svc.debugResumeSuspendedTurns('peer-1');
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      svc.debugSuspendPendingForPeer('peer-1');
+      await svc.debugResumeSuspendedTurns('peer-1');
+      gate.complete(true);
+      await pending;
+
+      svc.debugInjectControlForTest(
+        'agent_turn_resume_resp',
+        {'request_id': 'req-1', 'status': 'streaming', 'delta': '接上了'},
+        peerId: 'peer-1',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(outcomes, isEmpty, reason: '两次看门狗超时都不能把回合判死');
+      expect(svc.debugRecoveryTicket('req-1'), isNull);
+      expect(svc.debugResumeSlowPollActive('req-1'), isFalse);
+
+      svc.debugInjectControlForTest(
+        'agent_turn_resume_resp',
+        {'request_id': 'req-1', 'status': 'done', 'content': '接上了'},
+        peerId: 'peer-1',
+      );
+      await _waitUntil(() => outcomes.isNotEmpty);
+    });
+
+    test('陈旧应答看门狗不会把已接回的回合拖回慢轮询', () async {
+      svc.debugResumeResponseTimeoutOverride = const Duration(milliseconds: 60);
+      svc.debugResumeSlowPollDelayOverride = const Duration(milliseconds: 20);
+      svc.debugReconnectCatchUpIntervalOverride =
+          const Duration(milliseconds: 5);
+      final outcomes = <Object>[];
+      svc
+          .debugSeedPendingTurn(
+            requestId: 'req-1',
+            peerId: 'peer-1',
+            localAgentId: 'local-1',
+            channelId: 'ch-retry',
+            suspended: true,
+            allowRecovery: true,
+          )
+          .then(outcomes.add, onError: outcomes.add);
+
+      await svc.debugResumeSuspendedTurns('peer-1');
+      // 第 4 帧是慢轮询发出的 resume_req，它的看门狗此刻已在守候。
+      await _waitUntil(() => resumeReqs().length >= 4);
+      svc.debugInjectControlForTest(
+        'agent_turn_resume_resp',
+        {'request_id': 'req-1', 'status': 'streaming', 'delta': '接上了'},
+        peerId: 'peer-1',
+      );
+      expect(svc.debugResumeSlowPollActive('req-1'), isFalse);
+
+      // 等过陈旧看门狗的超时窗口：期间补拉探针持续在途，旧看门狗若没按
+      // 帧序号退役，会重新置起 suspendedSince 并把回合拖回慢轮询。
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(svc.debugResumeSlowPollActive('req-1'), isFalse,
+          reason: '上一帧的看门狗不能覆盖新探针在途时的状态');
+      expect(outcomes, isEmpty);
+
+      svc.debugInjectControlForTest(
+        'agent_turn_resume_resp',
+        {'request_id': 'req-1', 'status': 'done', 'content': '接上了'},
+        peerId: 'peer-1',
+      );
+      await _waitUntil(() => outcomes.isNotEmpty);
     });
   });
 }

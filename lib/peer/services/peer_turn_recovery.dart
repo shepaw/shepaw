@@ -256,10 +256,13 @@ class PeerTurnRecoveryEvent {
   String get userMessageId => ticket.userMessageId;
 }
 
-/// 聊天页进页 / 回前台时是否回放该状态。只回放 failed：recovering 的
-/// 「正在补回」提示若每次开关页面都重弹，会让用户以为又断了一次。
+/// 聊天页进页 / 回前台时是否回放该状态。只排除已经收口的相位；
+/// `recovering` 也要回放（冷启动 hydrate 出来的票据没有 creation 事件），
+/// 由 `PeerAgentClientService.claimRecoveryToast` 保证每张票据每进程只
+/// 真正弹一次提示，不会每次开关页面都重弹。
 bool peerRecoveryReplayOnEnter(PeerTurnRecoveryPhase phase) =>
-    phase == PeerTurnRecoveryPhase.failed;
+    phase == PeerTurnRecoveryPhase.failed ||
+    phase == PeerTurnRecoveryPhase.recovering;
 
 /// 补回失败提示文案；主机回合以 error 结束时带上主机给的原因。
 String peerRecoveryFailedMessage(String reason) {

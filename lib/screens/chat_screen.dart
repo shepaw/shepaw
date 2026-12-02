@@ -4701,8 +4701,9 @@ class _ChatScreenState extends State<ChatScreen>
     if (channel.isEmpty) return;
     for (final event
         in PeerAgentClientService.instance.recoveryStatesFor(channel)) {
-      // 进页 / 回前台只回放失败态（要给「回填原文」入口）。「正在补回」只在
-      // 票据创建时与恢复驱动的低频重放里出现，不随每次开关页面重弹。
+      // failed 要给「回填原文」入口，recovering 让冷启动 hydrate 出来的
+      // 票据也有一次提示；重放去重由服务层的 claimRecoveryToast 负责，
+      // 不会每次开关页面都重弹「正在从历史记录补回」。
       if (!peerRecoveryReplayOnEnter(event.phase)) continue;
       unawaited(_onPeerRecoveryEvent(event));
     }
@@ -4725,6 +4726,12 @@ class _ChatScreenState extends State<ChatScreen>
     switch (event.phase) {
       case PeerTurnRecoveryPhase.recovering:
         _recoveryToastRequestIds.add(event.requestId);
+        // 每张票据每进程只提示一次：票据创建、进页回放、驱动低频重放都走
+        // 这里，claim 失败就直接收手，绝不「每次打开会话都弹一遍」。
+        if (!PeerAgentClientService.instance
+            .claimRecoveryToast(event.requestId)) {
+          return;
+        }
         // 期间可能有别的 toast 顶掉这条；恢复驱动会周期性重发 recovering，
         // 只有当前不再由本 owner 持有才重显，避免每次尝试都闪一下。
         if (isTopToastOwner(owner)) return;
