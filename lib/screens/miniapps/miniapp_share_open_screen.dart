@@ -113,7 +113,7 @@ class _MiniAppShareOpenScreenState extends State<MiniAppShareOpenScreen> {
               label: const Text('打开落地页'),
             ),
             const SizedBox(height: 12),
-            const Text('落地页只解析载荷、展示来源 / keyId / 权限差异 / TOFU，不安装、不授权。'),
+            const Text('落地页解析载荷、展示来源 / keyId / 权限差异 / TOFU，并提供「安装到本机」入口；安装需二次确认。'),
           ],
         ),
       ),

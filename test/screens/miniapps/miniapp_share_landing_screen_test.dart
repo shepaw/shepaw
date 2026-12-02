@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shepaw/peer/models/app_frames.dart';
 import 'package:shepaw/screens/miniapps/miniapp_share_install_confirm_screen.dart';
 import 'package:shepaw/screens/miniapps/miniapp_share_landing_screen.dart';
 import 'package:shepaw/services/miniapp/miniapp_share_models.dart';
@@ -42,6 +43,7 @@ void main() {
     expect(find.textContaining('新增 storage.read'), findsOneWidget);
     expect(find.textContaining('移除 notification.push'), findsOneWidget);
     expect(find.textContaining('TOFU 首次信任'), findsOneWidget);
+    expect(find.textContaining('commit 才会写入'), findsOneWidget);
     expect(find.textContaining('app_share_pins'), findsWidgets);
     expect(find.textContaining('P2-E1-4'), findsOneWidget);
     expect(find.textContaining('本页不直接安装、不直接授权'), findsOneWidget);
@@ -91,7 +93,78 @@ void main() {
     expect(frame['source'], 'group');
     expect(frame['package_files'], samplePackageFiles);
     expect(frame['client_version'], '1.0.24');
+    expect(frame['link'], isNot(contains('&pkg=')));
+    expect(appFrameBytes(frame), lessThan(kAppFrameMaxBytes));
     expect(shareHost.frames, isEmpty);
+  });
+
+  testWidgets('pkg_in_link=false 但主机返回 package_files 时仍允许内联安装',
+      (tester) async {
+    final resolution = MiniAppShareResolution.fromJson(
+      resolveBody(
+        source: 'group',
+        includePackage: false,
+        packageFiles: samplePackageFiles,
+      ),
+    );
+    expect(resolution.pkgInLink, isFalse);
+    expect(resolution.packageFiles, samplePackageFiles);
+    installHost.onRequest = (op, frame) =>
+        installHost.result(frame, sharedPrepareBody());
+    await tester.pumpWidget(_app(MiniAppShareLandingScreen(
+      link: sampleGroupShareLink,
+      source: 'group',
+      service: shareHost.service(),
+      initialResolution: resolution,
+      installService: installHost.service(
+        clientVersionReader: () async => '1.0.24',
+      ),
+    )));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('miniapp-share-package-hint')), findsNothing);
+    final cta = find.byKey(const Key('miniapp-share-install'));
+    expect(tester.widget<FilledButton>(cta).onPressed, isNotNull);
+    await tester.ensureVisible(cta);
+    await tester.pumpAndSettle();
+    await tester.tap(cta);
+    await pumpShare(tester);
+
+    expect(find.byType(MiniAppShareInstallConfirmScreen), findsOneWidget);
+    final frame = installHost.frameFor('install');
+    expect(frame['package_files'], samplePackageFiles);
+    expect(frame['link'], sampleGroupShareLink);
+    expect(appFrameBytes(frame), lessThan(kAppFrameMaxBytes));
+  });
+
+  testWidgets('主机返回的包文件非法时给可区分提示并禁用 CTA', (tester) async {
+    final malformed = <Object?>[
+      <Object?>['app.json', 'YQ'],
+      <Object?>['signature.json', ''],
+    ];
+    final resolution = MiniAppShareResolution.fromJson(
+      resolveBody(source: 'group', packageFiles: malformed),
+    );
+    expect(resolution.packageFilesError, isNotNull);
+    expect(resolution.packageFiles, isEmpty);
+    await tester.pumpWidget(_app(MiniAppShareLandingScreen(
+      link: sampleGroupShareLink,
+      source: 'group',
+      service: shareHost.service(),
+      initialResolution: resolution,
+      clientVersionReader: () async => '1.0.24',
+    )));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('miniapp-share-package-hint')), findsOneWidget);
+    expect(find.textContaining('主机返回的包文件非法'), findsOneWidget);
+    expect(
+      tester.widget<FilledButton>(
+        find.byKey(const Key('miniapp-share-install')),
+      ).onPressed,
+      isNull,
+    );
+    expect(installHost.frames, isEmpty);
   });
 }
 

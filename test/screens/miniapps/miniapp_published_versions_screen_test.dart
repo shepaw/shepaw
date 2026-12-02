@@ -49,6 +49,45 @@ void main() {
     expect(frame['source'], 'link');
     expect(frame['version'], '1.0.0');
   });
+
+  testWidgets('share.create 回 E_PAYLOAD_TOO_LARGE 时展示带外传递提示',
+      (tester) async {
+    final rawVersions = versionsBody()['versions']! as List<Object?>;
+    final versions = rawVersions
+        .map((raw) => MiniAppShareVersion.fromJson(
+              Map<String, Object?>.from(raw as Map),
+            ))
+        .toList();
+    host.onRequest = (phase, frame) {
+      if (phase == 'create') {
+        return host.error(
+          frame,
+          'E_PAYLOAD_TOO_LARGE',
+          '链接与帧都放不下包字节；需带外传递',
+        );
+      }
+      return host.result(frame, <String, Object?>{'ok': true});
+    };
+    await tester.pumpWidget(_app(MiniAppPublishedVersionsScreen(
+      service: host.service(),
+      appId: 'com.example.todo',
+      initialVersions: versions,
+    )));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('miniapp-share-version-1.0.0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('miniapp-share-source-link')));
+    await pumpShare(tester);
+    await tester.pumpAndSettle();
+
+    expect(host.frameFor('create')['include_package'], isTrue);
+    expect(find.byKey(const Key('miniapp-share-invite')), findsNothing);
+    expect(
+      find.textContaining('包过大，需带外传递 / 本批不支持'),
+      findsOneWidget,
+    );
+  });
 }
 
 

@@ -28,6 +28,10 @@ typedef MiniAppClientVersionReader = Future<String> Function();
 /// 只在平台插件读不到版本时兜底，不能是空串或非 semver。
 const String kMiniAppFallbackClientVersion = '1.0.24';
 
+/// D15：`install` / `publish` / `submit` 的超时是 300s，且超时代表「结果未知」。
+/// 只给 E1-4 分享安装 prepare/commit 放宽；其它 op 保持既有 15s 默认。
+const Duration kMiniAppSharedInstallTimeout = Duration(seconds: 300);
+
 final RegExp _kMiniAppSemver =
     RegExp(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$');
 
@@ -52,10 +56,40 @@ Future<String> readMiniAppClientVersion() async {
 }
 
 class MiniAppInstallException implements Exception {
-  const MiniAppInstallException(this.code, this.message);
+  const MiniAppInstallException(
+    this.code,
+    this.message, {
+    this.requestId,
+    this.details,
+    this.unknownOutcome = false,
+  });
 
   final String code;
   final String message;
+
+  /// 超时 / 断线后仍可用同一个 request_id 向主机查询幂等结果。
+  final String? requestId;
+
+  /// 主机 `app_error` 的结构化上下文。E1-4 失败链会带 `details.chain`
+  /// 或把 `chain` 展开在 error 对象顶层，两种都保留。
+  final Map<String, Object?>? details;
+
+  /// commit 超时 / 断线时主机可能已经写入安装态，不能自动换 token 重试。
+  final bool unknownOutcome;
+
+  bool get isUnknownOutcome => unknownOutcome || code == 'E_TIMEOUT';
+
+  /// 失败链里最后一个非 ok 步骤；供 UI 显示「失败步骤」。
+  String? get failingStep {
+    final chain = details?['chain'];
+    if (chain is! List || chain.isEmpty) return null;
+    for (final raw in chain.reversed) {
+      final step = MiniAppChainStep.fromJson(raw);
+      if (step.name.isNotEmpty && step.status != 'ok') return step.name;
+    }
+    final last = MiniAppChainStep.fromJson(chain.last);
+    return last.name.isEmpty ? null : last.name;
+  }
 
   @override
   String toString() => '$code: $message';
@@ -68,6 +102,7 @@ class MiniAppInstallService {
     this.peerId,
     Stream<PeerControlEvent>? events,
     this.timeout = const Duration(seconds: 15),
+    this.sharedTimeout = kMiniAppSharedInstallTimeout,
     MiniAppClientVersionReader? clientVersionReader,
   })  : _send = send ?? PeerConnectionManager.instance.sendControl,
         _readActive = readActive ?? PouchSessionStore.readActive,
@@ -81,6 +116,7 @@ class MiniAppInstallService {
   final String? peerId;
   final Stream<PeerControlEvent> events;
   final Duration timeout;
+  final Duration sharedTimeout;
   final Uuid _uuid = const Uuid();
 
   Future<MiniAppInstallPrepare> prepare({
@@ -123,14 +159,17 @@ class MiniAppInstallService {
   ///
   /// [clientVersion] 仅给测试/特殊调用覆盖；生产路径不传，由
   /// `clientVersionReader` 默认值读 `PackageInfo.fromPlatform().version`。
+  /// [requestId] 只给 D15 同 id 重试 / 测试用。
   Future<MiniAppSharedPrepare> prepareShared({
     required String link,
     required String source,
     required List<List<String>> packageFiles,
     String? clientVersion,
     String? appId,
+    String? requestId,
   }) async {
     final version = await _resolveClientVersion(clientVersion);
+    final id = requestId ?? _uuid.v4();
     final reply = await _requestRaw(
       'install',
       _sharedFields(
@@ -140,17 +179,23 @@ class MiniAppInstallService {
         packageFiles: packageFiles,
         clientVersion: version,
         appId: appId,
+        requestId: id,
       ),
+      requestId: id,
+      timeout: sharedTimeout,
+      checkSharedFrameSize: true,
     );
     return MiniAppSharedPrepare.fromJson(
       reply,
       source: source,
       clientVersion: version,
+      requestId: id,
     );
   }
 
   /// P2-E1-4：commit 重跑全链 + 消费一次性令牌。`approval_token` 走管理帧
-  /// 的确认门字段，不进会话令牌矩阵。
+  /// 的确认门字段，不进会话令牌矩阵。commit 超时是「结果未知」，异常带
+  /// `requestId` / `unknownOutcome`，UI 不得自动换 token 再提交。
   Future<MiniAppSharedInstallResult> commitShared({
     required String approvalToken,
     required Map<String, bool> grants,
@@ -158,11 +203,14 @@ class MiniAppInstallService {
     required String source,
     required List<List<String>> packageFiles,
     String? clientVersion,
+    String? requestId,
   }) async {
+    final id = requestId ?? _uuid.v4();
     if (approvalToken.trim().isEmpty) {
-      throw const MiniAppInstallException(
+      throw MiniAppInstallException(
         kAppErrorApprovalRequired,
         '缺主机签发的 approval_token',
+        requestId: id,
       );
     }
     final version = await _resolveClientVersion(clientVersion);
@@ -175,10 +223,19 @@ class MiniAppInstallService {
         packageFiles: packageFiles,
         clientVersion: version,
         grants: grants,
+        requestId: id,
       ),
       approvalToken: approvalToken,
+      requestId: id,
+      timeout: sharedTimeout,
+      checkSharedFrameSize: true,
+      unknownOutcomeOnFailure: true,
     );
-    return MiniAppSharedInstallResult.fromJson(reply, source: source);
+    return MiniAppSharedInstallResult.fromJson(
+      reply,
+      source: source,
+      requestId: id,
+    );
   }
 
   Future<String> _resolveClientVersion(String? override) async {
@@ -204,36 +261,43 @@ class MiniAppInstallService {
     required String source,
     required List<List<String>> packageFiles,
     required String clientVersion,
+    required String requestId,
     String? appId,
     Map<String, bool>? grants,
   }) {
     if (source != 'group' && source != 'link') {
-      throw const MiniAppInstallException(
+      throw MiniAppInstallException(
         kAppErrorInputInvalid,
         '分享安装只接受 group|link 来源',
+        requestId: requestId,
       );
     }
     final parsed = MiniAppShareDeepLink.parse(link);
     if (parsed == null || parsed.source != source) {
-      throw const MiniAppInstallException(
+      throw MiniAppInstallException(
         kAppErrorInputInvalid,
         '分享链接格式不对，或 source 与链接不一致',
+        requestId: requestId,
       );
     }
-    final files = normalizeMiniAppPackageFiles(packageFiles);
-    if (files == null || files.isEmpty) {
-      throw const MiniAppInstallException(
-        kAppErrorInputInvalid,
-        '缺 package_files：大包需带外传递，本批不支持无包字节安装',
+    final check = validateMiniAppPackageFiles(packageFiles);
+    if (!check.isValid) {
+      throw MiniAppInstallException(
+        check.errorCode ?? kAppErrorInputInvalid,
+        check.error ?? 'package_files 非法',
+        requestId: requestId,
       );
     }
+    // 主机只消费帧内联 package_files；链接里的 pkg 是同一份字节，留着会
+    // 让中等包超过 192 KiB 帧上限。见 stripMiniAppPackageQuery 注释。
+    final frameLink = stripMiniAppPackageQuery(link);
     // app_id 以链接为准，避免 App 覆盖已签名载荷里的路由提示。
     final resolvedAppId = parsed.appId.isNotEmpty ? parsed.appId : (appId ?? '');
     return <String, Object?>{
       'phase': phase,
       'source': source,
-      'link': link,
-      'package_files': files,
+      'link': frameLink,
+      'package_files': check.files,
       'client_version': clientVersion,
       if (resolvedAppId.isNotEmpty) 'app_id': resolvedAppId,
       if (grants != null) 'grants': grants,
@@ -311,43 +375,104 @@ class MiniAppInstallService {
     String op,
     Map<String, Object?> fields, {
     String? approvalToken,
+    String? requestId,
+    Duration? timeout,
+    bool checkSharedFrameSize = false,
+    bool unknownOutcomeOnFailure = false,
   }) async {
-    final requestId = _uuid.v4();
+    final id = requestId ?? _uuid.v4();
     final appId = fields['app_id'] as String?;
     final frame = buildAppManagementRequest(
-      requestId: requestId,
+      requestId: id,
       op: op,
       appId: appId,
       fields: fields,
       approvalToken: approvalToken,
     );
-    return _sendFrame(frame, requestId);
+    if (checkSharedFrameSize) {
+      // 复用 app_frames.dart 的紧凑 UTF-8 字节算法；先于 validateAppRequest
+      // 给出可操作提示，不让中等包只回一个泛化的 E_PAYLOAD_TOO_LARGE。
+      int bytes;
+      try {
+        bytes = appFrameBytes(frame);
+      } catch (error) {
+        throw MiniAppInstallException(
+          kAppErrorInputInvalid,
+          'app 帧不是合法 JSON: $error',
+          requestId: id,
+        );
+      }
+      if (bytes > kAppFrameMaxBytes) {
+        throw MiniAppInstallException(
+          kAppErrorPayloadTooLarge,
+          _sharedPackageTooLargeHint(bytes, id),
+          requestId: id,
+        );
+      }
+    }
+    return _sendFrame(
+      frame,
+      id,
+      timeout: timeout,
+      unknownOutcomeOnFailure: unknownOutcomeOnFailure,
+    );
   }
+
+  String _sharedPackageTooLargeHint(int bytes, String requestId) =>
+      '包过大，需带外传递 / 本批不支持（帧 $bytes 字节，'
+      '上限 $kAppFrameMaxBytes 字节；request_id=$requestId）。'
+      'Phase 2.5 channel zip 或 D18 pouch.write 是后续路径；'
+      '请先检查已安装列表，不要自动换令牌重发。';
 
   Future<Map<String, Object?>> _sendFrame(
     Map<String, dynamic> frame,
-    String requestId,
-  ) async {
-    final validation = validateAppRequest(frame);
+    String requestId, {
+    Duration? timeout,
+    bool unknownOutcomeOnFailure = false,
+  }) async {
+    final effectiveTimeout = timeout ?? this.timeout;
+    String? validation;
+    try {
+      validation = validateAppRequest(frame);
+    } catch (error) {
+      throw MiniAppInstallException(
+        kAppErrorInputInvalid,
+        'app 帧本地校验失败: $error',
+        requestId: requestId,
+      );
+    }
     if (validation != null) {
-      throw MiniAppInstallException(validation, 'app 帧本地校验失败');
+      throw MiniAppInstallException(
+        validation,
+        'app 帧本地校验失败',
+        requestId: requestId,
+      );
     }
     final host = peerId ?? (await _readActive())?.hostPeerId ?? '';
     if (host.trim().isEmpty) {
-      throw const MiniAppInstallException('E_OFFLINE', '还没有连接主机');
+      throw MiniAppInstallException(
+        'E_OFFLINE',
+        '还没有连接主机',
+        requestId: requestId,
+      );
     }
     final done = Completer<Map<String, dynamic>>();
+    var frameSent = false;
     void offline(Object error, [StackTrace? stack]) {
       if (!done.isCompleted) {
         done.completeError(
-          MiniAppInstallException('E_OFFLINE', '与主机的连接已断开: $error'),
+          MiniAppInstallException(
+            'E_OFFLINE',
+            '与主机的连接已断开: $error',
+            requestId: requestId,
+            unknownOutcome: unknownOutcomeOnFailure && frameSent,
+          ),
         );
       }
     }
 
     final sub = events.listen(
       (event) {
-        if (done.isCompleted) return;
         if (event.peerId != host) return;
         final type = AppFrameType.fromWire(event.data['type']);
         if (type != AppFrameType.appResult && type != AppFrameType.appError) {
@@ -360,6 +485,7 @@ class MiniAppInstallService {
         if (op is String && op.isNotEmpty && op != frame['op']) {
           return;
         }
+        if (done.isCompleted) return;
         done.complete(event.data);
       },
       onError: offline,
@@ -368,20 +494,27 @@ class MiniAppInstallService {
     try {
       final sent = await _send(host, frame);
       if (!sent) {
-        throw const MiniAppInstallException('E_OFFLINE', '控制帧没有发出去');
-      }
-      final reply = await done.future.timeout(timeout);
-      if (reply['type'] == AppFrameType.appError.wireName) {
-        final error = reply['error'];
-        final code = error is Map && error['code'] is String
-            ? error['code'] as String
-            : null;
-        final message = error is Map && error['message'] is String
-            ? error['message'] as String
-            : null;
         throw MiniAppInstallException(
-          code ?? kAppErrorCapabilityUnsupported,
-          message ?? '主机拒绝了请求',
+          'E_OFFLINE',
+          '控制帧没有发出去',
+          requestId: requestId,
+        );
+      }
+      frameSent = true;
+      final reply = await done.future.timeout(effectiveTimeout);
+      if (reply['type'] == AppFrameType.appError.wireName) {
+        final errorMap = _object(reply['error']);
+        final code = errorMap['code'] is String
+            ? errorMap['code'] as String
+            : kAppErrorCapabilityUnsupported;
+        final message = errorMap['message'] is String
+            ? errorMap['message'] as String
+            : '主机拒绝了请求';
+        throw MiniAppInstallException(
+          code,
+          message,
+          requestId: requestId,
+          details: _errorDetails(errorMap),
         );
       }
       final result = reply['result'];
@@ -401,13 +534,38 @@ class MiniAppInstallService {
       }
       return map;
     } on TimeoutException {
-      // 本地链路丢失/超时按 E_OFFLINE 处理：App 运行时把它归为可重试，
-      // 且主机用同一个 request_id 幂等重放不会重复副作用（D15）。
-      throw const MiniAppInstallException('E_OFFLINE', '等待主机回复超时');
+      // D15：超时是「结果未知」。commit 的调用方必须拿同一个 request_id
+      // 检查 / 重试，不能换令牌自动二次提交。
+      throw MiniAppInstallException(
+        'E_OFFLINE',
+        '等待主机回复超时（结果未知，request_id=$requestId）',
+        requestId: requestId,
+        unknownOutcome: unknownOutcomeOnFailure,
+      );
+    } on MiniAppInstallException {
+      rethrow;
+    } catch (error) {
+      throw MiniAppInstallException(
+        'E_OFFLINE',
+        '与主机通信失败: $error',
+        requestId: requestId,
+        unknownOutcome: unknownOutcomeOnFailure && frameSent,
+      );
     } finally {
       await sub.cancel();
     }
   }
+}
+
+Map<String, Object?>? _errorDetails(Map<String, Object?> error) {
+  final nested = error['details'];
+  if (nested is Map) return _object(nested);
+  final details = <String, Object?>{};
+  for (final entry in error.entries) {
+    if (entry.key == 'code' || entry.key == 'message') continue;
+    details[entry.key] = entry.value;
+  }
+  return details.isEmpty ? null : details;
 }
 
 Map<String, Object?> _object(Object? raw) =>

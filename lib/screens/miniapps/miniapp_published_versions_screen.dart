@@ -194,8 +194,11 @@ class _MiniAppPublishedVersionsScreenState
       );
     } on MiniAppInstallException catch (error) {
       if (!mounted) return;
+      final message = error.code == 'E_PAYLOAD_TOO_LARGE'
+          ? '包过大，需带外传递 / 本批不支持：${error.code}: ${error.message}'
+          : '${error.code}: ${error.message}';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${error.code}: ${error.message}')),
+        SnackBar(content: Text(message)),
       );
     }
   }

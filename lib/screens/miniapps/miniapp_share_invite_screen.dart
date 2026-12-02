@@ -77,16 +77,26 @@ class MiniAppShareInviteScreen extends StatelessWidget {
             const Text('channel 提交：未开放；公开目录：未开放'),
             const SizedBox(height: 8),
             Text(
-              'TOFU：第二用户首次解析会按 (app_id, publisher_id, key_id) 写 '
-              '${_str(tofu['pin_collection'], 'app_share_pins')}；'
+              'TOFU：第二用户确认安装、九步链与安装态全部成功后，commit '
+              '才会在 ${_str(tofu['pin_collection'], 'app_share_pins')} 写入 pin；'
               '后续版本 key 不一致会走新应用安装流程。',
             ),
             const SizedBox(height: 8),
+            if (invite.packageFilesError != null)
+              Text(
+                invite.packageFilesError!,
+                key: const Key('miniapp-share-invite-package-error'),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
             const Text('仅 E1-1 app.publish 已冻结签名版本可分享；self 本机自装草稿不可分享。'),
             Text(
               invite.pkgInLink
                   ? '安装包已内联 pkg（${invite.packageFiles.length} 个文件）；第二用户可直接进入安装确认页。'
-                  : '安装包未内联 pkg：本批需要带外传递；${invite.packageHint.isEmpty ? '暂不能完成第二用户安装。' : invite.packageHint}',
+                  : (invite.packageFiles.isNotEmpty
+                      ? '包字节未内联到链接，但主机返回了 package_files'
+                        '（${invite.packageFiles.length} 个）；第二用户仍可在确认页内联安装。'
+                      : '安装包未内联 pkg：本批需要带外传递；'
+                        '${invite.packageHint.isEmpty ? '暂不能完成第二用户安装。' : invite.packageHint}'),
               key: const Key('miniapp-share-invite-package-hint'),
             ),
             const Text('本页不安装、不授权；第二用户点链接进入 P2-E1-4 完整校验与授权确认页。'),

@@ -289,12 +289,14 @@ class MiniAppSharedPrepare {
     required this.clientVersion,
     required this.upgrade,
     required this.manifest,
+    this.requestId,
   });
 
   factory MiniAppSharedPrepare.fromJson(
     Object? raw, {
     String? source,
     String? clientVersion,
+    String? requestId,
   }) {
     final map = _object(raw);
     final manifest = _object(map['manifest']);
@@ -337,6 +339,7 @@ class MiniAppSharedPrepare {
       clientVersion: _str(map['client_version'], clientVersion ?? ''),
       upgrade: map['upgrade'] == true,
       manifest: manifest,
+      requestId: requestId,
     );
   }
 
@@ -370,6 +373,7 @@ class MiniAppSharedPrepare {
   final String clientVersion;
   final bool upgrade;
   final Map<String, Object?> manifest;
+  final String? requestId;
 
   List<String> get permissionDiffRows => permissionDiff.rows;
 
@@ -393,11 +397,13 @@ class MiniAppSharedInstallResult {
     required this.approvalBindingDigest,
     required this.shareable,
     required this.channelSubmission,
+    this.requestId,
   });
 
   factory MiniAppSharedInstallResult.fromJson(
     Object? raw, {
     String? source,
+    String? requestId,
   }) {
     final map = _object(raw);
     return MiniAppSharedInstallResult(
@@ -412,6 +418,7 @@ class MiniAppSharedInstallResult {
       approvalBindingDigest: _str(map['approval_binding_digest']),
       shareable: map['shareable'] == true,
       channelSubmission: map['channel_submission'] == true,
+      requestId: requestId,
     );
   }
 
@@ -426,6 +433,7 @@ class MiniAppSharedInstallResult {
   final String approvalBindingDigest;
   final bool shareable;
   final bool channelSubmission;
+  final String? requestId;
 }
 
 class MiniAppInstalledApp {

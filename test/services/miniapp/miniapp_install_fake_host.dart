@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:shepaw/peer/models/app_frames.dart';
 import 'package:shepaw/peer/services/peer_connection_manager.dart';
 import 'package:shepaw/services/miniapp/miniapp_install_service.dart';
+import 'package:shepaw/services/miniapp/miniapp_launch.dart';
 
 typedef FakeInstallReply = Map<String, dynamic> Function(
   String op,
@@ -22,6 +23,10 @@ final List<List<String>> sharedPackageFiles = <List<String>>[
 final String sharedShareLink =
     'shepaw://app/com.example.todo/share?source=group&p=abc-_1234'
     '&pkg=${base64Url.encode(utf8.encode(jsonEncode(sharedPackageFiles)))}';
+
+/// install 帧里只保留签名载荷 p；包字节走 package_files。
+final String sharedShareLinkWithoutPackage =
+    stripMiniAppPackageQuery(sharedShareLink);
 
 const List<String> sharedChainNames = <String>[
   'package_hash',
@@ -57,13 +62,20 @@ class FakeInstallHost {
   Map<String, dynamic> error(
     Map<String, dynamic> frame,
     String code,
-    String message,
-  ) =>
+    String message, {
+    Map<String, Object?>? details,
+    Map<String, Object?>? errorFields,
+  }) =>
       <String, dynamic>{
         'type': AppFrameType.appError.wireName,
         'request_id': frame['request_id'],
         'op': frame['op'],
-        'error': <String, dynamic>{'code': code, 'message': message},
+        'error': <String, dynamic>{
+          'code': code,
+          'message': message,
+          if (details != null) 'details': details,
+          if (errorFields != null) ...errorFields,
+        },
       };
 
   Future<bool> send(String peerId, Map<String, dynamic> frame) async {
@@ -80,12 +92,14 @@ class FakeInstallHost {
 
   MiniAppInstallService service({
     MiniAppClientVersionReader? clientVersionReader,
+    Duration? sharedTimeout,
   }) =>
       MiniAppInstallService(
         send: send,
         peerId: 'host-p12',
         events: events,
         clientVersionReader: clientVersionReader,
+        sharedTimeout: sharedTimeout ?? kMiniAppSharedInstallTimeout,
       );
 
   Map<String, dynamic> lastFrame() => frames.last;
@@ -237,7 +251,7 @@ Map<String, Object?> renderBody() => <String, Object?>{
           <String, Object?>{'type': 'text', 'text': '已装应用'},
         ],
       },
-      'state': <String, Object?>{},
+      'state': <String, Object?>{} ,
       'bindings': <String, Object?>{},
       'derived': <String, Object?>{},
       'effects': <Object?>[],
@@ -253,19 +267,22 @@ List<Map<String, Object?>> sharedChain() => <Map<String, Object?>>[
         },
     ];
 
+/// 可达状态：本批拒绝 active 安装覆盖，version_gate 是硬闸门（不返回
+/// 「九步全绿 + minClientVersion 不兼容警告」），prepare 的 TOFU 是 pending。
 Map<String, Object?> sharedPrepareBody({
   String token = 'apt_shared_1',
-  bool firstTrust = true,
+  bool firstTrust = false,
   String source = 'group',
   String version = '1.2.0',
+  Object? warnings,
 }) =>
     <String, Object?>{
       'ok': true,
       'phase': 'prepare',
       'app_id': 'com.example.todo',
       'version': version,
-      'installed_version': '1.1.0',
-      'upgrade': true,
+      'installed_version': null,
+      'upgrade': false,
       'package_hash': 'a' * 64,
       'root_hash': 'b' * 64,
       'source': source,
@@ -334,14 +351,7 @@ Map<String, Object?> sharedPrepareBody({
           'current': 'deny',
         },
       ],
-      'warnings': <Object?>[
-        <String, Object?>{
-          'field': 'minClientVersion',
-          'required': '2.0.0',
-          'found': '1.0.24',
-          'message': '当前 App 版本 1.0.24 低于 minClientVersion 2.0.0',
-        },
-      ],
+      'warnings': warnings ?? <Object?>[],
       'approval_token': token,
       'approval_expires_at': 1795940000000,
       'approval_binding': <String, Object?>{
@@ -351,10 +361,9 @@ Map<String, Object?> sharedPrepareBody({
         'permissions_digest': 'perm-1',
       },
       'approval_binding_digest': 'bind-shared-1',
-      'first_trust': firstTrust,
       'tofu': <String, Object?>{
         'first_trust': firstTrust,
-        'status': firstTrust ? 'pinned' : 'matched',
+        'status': firstTrust ? 'pending' : 'matched',
         'pin_collection': 'app_share_pins',
         'pin_id': 'com.example.todo__local',
       },

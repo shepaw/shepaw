@@ -3,7 +3,10 @@ library;
 
 import 'miniapp_install_models.dart' show MiniAppPermissionDiff;
 import 'miniapp_launch.dart'
-    show MiniAppShareDeepLink, normalizeMiniAppPackageFiles;
+    show
+        MiniAppPackageFilesValidation,
+        MiniAppShareDeepLink,
+        validateMiniAppPackageFiles;
 
 Map<String, Object?> _map(Object? raw) => raw is Map
     ? Map<String, Object?>.from(raw)
@@ -25,13 +28,23 @@ bool _bool(Object? raw) => raw == true;
 
 /// 主机 `share.create` / `share.resolve` 都可能给回包文件数组；大包时主机
 /// 会把 `pkg` 从链接里摘掉、改由 `package_files` 带外返回（本批 UI 明确提示）。
-List<List<String>> _packageFiles(
+/// 畸形数据必须保留可区分的错误状态，不能静默变成空数组。
+MiniAppPackageFilesValidation _packageFilesCheck(
   Object? raw,
   MiniAppShareDeepLink? parsedLink,
 ) {
-  if (raw == null) return parsedLink?.packageFiles ?? <List<String>>[];
-  return normalizeMiniAppPackageFiles(raw) ?? <List<String>>[];
+  if (raw == null) {
+    return MiniAppPackageFilesValidation.valid(
+      parsedLink?.packageFiles ?? const <List<String>>[],
+    );
+  }
+  return validateMiniAppPackageFiles(raw, allowEmpty: true);
 }
+
+String? _packageFilesError(MiniAppPackageFilesValidation check) =>
+    check.displayError == null
+        ? null
+        : '主机返回的包文件非法：${check.displayError}';
 
 bool _pkgInLink(Object? raw, MiniAppShareDeepLink? parsedLink) =>
     raw is bool ? raw : parsedLink?.hasInlinePackage == true;
@@ -111,12 +124,14 @@ class MiniAppShareInvite {
     required this.packageFiles,
     required this.pkgInLink,
     required this.packageHint,
+    required this.packageFilesError,
   });
 
   factory MiniAppShareInvite.fromJson(Map<String, Object?> json) {
     final publisher = _map(json['publisher']);
     final link = _str(json['link']);
     final parsedLink = link.isEmpty ? null : MiniAppShareDeepLink.parse(link);
+    final packageCheck = _packageFilesCheck(json['package_files'], parsedLink);
     return MiniAppShareInvite(
       appId: _str(json['app_id']),
       version: _str(json['version']),
@@ -138,9 +153,10 @@ class MiniAppShareInvite {
       payloadB64: _str(json['payload_b64']),
       link: link,
       qrText: _str(json['qr_text'], link),
-      packageFiles: _packageFiles(json['package_files'], parsedLink),
+      packageFiles: packageCheck.files,
       pkgInLink: _pkgInLink(json['pkg_in_link'], parsedLink),
       packageHint: _str(json['hint']),
+      packageFilesError: _packageFilesError(packageCheck),
     );
   }
 
@@ -167,6 +183,7 @@ class MiniAppShareInvite {
   final List<List<String>> packageFiles;
   final bool pkgInLink;
   final String packageHint;
+  final String? packageFilesError;
 }
 
 class MiniAppShareResolution {
@@ -193,12 +210,14 @@ class MiniAppShareResolution {
     required this.packageFiles,
     required this.pkgInLink,
     required this.packageHint,
+    required this.packageFilesError,
   });
 
   factory MiniAppShareResolution.fromJson(Map<String, Object?> json) {
     final publisher = _map(json['publisher']);
     final manifest = _map(json['manifest']);
     final parsedLink = MiniAppShareDeepLink.parse(_str(json['link']));
+    final packageCheck = _packageFilesCheck(json['package_files'], parsedLink);
     return MiniAppShareResolution(
       appId: _str(json['app_id']),
       version: _str(json['version']),
@@ -220,9 +239,10 @@ class MiniAppShareResolution {
       sourcePolicy: _map(json['source_policy']),
       tofu: _map(json['tofu']),
       install: _map(json['install']),
-      packageFiles: _packageFiles(json['package_files'], parsedLink),
+      packageFiles: packageCheck.files,
       pkgInLink: _pkgInLink(json['pkg_in_link'], parsedLink),
       packageHint: _str(json['hint']),
+      packageFilesError: _packageFilesError(packageCheck),
     );
   }
 
@@ -263,4 +283,5 @@ class MiniAppShareResolution {
   final List<List<String>> packageFiles;
   final bool pkgInLink;
   final String packageHint;
+  final String? packageFilesError;
 }

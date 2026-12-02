@@ -111,6 +111,70 @@ void main() {
     );
     expect(resolution.permissionDiffRows, <String>['新增 storage.read']);
     expect(resolution.pkgInLink, isFalse);
+    expect(resolution.packageFilesError, isNull);
+  });
+
+  test('share.create 的 E_PAYLOAD_TOO_LARGE 原样透传给作者侧', () async {
+    final service = host.service();
+    host.onRequest = (phase, frame) => host.error(
+          frame,
+          'E_PAYLOAD_TOO_LARGE',
+          '链接与帧都放不下包字节；需带外传递',
+        );
+    await expectLater(
+      service.createInvite(
+        appId: 'com.example.todo',
+        version: '1.0.0',
+        source: 'link',
+      ),
+      throwsA(
+        isA<MiniAppInstallException>().having(
+          (error) => error.code,
+          'code',
+          'E_PAYLOAD_TOO_LARGE',
+        ),
+      ),
+    );
+    expect(service.status, MiniAppShareStatus.error);
+    expect(service.errorCode, 'E_PAYLOAD_TOO_LARGE');
+  });
+
+  test('pkg_in_link=false 但 resolve 回传 package_files 时仍能内联安装', () async {
+    final service = host.service();
+    host.onRequest = (phase, frame) => host.result(
+          frame,
+          resolveBody(
+            source: 'group',
+            includePackage: false,
+            packageFiles: samplePackageFiles,
+          ),
+        );
+    final resolution = await service.resolve(
+      source: 'group',
+      link: sampleGroupShareLink,
+    );
+    expect(resolution.pkgInLink, isFalse);
+    expect(resolution.packageFiles, samplePackageFiles);
+    expect(resolution.packageFilesError, isNull);
+  });
+
+  test('主机返回畸形 package_files 时保留可区分错误状态', () async {
+    final service = host.service();
+    final malformed = <Object?>[
+      <Object?>['app.json', 'YQ'],
+      <Object?>['signature.json', ''],
+    ];
+    host.onRequest = (phase, frame) => host.result(
+          frame,
+          resolveBody(source: 'group', packageFiles: malformed),
+        );
+    final resolution = await service.resolve(
+      source: 'group',
+      link: sampleGroupShareLink,
+    );
+    expect(resolution.packageFiles, isEmpty);
+    expect(resolution.packageFilesError, isNotNull);
+    expect(resolution.packageFilesError, contains('主机返回的包文件非法'));
   });
 
   test('主机错误映射成异常并落到 error 状态', () async {

@@ -12,6 +12,8 @@ String _pkgFor(Object? payload) =>
 String _linkWithPkg(String pkg, {String source = 'group'}) =>
     'shepaw://app/com.example.todo/share?source=$source&p=abc-_1234&pkg=$pkg';
 
+const String _nonEmptyBytes = 'YQ';
+
 void main() {
   test('解析 group/link 分享二维码文本', () {
     final link = MiniAppShareDeepLink.parse(
@@ -97,24 +99,83 @@ void main() {
     );
   });
 
-  test('畸形 pkg 与百分号编码一律拒绝，不把坏数组交给主机', () {
+  test('重复 query key 一律拒绝', () {
+    expect(
+      MiniAppShareDeepLink.parse(
+        'shepaw://app/com.example.todo/share?source=group&p=abc&p=def',
+      ),
+      isNull,
+    );
+    expect(
+      MiniAppShareDeepLink.parse(
+        'shepaw://app/com.example.todo/share?source=group&source=link&p=abc',
+      ),
+      isNull,
+    );
+    expect(
+      MiniAppShareDeepLink.parse(
+        'shepaw://app/com.example.todo/share?source=group&p=abc'
+        '&pkg=${samplePackageB64()}&pkg=${samplePackageB64()}',
+      ),
+      isNull,
+    );
+  });
+
+  test('stripMiniAppPackageQuery 只删 pkg，保留 p / source 与查询顺序', () {
+    final reordered =
+        'shepaw://app/com.example.todo/share?source=link'
+        '&pkg=${samplePackageB64()}&p=abc-_1234';
+    final stripped = stripMiniAppPackageQuery(reordered);
+    expect(
+      stripped,
+      'shepaw://app/com.example.todo/share?source=link&p=abc-_1234',
+    );
+    final parsed = MiniAppShareDeepLink.parse(stripped);
+    expect(parsed, isNotNull);
+    expect(parsed!.packageB64, isNull);
+    expect(parsed.payloadB64, 'abc-_1234');
+  });
+
+  test('pkg 文件数组必须完整：非法字节 / 路径 / 条目数 / 必备文件都拒绝', () {
+    final tooMany = <Object?>[
+      for (var i = 0; i < 250; i++)
+        <Object?>['pages/f$i.json', _nonEmptyBytes],
+      <Object?>['app.json', _nonEmptyBytes],
+      <Object?>['signature.json', _nonEmptyBytes],
+    ];
     final malformed = <Object?>[
       'not-an-array',
       <Object?>['app.json'],
       <Object?>[<Object?>['app.json', 42]],
       <Object?>[
-        <Object?>['app.json', 'abc'],
-        <Object?>['app.json', 'def'],
+        <Object?>['app.json', _nonEmptyBytes],
+        <Object?>['app.json', _nonEmptyBytes],
+        <Object?>['signature.json', _nonEmptyBytes],
       ],
       <Object?>[
-        <Object?>['app.json', 'abc%2F'],
+        <Object?>['app.json', _nonEmptyBytes],
+        <Object?>['signature.json', ''],
       ],
+      <Object?>[
+        <Object?>['app.json', _nonEmptyBytes],
+        <Object?>['signature.json', 'abc%2F'],
+      ],
+      <Object?>[
+        <Object?>['app.json', _nonEmptyBytes],
+        <Object?>['signature.json', _nonEmptyBytes],
+        <Object?>['../evil.json', _nonEmptyBytes],
+      ],
+      <Object?>[
+        <Object?>['app.json', _nonEmptyBytes],
+        <Object?>['pages/home.json', _nonEmptyBytes],
+      ],
+      tooMany,
     ];
     for (final payload in malformed) {
       expect(
         MiniAppShareDeepLink.parse(_linkWithPkg(_pkgFor(payload))),
         isNull,
-        reason: 'payload=$payload',
+        reason: 'payload=${payload.runtimeType}',
       );
     }
     expect(

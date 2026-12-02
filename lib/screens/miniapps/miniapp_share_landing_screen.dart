@@ -8,10 +8,13 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../peer/models/app_frames.dart';
+import '../../services/miniapp/miniapp_install_models.dart';
 import '../../services/miniapp/miniapp_install_service.dart';
 import '../../services/miniapp/miniapp_launch.dart';
 import '../../services/miniapp/miniapp_share_models.dart';
 import '../../services/miniapp/miniapp_share_service.dart';
+import 'miniapp_preview_route.dart';
 import 'miniapp_share_install_confirm_screen.dart';
 
 class MiniAppShareLandingScreen extends StatefulWidget {
@@ -23,6 +26,7 @@ class MiniAppShareLandingScreen extends StatefulWidget {
     this.initialResolution,
     this.installService,
     this.clientVersionReader,
+    this.sharedTimeout,
   });
 
   final String link;
@@ -32,6 +36,7 @@ class MiniAppShareLandingScreen extends StatefulWidget {
   /// 测试注入：生产留空，由服务默认读取真实 App 版本。
   final MiniAppInstallService? installService;
   final MiniAppClientVersionReader? clientVersionReader;
+  final Duration? sharedTimeout;
 
   @override
   State<MiniAppShareLandingScreen> createState() =>
@@ -46,6 +51,7 @@ class _MiniAppShareLandingScreenState
   String? _parseError;
   String? _localError;
   String? _installError;
+  MiniAppSharedInstallResult? _installedResult;
   bool _busy = false;
 
   @override
@@ -56,6 +62,7 @@ class _MiniAppShareLandingScreenState
     _installService = widget.installService ??
         MiniAppInstallService(
           clientVersionReader: widget.clientVersionReader,
+          sharedTimeout: widget.sharedTimeout ?? kMiniAppSharedInstallTimeout,
         );
     final parsed = MiniAppShareDeepLink.parse(widget.link);
     if (parsed == null || parsed.source != widget.source) {
@@ -77,10 +84,15 @@ class _MiniAppShareLandingScreenState
     try {
       await _service.resolve(source: widget.source, link: widget.link);
     } on MiniAppInstallException catch (error) {
-      if (mounted) {
-        setState(() => _localError = '${error.code}: ${error.message}');
-      }
+      if (mounted) setState(() => _localError = _friendlyError(error));
     }
+  }
+
+  String _friendlyError(MiniAppInstallException error) {
+    if (error.code == kAppErrorPayloadTooLarge) {
+      return '包过大，需带外传递 / 本批不支持：${error.code}: ${error.message}';
+    }
+    return '${error.code}: ${error.message}';
   }
 
   Future<void> _prepareInstall(MiniAppShareResolution resolution) async {
@@ -101,8 +113,9 @@ class _MiniAppShareLandingScreenState
         appId: resolution.appId,
       );
       if (!mounted) return;
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
+      final result =
+          await Navigator.of(context).push<MiniAppSharedInstallResult>(
+        MaterialPageRoute<MiniAppSharedInstallResult>(
           builder: (_) => MiniAppShareInstallConfirmScreen(
             service: _installService,
             prepare: prepared,
@@ -113,9 +126,20 @@ class _MiniAppShareLandingScreenState
           ),
         ),
       );
+      if (!mounted) return;
+      if (result != null) {
+        setState(() => _installedResult = result);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '安装完成：${result.appId} ${result.installedVersion}',
+            ),
+          ),
+        );
+      }
     } on MiniAppInstallException catch (error) {
       if (!mounted) return;
-      setState(() => _installError = '${error.code}: ${error.message}');
+      setState(() => _installError = _friendlyError(error));
     } catch (error) {
       if (!mounted) return;
       setState(() => _installError = 'E_INPUT_INVALID: $error');
@@ -127,13 +151,19 @@ class _MiniAppShareLandingScreenState
   /// 本批只支持链接内联或 resolve 回传的小包；大包走 pouch.write / Phase 2.5
   /// channel zip 之前，必须明确提示，不能让 CTA 静默发出空 package_files。
   String? _packageHint(MiniAppShareResolution resolution) {
+    if (resolution.packageFilesError != null) {
+      return resolution.packageFilesError!;
+    }
     if (resolution.packageFiles.isEmpty) {
-      return '安装包文件为空：链接未内联 pkg，本批需要带外传递；暂不能安装。'
+      return '包过大，需带外传递 / 本批不支持：安装包文件为空，链接未内联 pkg。'
           '${resolution.packageHint.isEmpty ? '' : ' ${resolution.packageHint}'}';
     }
     if (!resolution.pkgInLink) {
-      return '安装包过大，pkg 未内联到链接；本批需要带外传递（pouch.write / '
-          'Phase 2.5 channel zip 后续支持），暂不能安装。'
+      // 主机可能因链接上限省略 pkg，但 app 帧仍可内联携带 package_files；
+      // 只有既没有 pkg 又没有 package_files 才是本批明确不支持的大包路径。
+      if (resolution.packageFiles.isNotEmpty) return null;
+      return '包过大，需带外传递 / 本批不支持：pkg 未内联到链接，也没有 '
+          'package_files；Phase 2.5 channel zip / D18 pouch.write 是后续路径。'
           '${resolution.packageHint.isEmpty ? '' : ' ${resolution.packageHint}'}';
     }
     return null;
@@ -183,6 +213,7 @@ class _MiniAppShareLandingScreenState
     final bundle = resolution.signatureBundle;
     final diff = resolution.permissionDiffRows;
     final packageHint = _packageHint(resolution);
+    final installed = _installedResult;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -216,11 +247,13 @@ class _MiniAppShareLandingScreenState
           const Divider(height: 24),
           Text(
             resolution.firstTrust
-                ? 'TOFU 首次信任：主机已按 (app_id, publisher_id, key_id) 写入 ${resolution.pinCollection}；pin=${resolution.pinId}'
+                ? 'TOFU 首次信任：当前主机还没有 (app_id, publisher_id, key_id) pin；'
+                  '只有确认安装、九步链与安装态全部成功后，commit 才会写入 '
+                  '${resolution.pinCollection}。'
                 : 'TOFU：已命中 ${resolution.pinCollection} 的 (app_id, publisher_id, key_id) pin；状态=${resolution.pinStatus}',
             key: const Key('miniapp-share-tofu'),
           ),
-          Text('pin 记录：${resolution.pinTuple}'),
+          Text('pin 元组：${resolution.pinTuple}'),
           const SizedBox(height: 8),
           const Text('签名包引用', style: TextStyle(fontWeight: FontWeight.bold)),
           Text('scope：${_str(bundle['scope'])}'),
@@ -239,6 +272,19 @@ class _MiniAppShareLandingScreenState
             '完整校验链（P2-E1-4）由主机在确认页执行；本页不直接安装、不直接授权，'
             '点击下方按钮进入确认页。',
           ),
+          if (installed != null) ...[
+            const SizedBox(height: 12),
+            OutlinedButton(
+              key: const Key('miniapp-share-open-installed'),
+              onPressed: () => unawaited(
+                MiniAppPreviewRoute.open(
+                  context,
+                  MiniAppLaunch(appId: installed.appId),
+                ),
+              ),
+              child: Text('打开已安装应用 ${installed.installedVersion}'),
+            ),
+          ],
           if (packageHint != null)
             Padding(
               key: const Key('miniapp-share-package-hint'),

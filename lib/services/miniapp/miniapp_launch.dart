@@ -31,49 +31,199 @@ class MiniAppLaunch {
 }
 
 final RegExp _kBase64UrlQuery = RegExp(r'^[A-Za-z0-9_-]+=*$');
-final RegExp _kBase64UrlValue = RegExp(r'^[A-Za-z0-9_-]*=*$');
+final RegExp _kBase64UrlValue = RegExp(r'^[A-Za-z0-9_-]+=*$');
 
-/// 把主机给回的 `package_files` 规范化成 `[[rel, b64url], ...]`。
-///
-/// 重复 rel 会让主机无法按路径字典序重算包 hash；这里提前拒绝，避免
-/// 把畸形数组塞进 192 KiB 帧再等主机回错。返回 null 表示形状非法。
-List<List<String>>? normalizeMiniAppPackageFiles(Object? raw) {
-  if (raw == null) return <List<String>>[];
-  if (raw is! List) return null;
-  final files = <List<String>>[];
-  final seen = <String>{};
-  for (final entry in raw) {
-    if (entry is! List || entry.length != 2) return null;
-    final rel = entry[0];
-    final bytes = entry[1];
-    if (rel is! String ||
-        bytes is! String ||
-        rel.isEmpty ||
-        !_kBase64UrlValue.hasMatch(bytes) ||
-        !seen.add(rel)) {
-      return null;
-    }
-    files.add(<String>[rel, bytes]);
-  }
-  return files;
+/// 与主机 `package.rs` freeze 上限一致：200 个文件、单文件 2 MiB、整包 5 MiB。
+const int kMiniAppMaxPackageFiles = 200;
+const int kMiniAppMaxPackageFileBytes = 2 * 1024 * 1024;
+const int kMiniAppMaxPackageTotalBytes = 5 * 1024 * 1024;
+const int kMiniAppMaxPackageRelBytes = 256;
+
+/// 包文件校验结果。`error` 非空时 `files` 恒为空，避免把畸形主机数据
+/// 静默映射成「没有包文件」；`displayError` 带可用于 UI 的错误码前缀。
+class MiniAppPackageFilesValidation {
+  const MiniAppPackageFilesValidation.valid(this.files)
+      : error = null,
+        errorCode = null;
+
+  const MiniAppPackageFilesValidation.invalid(
+    this.error, {
+    this.errorCode = 'E_INPUT_INVALID',
+  }) : files = const <List<String>>[];
+
+  final List<List<String>> files;
+  final String? error;
+  final String? errorCode;
+
+  bool get isValid => error == null;
+
+  String? get displayError =>
+      error == null ? null : '${errorCode ?? 'E_INPUT_INVALID'}: $error';
 }
 
-/// 解码分享链接里的 `pkg`：base64url(规范化 JSON 数组)。
-/// 查询串不允许 `%`，编码值只允许 base64url 与末尾 padding；
-/// 解码后的数组必须是无重复 `[rel, b64url]` 二元组。
-List<List<String>>? decodeMiniAppPackageFiles(String? encoded) {
-  if (encoded == null || !_kBase64UrlQuery.hasMatch(encoded)) return null;
+List<int>? _decodeBase64Url(String value) {
+  if (value.isEmpty || !_kBase64UrlValue.hasMatch(value)) return null;
   try {
-    var padded = encoded;
+    var padded = value;
     final remainder = padded.length % 4;
     if (remainder != 0) {
       padded = padded.padRight(padded.length + 4 - remainder, '=');
     }
-    final decoded = jsonDecode(utf8.decode(base64Url.decode(padded)));
-    return normalizeMiniAppPackageFiles(decoded);
+    return base64Url.decode(padded);
   } catch (_) {
     return null;
   }
+}
+
+bool _isAsciiLetter(int codeUnit) =>
+    (codeUnit >= 65 && codeUnit <= 90) ||
+    (codeUnit >= 97 && codeUnit <= 122);
+
+/// 与主机 `install_chain.rs::valid_package_path` 对齐：拒绝对路径 / 盘符 /
+/// 反斜杠 / 任何 `..` / NUL / 空段 / `.` 段。
+bool _validPackageRel(String rel) {
+  if (rel.isEmpty ||
+      rel.length > kMiniAppMaxPackageRelBytes ||
+      rel.startsWith('/') ||
+      rel.contains('..') ||
+      rel.contains('\\') ||
+      rel.contains('\u0000')) {
+    return false;
+  }
+  if (rel.length >= 2 &&
+      _isAsciiLetter(rel.codeUnitAt(0)) &&
+      rel.codeUnitAt(1) == 0x3A) {
+    return false;
+  }
+  for (final segment in rel.split('/')) {
+    if (segment.isEmpty || segment == '.' || segment == '..') return false;
+  }
+  return true;
+}
+
+/// 把主机给回的 `package_files` 规范化成 `[[rel, b64url], ...]`。
+///
+/// App 侧提前做形状 / base64url 解码 / 路径 / 条目数 / 大小 / 必备文件检查，
+/// 避免把畸形数组塞进 192 KiB 帧，最后才在主机第一步报一个误导性的
+/// `E_CACHE_TAMPERED`。`allowEmpty` 只给 E1-2 旧主机结果 / 大包带外提示用；
+/// 深链 `pkg` 与安装帧必须非空且完整。
+MiniAppPackageFilesValidation validateMiniAppPackageFiles(
+  Object? raw, {
+  bool allowEmpty = false,
+}) {
+  if (raw == null) {
+    return allowEmpty
+        ? const MiniAppPackageFilesValidation.valid(<List<String>>[])
+        : const MiniAppPackageFilesValidation.invalid('缺 package_files');
+  }
+  if (raw is! List) {
+    return const MiniAppPackageFilesValidation.invalid(
+      'package_files 必须是 [[相对路径, base64url(bytes)], …] 数组',
+    );
+  }
+  if (raw.isEmpty) {
+    return allowEmpty
+        ? const MiniAppPackageFilesValidation.valid(<List<String>>[])
+        : const MiniAppPackageFilesValidation.invalid(
+            'package_files 为空，需带外传递 / 本批不支持',
+          );
+  }
+  if (raw.length > kMiniAppMaxPackageFiles) {
+    return const MiniAppPackageFilesValidation.invalid(
+      '包内条目数超过 $kMiniAppMaxPackageFiles',
+      errorCode: 'E_PAYLOAD_TOO_LARGE',
+    );
+  }
+  final files = <List<String>>[];
+  final seen = <String>{};
+  var totalBytes = 0;
+  for (final entry in raw) {
+    if (entry is! List || entry.length != 2) {
+      return const MiniAppPackageFilesValidation.invalid(
+        'package_files 每项必须是 [相对路径, base64url(bytes)] 二元组',
+      );
+    }
+    final rel = entry[0];
+    final bytes = entry[1];
+    if (rel is! String || bytes is! String) {
+      return const MiniAppPackageFilesValidation.invalid(
+        'package_files 的 rel 与文件字节都必须是字符串',
+      );
+    }
+    if (!_validPackageRel(rel)) {
+      return MiniAppPackageFilesValidation.invalid('包内路径不合法: $rel');
+    }
+    if (!seen.add(rel)) {
+      return MiniAppPackageFilesValidation.invalid('package_files 里出现重复路径: $rel');
+    }
+    final decoded = _decodeBase64Url(bytes);
+    if (decoded == null || decoded.isEmpty) {
+      return MiniAppPackageFilesValidation.invalid(
+        '$rel 的文件字节不是合法且非空的 base64url',
+      );
+    }
+    if (decoded.length > kMiniAppMaxPackageFileBytes) {
+      return MiniAppPackageFilesValidation.invalid(
+        '单文件超过 2 MiB: $rel',
+        errorCode: 'E_PAYLOAD_TOO_LARGE',
+      );
+    }
+    totalBytes += decoded.length;
+    if (totalBytes > kMiniAppMaxPackageTotalBytes) {
+      return const MiniAppPackageFilesValidation.invalid(
+        '整包超过 5 MiB 上限',
+        errorCode: 'E_PAYLOAD_TOO_LARGE',
+      );
+    }
+    files.add(<String>[rel, bytes]);
+  }
+  if (!seen.contains('signature.json') || !seen.contains('app.json')) {
+    return const MiniAppPackageFilesValidation.invalid(
+      '包里必须同时有 signature.json 与 app.json',
+    );
+  }
+  return MiniAppPackageFilesValidation.valid(files);
+}
+
+/// 兼容便利函数：形状非法返回 null。需要明确错误文案时用
+/// [validateMiniAppPackageFiles]。
+List<List<String>>? normalizeMiniAppPackageFiles(Object? raw) {
+  final check = validateMiniAppPackageFiles(raw);
+  return check.isValid ? check.files : null;
+}
+
+/// 解码分享链接里的 `pkg`：base64url(规范化 JSON 数组)。
+/// 查询串不允许 `%`，编码值只允许 base64url 与末尾 padding；
+/// 解码后的数组必须过完整包文件校验。
+List<List<String>>? decodeMiniAppPackageFiles(String? encoded) {
+  if (encoded == null || !_kBase64UrlQuery.hasMatch(encoded)) return null;
+  final bytes = _decodeBase64Url(encoded);
+  if (bytes == null) return null;
+  try {
+    final decoded = jsonDecode(utf8.decode(bytes));
+    final check = validateMiniAppPackageFiles(decoded);
+    return check.isValid ? check.files : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 安装帧里剥离 `&pkg=...`，保留 `source` / `p` 与原有查询顺序。
+///
+/// 主机 `share_material_from_frame` 优先消费帧内联 `package_files`，
+/// `pkg_in_link` 只是结果字段、不是闸门；把同一份包字节同时放在链接和
+/// `package_files` 里会让中等包超过 192 KiB 帧上限并在 App 侧被
+/// `E_PAYLOAD_TOO_LARGE` 拒掉。这里只删 `pkg`，不改签名载荷 `p`。
+String stripMiniAppPackageQuery(String link) {
+  final marker = link.indexOf('?');
+  if (marker < 0) return link;
+  final prefix = link.substring(0, marker + 1);
+  final retained = link.substring(marker + 1).split('&').where((part) {
+    final separator = part.indexOf('=');
+    final key = separator < 0 ? part : part.substring(0, separator);
+    return key != 'pkg';
+  }).toList(growable: false);
+  return '$prefix${retained.join('&')}';
 }
 
 Map<String, String>? _rawQuery(String query) {

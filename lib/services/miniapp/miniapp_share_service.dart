@@ -124,8 +124,12 @@ class MiniAppShareService extends ChangeNotifier {
       );
       final body = <String, Object?>{...reply, 'link': link};
       // 老主机没有 pkg_in_link / package_files 时，仍能从已解析的链接读回
-      // 内联包；新主机显式回 false（带外大包）时以主机结论为准。
-      if (body['package_files'] == null && parsed.packageFiles.isNotEmpty) {
+      // 内联包；新主机显式回 false（带外大包）时以主机结论为准。主机若回了
+      // 非空的畸形数组，保持原样让模型给出「主机返回的包文件非法」状态。
+      final rawFiles = body['package_files'];
+      final filesMissing = rawFiles == null ||
+          (rawFiles is List && rawFiles.isEmpty && parsed.packageFiles.isNotEmpty);
+      if (filesMissing && parsed.packageFiles.isNotEmpty) {
         body['package_files'] = parsed.packageFiles;
       }
       if (body['pkg_in_link'] == null) {

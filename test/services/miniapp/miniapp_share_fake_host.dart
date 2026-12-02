@@ -146,6 +146,7 @@ Map<String, Object?> versionsBody() => <String, Object?>{
 Map<String, Object?> createBody({
   String source = 'link',
   bool includePackage = true,
+  Object? packageFiles,
 }) {
   final link = includePackage
       ? shareLinkWithPackageFor(source)
@@ -200,7 +201,8 @@ Map<String, Object?> createBody({
     'payload_b64': 'abc-_1234',
     'link': link,
     'qr_text': link,
-    'package_files': includePackage ? samplePackageFiles : <List<String>>[],
+    'package_files': packageFiles ??
+        (includePackage ? samplePackageFiles : <List<String>>[]),
     'pkg_in_link': includePackage,
     'hint': includePackage ? '' : '安装包未内联，需带外传递',
     'shareable': true,
@@ -214,6 +216,7 @@ Map<String, Object?> resolveBody({
   bool firstTrust = true,
   bool includePackage = false,
   Object? permissionDiff,
+  Object? packageFiles,
 }) {
   final link = includePackage
       ? shareLinkWithPackageFor(source)
@@ -265,7 +268,7 @@ Map<String, Object?> resolveBody({
     'tofu': <String, Object?>{
       'required': true,
       'first_trust': firstTrust,
-      'status': firstTrust ? 'pinned' : 'matched',
+      'status': firstTrust ? 'pending' : 'matched',
       'pin_collection': 'app_share_pins',
       'pin_id': 'com.example.todo__local',
       'pinned_tuple': <String, Object?>{
@@ -275,7 +278,8 @@ Map<String, Object?> resolveBody({
       },
     },
     'link': link,
-    'package_files': includePackage ? samplePackageFiles : <List<String>>[],
+    'package_files': packageFiles ??
+        (includePackage ? samplePackageFiles : <List<String>>[]),
     'pkg_in_link': includePackage,
     'hint': includePackage ? '' : '安装包未内联，需带外传递',
     'channel_submission': false,
