@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/peer/services/peer_connection_manager.dart';
 import 'package:shepaw/peer/models/app_frames.dart';
+import 'package:shepaw/services/miniapp/miniapp_install_models.dart';
 import 'package:shepaw/services/miniapp/miniapp_install_service.dart';
 
 import 'miniapp_install_fake_host.dart';
@@ -24,6 +25,7 @@ List<List<String>> _packageFilesWithRawBytes(int rawBytes) {
 
 void main() {
   _streamFailureTests();
+  _e17LifecycleTests();
   late FakeInstallHost host;
   late MiniAppInstallService service;
 
@@ -519,5 +521,254 @@ void _streamFailureTests() {
     // 第一条 op=invoke 的串帧被忽略，第二条 op=list 才是正确匹配。
     final apps = await service.list();
     expect(apps, isEmpty);
+  });
+}
+
+// ---- P2-E1-7：回滚 / 升级 / 一次性令牌的帧级用例（追加） ----
+void _e17LifecycleTests() {
+  late FakeInstallHost host;
+  late MiniAppInstallService service;
+
+  setUp(() {
+    host = FakeInstallHost();
+    service = host.service();
+  });
+  tearDown(() => host.dispose());
+
+  test('rollbackPrepare 发 install 的 rollback.prepare phase，解析主机绑定摘要', () async {
+    host.onRequest = (op, frame) => host.result(frame, rollbackPrepareBody());
+    final prepared = await service.rollbackPrepare(appId: 'com.example.todo');
+    final frame = host.lastFrame();
+    expect(frame['op'], 'install');
+    expect(frame['phase'], 'rollback.prepare');
+    expect(frame['app_id'], 'com.example.todo');
+    expect(frame.containsKey('approval_token'), isFalse);
+    expect(frame.containsKey('install_session_token'), isFalse);
+    expect(frame.containsKey('preview_session_token'), isFalse);
+    expect(appSessionTokenKind(frame), isNull);
+    expect(validateAppRequest(frame), isNull);
+    expect(prepared.appId, 'com.example.todo');
+    expect(prepared.targetVersion, '0.1.0');
+    expect(prepared.targetPackageHash, 'hash-0.1.0');
+    expect(prepared.approvalToken, 'apt_rollback_1');
+    expect(prepared.approvalExpiresAt, 1795940000000);
+    expect(prepared.approvalBindingDigest, 'bind-rollback-1');
+    expect(prepared.hasApprovalToken, isTrue);
+  });
+
+  test('rollback 把主机令牌放在确认门字段，不进会话令牌矩阵', () async {
+    host.onRequest = (op, frame) => host.result(frame, rollbackBody());
+    final result = await service.rollback(
+      appId: 'com.example.todo',
+      approvalToken: 'apt_rollback_1',
+    );
+    final frame = host.lastFrame();
+    expect(frame['op'], 'install');
+    expect(frame['phase'], 'rollback');
+    expect(frame['app_id'], 'com.example.todo');
+    expect(frame['approval_token'], 'apt_rollback_1');
+    expect(frame.containsKey('install_session_token'), isFalse);
+    expect(frame.containsKey('preview_session_token'), isFalse);
+    expect(appSessionTokenKind(frame), isNull);
+    expect(validateAppRequest(frame), isNull);
+    expect(result.installedVersion, '0.1.0');
+    expect(result.previousVersion, '0.1.1');
+    expect(result.installSessionToken, 'ist_rollback');
+  });
+
+  test('rollback 缺主机令牌时本地拒绝，不发帧', () async {
+    await expectLater(
+      service.rollback(appId: 'com.example.todo', approvalToken: '  '),
+      throwsA(
+        isA<MiniAppInstallException>().having(
+          (e) => e.code,
+          'code',
+          kAppErrorApprovalRequired,
+        ),
+      ),
+    );
+    expect(host.frames, isEmpty);
+  });
+
+  test(
+    'prepareUpgrade 复用 self install.prepare，露出 previous_version 与迁移增量',
+    () async {
+      host.onRequest = (op, frame) => host.result(frame, upgradePrepareBody());
+      final prepared = await service.prepareUpgrade(
+        appId: 'com.example.todo',
+        draftId: 'dft_1',
+      );
+      final frame = host.lastFrame();
+      expect(frame['op'], 'install');
+      expect(frame['phase'], 'prepare');
+      expect(frame['source'], 'self');
+      expect(frame['app_id'], 'com.example.todo');
+      expect(frame['draft_id'], 'dft_1');
+      expect(frame.containsKey('approval_token'), isFalse);
+      expect(frame.containsKey('install_session_token'), isFalse);
+      expect(validateAppRequest(frame), isNull);
+      expect(prepared.isUpgrade, isTrue);
+      expect(prepared.previousVersion, '0.1.1');
+      expect(prepared.dataVersionDelta, 1);
+      expect(prepared.migrationWarnings, hasLength(1));
+      expect(prepared.approvalToken, 'apt_upgrade_1');
+      final info = MiniAppLifecycleInfo.fromPrepare(prepared);
+      expect(info.hasPreviousVersion, isTrue);
+      expect(info.dataVersionDelta, 1);
+    },
+  );
+
+  test('lifecycleInfo 防御式解析 previous_version / dataVersion / 快照状态', () async {
+    host.onRequest = (op, frame) => host.result(frame, detailBody());
+    final info = await service.lifecycleInfo('com.example.todo');
+    expect(host.lastFrame()['op'], 'get');
+    expect(host.lastFrame()['app_id'], 'com.example.todo');
+    expect(info.installedVersion, '0.1.1');
+    expect(info.previousVersion, '0.1.0');
+    expect(info.dataVersion, 2);
+    expect(info.activeSnapshotId, 'snap_active');
+    expect(info.previousSnapshotId, 'snap_previous');
+    expect(info.snapshotState, 'ready');
+    expect(info.snapshotLabel, contains('snap_active'));
+
+    // 老主机不回这些字段时不能要求、不能推断。
+    host.onRequest = (op, frame) => host.result(frame, const <String, Object?>{
+      'app_id': 'com.example.todo',
+      'installed_version': '0.1.1',
+    });
+    final sparse = await service.lifecycleInfo('com.example.todo');
+    expect(sparse.hasPreviousVersion, isFalse);
+    expect(sparse.hasSnapshotInfo, isFalse);
+    expect(sparse.dataVersion, 1);
+    expect(sparse.snapshotLabel, contains('主机未返回'));
+  });
+
+  test('生命周期错误码原样透传', () async {
+    for (final code in <String>[
+      kAppErrorApprovalRequired,
+      kAppErrorAppNotInstalled,
+      kAppErrorDataMigrationMissing,
+      'E_DATA_SNAPSHOT_MISSING',
+    ]) {
+      host.onRequest = (op, frame) => host.error(frame, code, '主机拒绝');
+      await expectLater(
+        service.rollbackPrepare(appId: 'com.example.todo'),
+        throwsA(
+          isA<MiniAppInstallException>().having((e) => e.code, 'code', code),
+        ),
+        reason: 'rollbackPrepare code=$code',
+      );
+      await expectLater(
+        service.rollback(appId: 'com.example.todo', approvalToken: 'apt_x'),
+        throwsA(
+          isA<MiniAppInstallException>().having((e) => e.code, 'code', code),
+        ),
+        reason: 'rollback code=$code',
+      );
+      await expectLater(
+        service.prepareUpgrade(appId: 'com.example.todo', draftId: 'dft_1'),
+        throwsA(
+          isA<MiniAppInstallException>().having((e) => e.code, 'code', code),
+        ),
+        reason: 'prepareUpgrade code=$code',
+      );
+    }
+  });
+
+  test('rollback 令牌一次即焚：重放被拒，重新 rollback.prepare 才能再提交', () async {
+    var minted = 0;
+    final consumed = <String>{};
+    host.onRequest = (op, frame) {
+      final phase = frame['phase'];
+      if (op == 'install' && phase == 'rollback.prepare') {
+        minted += 1;
+        return host.result(frame, rollbackPrepareBody(token: 'apt_rb_$minted'));
+      }
+      if (op == 'install' && phase == 'rollback') {
+        final token = frame['approval_token'];
+        if (token is! String || consumed.contains(token)) {
+          return host.error(frame, kAppErrorApprovalRequired, '确认令牌已消费或过期');
+        }
+        consumed.add(token);
+        return host.result(frame, rollbackBody());
+      }
+      return host.result(frame, const <String, Object?>{'ok': true});
+    };
+    final first = await service.rollbackPrepare(appId: 'com.example.todo');
+    await service.rollback(
+      appId: 'com.example.todo',
+      approvalToken: first.approvalToken,
+    );
+    await expectLater(
+      service.rollback(
+        appId: 'com.example.todo',
+        approvalToken: first.approvalToken,
+      ),
+      throwsA(
+        isA<MiniAppInstallException>().having(
+          (e) => e.code,
+          'code',
+          kAppErrorApprovalRequired,
+        ),
+      ),
+    );
+    final second = await service.rollbackPrepare(appId: 'com.example.todo');
+    expect(second.approvalToken, isNot(first.approvalToken));
+    await service.rollback(
+      appId: 'com.example.todo',
+      approvalToken: second.approvalToken,
+    );
+    expect(consumed, <String>{first.approvalToken, second.approvalToken});
+  });
+
+  test('uninstall 用 detail 签发的 manage 令牌，重放被拒需重新 detail', () async {
+    var minted = 0;
+    final consumed = <String>{};
+    host.onRequest = (op, frame) {
+      if (op == 'get') {
+        minted += 1;
+        return host.result(frame, detailBody(token: 'apt_get_$minted'));
+      }
+      if (op == 'uninstall') {
+        final token = frame['approval_token'];
+        if (token is! String || consumed.contains(token)) {
+          return host.error(frame, kAppErrorApprovalRequired, '确认令牌已消费或过期');
+        }
+        consumed.add(token);
+        return host.result(frame, const <String, Object?>{
+          'ok': true,
+          'app_id': 'com.example.todo',
+          'status': 'uninstalled',
+        });
+      }
+      return host.result(frame, const <String, Object?>{'ok': true});
+    };
+    final first = await service.detail('com.example.todo');
+    await service.uninstall(
+      appId: 'com.example.todo',
+      approvalToken: first.approvalToken,
+    );
+    expect(host.lastFrame()['op'], 'uninstall');
+    expect(host.lastFrame()['approval_token'], 'apt_get_1');
+    await expectLater(
+      service.uninstall(
+        appId: 'com.example.todo',
+        approvalToken: first.approvalToken,
+      ),
+      throwsA(
+        isA<MiniAppInstallException>().having(
+          (e) => e.code,
+          'code',
+          kAppErrorApprovalRequired,
+        ),
+      ),
+    );
+    final second = await service.detail('com.example.todo');
+    expect(second.approvalToken, isNot(first.approvalToken));
+    await service.uninstall(
+      appId: 'com.example.todo',
+      approvalToken: second.approvalToken,
+    );
+    expect(consumed, <String>{first.approvalToken, second.approvalToken});
   });
 }

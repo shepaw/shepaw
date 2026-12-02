@@ -351,6 +351,81 @@ class MiniAppInstallService {
     );
   }
 
+  // ---- P2-E1-7：卸载 / 更新 / 回滚（仍走 install op 的 phase） ----
+
+  /// `get` 的原始回包里可能带 `previous_version` / 快照状态（由主机版本
+  /// 决定，不强制要求）。面板展示走这条只读入口；确认令牌仍由
+  /// [detail] / [rollbackPrepare] 现取现用，不从这里缓存。
+  Future<MiniAppLifecycleInfo> lifecycleInfo(String appId) async {
+    final reply = await _requestRaw('get', <String, Object?>{'app_id': appId});
+    return MiniAppLifecycleInfo.fromJson(reply);
+  }
+
+  /// 回滚确认门：目标版本、包 hash、绑定摘要全由主机重算并签发一次性
+  /// `approval_token`；App 只发 `app_id`，不指定回滚到哪个版本。
+  Future<MiniAppRollbackPrepare> rollbackPrepare({
+    required String appId,
+  }) async {
+    final reply = await _requestRaw('install', <String, Object?>{
+      'phase': 'rollback.prepare',
+      'app_id': appId,
+    });
+    return MiniAppRollbackPrepare.fromJson(reply);
+  }
+
+  /// 消费 [rollbackPrepare] 签发的令牌。令牌走管理帧的 `approval_token`
+  /// 字段，不进 `install_session_token` / `preview_session_token` 矩阵。
+  Future<MiniAppRollbackResult> rollback({
+    required String appId,
+    required String approvalToken,
+  }) async {
+    if (approvalToken.trim().isEmpty) {
+      throw const MiniAppInstallException(
+        kAppErrorApprovalRequired,
+        '缺主机签发的 approval_token',
+      );
+    }
+    final reply = await _requestRaw(
+        'install',
+        <String, Object?>{
+          'phase': 'rollback',
+          'app_id': appId,
+        },
+        approvalToken: approvalToken);
+    return MiniAppRollbackResult.fromJson(reply);
+  }
+
+  /// 自装应用的升级触发：复用 `install.prepare` 的 `source:'self'` 全链
+  /// （主机冻结草稿、patch 位自增、签发确认令牌）。主机回包已经带
+  /// `upgrade` / `installed_version`（即 previous_version）/
+  /// `data_version` / `installed_data_version` / `warnings`，不另造字段；
+  /// UI 用 `MiniAppUpgradeView` 扩展读 previous_version 与 dataVersion 增量。
+  /// 真正切换版本、执行 `actions.migrate` 与快照原子切换在 `commit`。
+  Future<MiniAppInstallPrepare> prepareUpgrade({
+    required String appId,
+    required String draftId,
+  }) async {
+    final reply = await _requestRaw('install', <String, Object?>{
+      'phase': 'prepare',
+      'app_id': appId,
+      'draft_id': draftId,
+      'source': 'self',
+    });
+    final normalized = Map<String, Object?>.from(reply);
+    final previous = reply['previous_version'];
+    if (previous is String && previous.isNotEmpty) {
+      // E1-7 主机可能直接回 previous_version；对齐成 MiniAppInstallPrepare
+      // 已有的 installed_version 口径（升级前已装版本），不新增模型字段。
+      normalized['installed_version'] = previous;
+      normalized['upgrade'] = true;
+    } else if (reply['installed_version'] is String &&
+        (reply['installed_version'] as String).isNotEmpty) {
+      // 老主机只回 installed_version 时也说明这次是升级，不凭空捏造。
+      normalized['upgrade'] = true;
+    }
+    return MiniAppInstallPrepare.fromJson(normalized);
+  }
+
   /// 已安装应用的 render / eval / invoke。`MiniAppInstalledExecutor` 用它
   /// 把主机能力结果带回来，App 侧运行时只是镜像。
   Future<Map<String, Object?>> runtime({

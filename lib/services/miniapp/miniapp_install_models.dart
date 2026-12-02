@@ -902,9 +902,279 @@ int? _int(Object? raw) => raw is int
     ? raw
     : raw is num
         ? raw.toInt()
+
         : raw == null
             ? null
             : int.tryParse('$raw');
 
 bool _bool(Object? raw) =>
     raw == true || raw == 1 || (raw is String && raw.toLowerCase() == 'true');
+
+// ---- P2-E1-7 卸载 / 更新 / 回滚视图模型（纯追加，不改动上面的既有类） ----
+
+/// `install.phase = rollback.prepare` 的主机结果。目标版本 / 包摘要 /
+/// 绑定摘要都由主机从 `previous_version` 重算；`approval_token` 是主机
+/// 签发的一次性确认令牌，App 只透传给 `rollback`，绝不自行生成或复用。
+class MiniAppRollbackPrepare {
+  const MiniAppRollbackPrepare({
+    required this.appId,
+    required this.targetVersion,
+    required this.targetPackageHash,
+    required this.approvalToken,
+    required this.approvalExpiresAt,
+    required this.approvalBindingDigest,
+  });
+
+  factory MiniAppRollbackPrepare.fromJson(Object? raw) {
+    final map = _object(raw);
+    return MiniAppRollbackPrepare(
+      appId: _str(map['app_id']),
+      targetVersion: _str(map['target_version']),
+      targetPackageHash: _str(map['target_package_hash']),
+      approvalToken: _str(map['approval_token']),
+      approvalExpiresAt: _int(map['approval_expires_at']) ?? 0,
+      approvalBindingDigest: _str(map['approval_binding_digest']),
+    );
+  }
+
+  final String appId;
+  final String targetVersion;
+  final String targetPackageHash;
+  final String approvalToken;
+  final int approvalExpiresAt;
+  final String approvalBindingDigest;
+
+  bool get hasApprovalToken => approvalToken.trim().isNotEmpty;
+}
+
+/// `install.phase = rollback` 的结果：主机切换回目标版本并恢复旧快照。
+class MiniAppRollbackResult {
+  const MiniAppRollbackResult({
+    required this.appId,
+    required this.installedVersion,
+    required this.packageHash,
+    required this.rolledBackFrom,
+    required this.dataVersion,
+    required this.installSessionToken,
+    required this.sessionId,
+    required this.deviceId,
+    required this.expiresAt,
+  });
+
+  factory MiniAppRollbackResult.fromJson(Object? raw) {
+    final map = _object(raw);
+    return MiniAppRollbackResult(
+      appId: _str(map['app_id']),
+      installedVersion: _str(map['installed_version']),
+      packageHash: _str(map['package_hash']),
+      rolledBackFrom: _nullableStr(map['rolled_back_from']),
+      dataVersion: _int(map['data_version']) ?? 1,
+      installSessionToken: _str(map['install_session_token']),
+      sessionId: _str(map['session_id']),
+      deviceId: _str(map['device_id']),
+      expiresAt: _int(map['expires_at']) ?? 0,
+    );
+  }
+
+  final String appId;
+  final String installedVersion;
+  final String packageHash;
+  final String? rolledBackFrom;
+  final int dataVersion;
+  final String installSessionToken;
+  final String sessionId;
+  final String deviceId;
+  final int expiresAt;
+
+  /// 回滚后「上一版本」就是被换下来的那个版本；主机字段名是
+  /// `rolled_back_from`，UI 统一按 previousVersion 展示。
+  String? get previousVersion => rolledBackFrom;
+}
+
+/// 生命周期面板的只读视图模型。主机 `get` / `install.prepare` /
+/// `rollback.prepare` / `rollback` 的回包形状不完全一致，这里只做防御式
+/// 解析：**快照状态、previous_version、dataVersion 增量都允许缺失**，
+/// 绝不要求主机必须返回，也绝不替主机推断版本或快照存在与否。
+class MiniAppLifecycleInfo {
+  const MiniAppLifecycleInfo({
+    this.appId = '',
+    this.installedVersion = '',
+    this.previousVersion,
+    this.dataVersion = 1,
+    this.installedDataVersion = 1,
+    this.draftId = '',
+    this.status = '',
+    this.activeSnapshotId = '',
+    this.previousSnapshotId = '',
+    this.snapshotState = '',
+    this.snapshots = const <Map<String, Object?>>[],
+    this.warnings = const <Map<String, Object?>>[],
+  });
+
+  factory MiniAppLifecycleInfo.fromJson(Object? raw) {
+    final map = _object(raw);
+    final snapshot = _object(map['snapshot']);
+    final permissionDiff = _object(map['permission_diff']);
+    final warnings = _messageObjects(map['warnings']);
+    // prepare 回包里的 installed_version 是「当前已装版本」，升级成功后
+    // 它就是 previous_version；get 回包里的 installed_version 则是当前版本。
+    final prepareLike =
+        map.containsKey('draft_id') ||
+        map.containsKey('version') ||
+        map.containsKey('upgrade');
+    var previous = _str(map['previous_version']);
+    if (previous.isEmpty) previous = _str(permissionDiff['previous_version']);
+    if (previous.isEmpty && prepareLike) {
+      previous = _str(map['installed_version']);
+    }
+    if (previous.isEmpty) previous = _str(map['rolled_back_from']);
+    if (previous.isEmpty) previous = _str(map['target_version']);
+    final rawSnapshots = map['snapshots'];
+    final snapshots = rawSnapshots is List
+        ? _objects(rawSnapshots)
+        : rawSnapshots is Map
+        ? <Map<String, Object?>>[_object(rawSnapshots)]
+        : <Map<String, Object?>>[];
+    final dataVersion = _int(map['data_version']) ?? 1;
+    return MiniAppLifecycleInfo(
+      appId: _str(map['app_id']),
+      installedVersion: _str(map['installed_version']),
+      previousVersion: _nullableStr(previous),
+      dataVersion: dataVersion,
+      installedDataVersion:
+          _int(map['installed_data_version']) ??
+          _int(map['previous_data_version']) ??
+          dataVersion,
+      draftId: _str(map['draft_id']),
+      status: _str(map['status']),
+      activeSnapshotId: _str(
+        map['active_snapshot_id'],
+        _str(
+          map['activeSnapshotId'],
+          _str(
+            snapshot['active_snapshot_id'],
+            _str(snapshot['active_id'], _str(map['snapshot_id'])),
+          ),
+        ),
+      ),
+      previousSnapshotId: _str(
+        map['previous_snapshot_id'],
+        _str(map['previousSnapshotId'], _str(snapshot['previous_snapshot_id'])),
+      ),
+      snapshotState: _str(
+        map['snapshot_state'],
+        _str(
+          map['snapshotState'],
+          _str(snapshot['state'], _str(snapshot['status'])),
+        ),
+      ),
+      snapshots: snapshots,
+      warnings: warnings,
+    );
+  }
+
+  /// 「我的应用」列表只有 list 行的字段；缺失项保持未知，不推断快照。
+  factory MiniAppLifecycleInfo.fromInstalledApp(MiniAppInstalledApp app) =>
+      MiniAppLifecycleInfo(
+        appId: app.appId,
+        installedVersion: app.installedVersion,
+        dataVersion: app.dataVersion,
+        status: app.status,
+      );
+
+  factory MiniAppLifecycleInfo.fromPrepare(MiniAppInstallPrepare prepare) =>
+      MiniAppLifecycleInfo(
+        appId: prepare.appId,
+        installedVersion: prepare.installedVersion ?? '',
+        previousVersion: prepare.previousVersion,
+        dataVersion: prepare.dataVersion,
+        installedDataVersion: prepare.installedDataVersion,
+        draftId: prepare.draftId,
+        warnings: prepare.warnings,
+      );
+
+  factory MiniAppLifecycleInfo.fromRollbackPrepare(
+    MiniAppRollbackPrepare prepare,
+  ) => MiniAppLifecycleInfo(
+    appId: prepare.appId,
+    previousVersion: _nullableStr(prepare.targetVersion),
+  );
+
+  final String appId;
+  final String installedVersion;
+  final String? previousVersion;
+  final int dataVersion;
+  final int installedDataVersion;
+  final String draftId;
+  final String status;
+  final String activeSnapshotId;
+  final String previousSnapshotId;
+  final String snapshotState;
+  final List<Map<String, Object?>> snapshots;
+  final List<Map<String, Object?>> warnings;
+
+  bool get hasPreviousVersion =>
+      previousVersion != null && previousVersion!.isNotEmpty;
+  int get dataVersionDelta => dataVersion - installedDataVersion;
+  bool get hasSnapshotInfo =>
+      activeSnapshotId.isNotEmpty ||
+      previousSnapshotId.isNotEmpty ||
+      snapshotState.isNotEmpty ||
+      snapshots.isNotEmpty;
+
+  String get snapshotLabel {
+    if (activeSnapshotId.isNotEmpty) return '数据快照：$activeSnapshotId';
+    if (previousSnapshotId.isNotEmpty) return '可回滚快照：$previousSnapshotId';
+    if (snapshotState.isNotEmpty) return '快照状态：$snapshotState';
+    if (snapshots.isNotEmpty) return '快照：主机记录了 ${snapshots.length} 份';
+    return '快照状态：主机未返回（不推断）';
+  }
+
+  /// `get` 刷新只覆盖主机明说的版本/状态，保留已经拿到的 previous /
+  /// 快照信息，避免把「未返回」误写成「不存在」。
+  MiniAppLifecycleInfo withDetail(MiniAppInstalledApp app) =>
+      MiniAppLifecycleInfo(
+        appId: app.appId.isNotEmpty ? app.appId : appId,
+        installedVersion: app.installedVersion.isNotEmpty
+            ? app.installedVersion
+            : installedVersion,
+        previousVersion: previousVersion,
+        dataVersion: app.dataVersion,
+        installedDataVersion: installedDataVersion,
+        draftId: draftId,
+        status: app.status,
+        activeSnapshotId: activeSnapshotId,
+        previousSnapshotId: previousSnapshotId,
+        snapshotState: snapshotState,
+        snapshots: snapshots,
+        warnings: warnings,
+      );
+
+  /// rollback.prepare 的 target_version 是主机重验过的回滚点。
+  MiniAppLifecycleInfo withPreviousVersion(String version) =>
+      MiniAppLifecycleInfo(
+        appId: appId,
+        installedVersion: installedVersion,
+        previousVersion: version.isEmpty ? previousVersion : version,
+        dataVersion: dataVersion,
+        installedDataVersion: installedDataVersion,
+        draftId: draftId,
+        status: status,
+        activeSnapshotId: activeSnapshotId,
+        previousSnapshotId: previousSnapshotId,
+        snapshotState: snapshotState,
+        snapshots: snapshots,
+        warnings: warnings,
+      );
+}
+
+/// `install.prepare` 已经回 `upgrade` / `installed_version` /
+/// `data_version` / `installed_data_version` / `warnings`；用扩展把它们
+/// 统一成 E1-7 的「previous_version / dataVersion 增量」视图，不重构
+/// MiniAppInstallPrepare（E1-5 也在改这个模型文件）。
+extension MiniAppUpgradeView on MiniAppInstallPrepare {
+  bool get isUpgrade => upgrade || (installedVersion?.isNotEmpty ?? false);
+  String? get previousVersion => _nullableStr(installedVersion);
+  int get dataVersionDelta => dataVersion - installedDataVersion;
+  List<Map<String, Object?>> get migrationWarnings => warnings;
+}

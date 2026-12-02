@@ -400,3 +400,95 @@ Map<String, Object?> sharedCommitBody({String source = 'group'}) =>
       'shareable': false,
       'channel_submission': false,
     };
+
+// ---- P2-E1-7 生命周期测试 fixture（追加，不改动上面的 helper） ----
+
+/// `get` 回包：主机在 detail 之外另签一枚一次性 manage token。
+/// previous_version / 快照字段是「主机版本可能返回」的可选信息。
+Map<String, Object?> detailBody({
+  String token = 'apt_get_1',
+  String appId = 'com.example.todo',
+  String version = '0.1.1',
+  String previousVersion = '0.1.0',
+  int dataVersion = 2,
+  String activeSnapshotId = 'snap_active',
+  String previousSnapshotId = 'snap_previous',
+}) => <String, Object?>{
+  'app_id': appId,
+  'name': 'AI 待办',
+  'installed_version': version,
+  'previous_version': previousVersion,
+  'package_hash': 'hash-$version',
+  'source': 'self',
+  'trust_tier': 'self',
+  'status': 'active',
+  'data_version': dataVersion,
+  'installed_at': 1,
+  'updated_at': 2,
+  'active_snapshot_id': activeSnapshotId,
+  'previous_snapshot_id': previousSnapshotId,
+  'snapshot_state': 'ready',
+  'key_id': 'abcdef0123456789',
+  'grants': <String, Object?>{'storage.read': 'allow'},
+  'audit': <Object?>[],
+  'approval_token': token,
+  'approval_expires_at': 1795940000000,
+  'approval_binding_digest': 'bind-manage-1',
+  'shareable': false,
+  'channel_submission': false,
+};
+
+Map<String, Object?> rollbackPrepareBody({
+  String token = 'apt_rollback_1',
+  String appId = 'com.example.todo',
+  String targetVersion = '0.1.0',
+}) => <String, Object?>{
+  'ok': true,
+  'phase': 'prepare',
+  'app_id': appId,
+  'target_version': targetVersion,
+  'target_package_hash': 'hash-$targetVersion',
+  'approval_binding_digest': 'bind-rollback-1',
+  'approval_token': token,
+  'approval_expires_at': 1795940000000,
+};
+
+Map<String, Object?> rollbackBody({
+  String appId = 'com.example.todo',
+  String installedVersion = '0.1.0',
+}) => <String, Object?>{
+  'ok': true,
+  'app_id': appId,
+  'installed_version': installedVersion,
+  'package_hash': 'hash-$installedVersion',
+  'rolled_back_from': '0.1.1',
+  'data_version': 1,
+  'install_session_token': 'ist_rollback',
+  'session_id': 'ins_rollback',
+  'device_id': 'dev-p12',
+  'expires_at': 1795940000000,
+};
+
+/// 升级 prepare：dataVersion 从 1 升到 2，主机回 warnings 与已装版本。
+Map<String, Object?> upgradePrepareBody({
+  String token = 'apt_upgrade_1',
+  String draftId = 'dft_1',
+  String version = '0.1.2',
+}) => <String, Object?>{
+  ...prepareBody(
+    appId: 'com.example.todo',
+    draftId: draftId,
+    version: version,
+    upgrade: true,
+  ),
+  'previous_version': '0.1.1',
+  'data_version': 2,
+  'installed_data_version': 1,
+  'approval_token': token,
+  'warnings': <Object?>[
+    <String, Object?>{
+      'code': 'E_DATA_MIGRATION_MISSING',
+      'message': 'dataVersion 增大需要 actions.migrate 与数据快照',
+    },
+  ],
+};
