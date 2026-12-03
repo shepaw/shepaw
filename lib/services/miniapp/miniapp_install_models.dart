@@ -815,6 +815,38 @@ class MiniAppInstalledApp {
   final int? auditTotal;
   final bool auditHasMore;
   final int? auditBefore;
+
+  /// 审计分页：外层把更早的行追加进来后，用同一份详情重建视图元数据。
+  /// 只替换 audit 与三个分页字段，其余主机权威字段原样保留。
+  MiniAppInstalledApp withAuditPage({
+    required List<Map<String, Object?>> rows,
+    required bool hasMore,
+    required int? total,
+    required int? before,
+  }) =>
+      MiniAppInstalledApp(
+        appId: appId,
+        name: name,
+        installedVersion: installedVersion,
+        packageHash: packageHash,
+        source: source,
+        trustTier: trustTier,
+        status: status,
+        dataVersion: dataVersion,
+        installedAt: installedAt,
+        updatedAt: updatedAt,
+        grants: grants,
+        keyId: keyId,
+        audit: rows,
+        shareable: shareable,
+        channelSubmission: channelSubmission,
+        approvalToken: approvalToken,
+        approvalExpiresAt: approvalExpiresAt,
+        permissionsView: permissionsView,
+        auditTotal: total,
+        auditHasMore: hasMore,
+        auditBefore: before,
+      );
 }
 
 /// `open` 的返回：除了详情，还有打开应用要用的会话令牌与冻结 manifest。

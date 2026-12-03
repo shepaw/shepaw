@@ -314,8 +314,18 @@ class MiniAppInstallService {
         .toList(growable: false);
   }
 
-  Future<MiniAppInstalledApp> detail(String appId) async {
-    final reply = await _requestRaw('get', <String, Object?>{'app_id': appId});
+  /// P2-E1-5：主机 `get` 支持 `audit_before` / `audit_limit` 游标，用于翻更早
+  /// 的 `app_audit` 行；不新增 management op。不传游标时仍是原来的首页回包。
+  Future<MiniAppInstalledApp> detail(
+    String appId, {
+    int? auditBefore,
+    int? auditLimit,
+  }) async {
+    final reply = await _requestRaw('get', <String, Object?>{
+      'app_id': appId,
+      if (auditBefore != null) 'audit_before': auditBefore,
+      if (auditLimit != null) 'audit_limit': auditLimit,
+    });
     return MiniAppInstalledApp.fromJson(reply);
   }
 
