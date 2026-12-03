@@ -26,9 +26,10 @@ Widget _sheet(
   MiniAppLifecycleInfo? info,
   String draftId = 'dft_1',
   VoidCallback? onChanged,
+  MiniAppInstallService? service,
 }) =>
     MiniAppLifecycleSheet(
-      service: host.service(),
+      service: service ?? host.service(),
       appId: 'com.example.todo',
       info: info ?? _info(),
       draftId: draftId,
@@ -128,6 +129,10 @@ void main() {
         'app_id': 'com.example.todo',
         'installed_version': '0.1.1',
         'data_version': 1,
+        // 主机 get 的实际形状：两个键都在，但都是 null。旧实现会因为
+        // containsKey('draft_id') 把当前版本伪造成 previous_version。
+        'draft_id': null,
+        'previous_version': null,
       }),
     )));
     await _pumpLifecycle(tester);
@@ -358,5 +363,81 @@ void main() {
       tester.widget<FilledButton>(find.byKey(_confirmKey)).onPressed,
       isNotNull,
     );
+  });
+
+  testWidgets('补签失败不覆盖升级失败的原始错误码', (tester) async {
+    var prepares = 0;
+    host.onRequest = (op, frame) {
+      final phase = frame['phase'];
+      if (op == 'install' && phase == 'prepare') {
+        prepares += 1;
+        if (prepares == 1) {
+          return host.result(frame, upgradePrepareBody(token: 'apt_upgrade_1'));
+        }
+        return host.error(frame, kAppErrorAppNotInstalled, '补签时应用已卸载');
+      }
+      if (op == 'install' && phase == 'commit') {
+        return host.error(
+          frame,
+          kAppErrorDataMigrationMissing,
+          'manifest 缺 actions.migrate',
+        );
+      }
+      return host.result(frame, const <String, Object?>{'ok': true});
+    };
+    await tester.pumpWidget(_app(_sheet(host)));
+    await _pumpLifecycle(tester);
+
+    await _tap(tester, find.byKey(_upgradeKey));
+    await _tap(tester, find.byKey(_confirmKey));
+
+    expect(prepares, 2, reason: '提交失败后仍要自动补签新令牌');
+    // 补签失败不能把可执行的主机错误码冲掉。
+    expect(find.textContaining(kAppErrorDataMigrationMissing), findsOneWidget);
+    expect(find.textContaining(kAppErrorAppNotInstalled), findsNothing);
+    expect(find.text('重新获取确认令牌'), findsOneWidget);
+  });
+
+  testWidgets('升级回包丢失时不自动补签二次提交', (tester) async {
+    host.dropReplyForPhases.add('commit');
+    var prepares = 0;
+    var commits = 0;
+    host.onRequest = (op, frame) {
+      final phase = frame['phase'];
+      if (op == 'install' && phase == 'prepare') {
+        prepares += 1;
+        return host.result(
+          frame,
+          upgradePrepareBody(token: 'apt_upgrade_$prepares'),
+        );
+      }
+      if (op == 'install' && phase == 'commit') {
+        commits += 1;
+        return host.result(frame, commitBody(upgraded: true));
+      }
+      return host.result(frame, const <String, Object?>{'ok': true});
+    };
+    var changed = 0;
+    final service = host.service(installTimeout: const Duration(milliseconds: 5));
+    await tester.pumpWidget(
+      _app(_sheet(host, service: service, onChanged: () => changed++)),
+    );
+    await _pumpLifecycle(tester);
+
+    await _tap(tester, find.byKey(_upgradeKey));
+    expect(prepares, 1);
+    await _tap(tester, find.byKey(_confirmKey));
+
+    expect(commits, 1);
+    // D15「结果未知」：绝不自动重新 prepare 再提交，否则会重复跑迁移、装出
+    // 多余版本；只提示刷新列表并让上层刷新。
+    expect(prepares, 1);
+    expect(find.textContaining('结果未知'), findsOneWidget);
+    expect(find.textContaining('请刷新列表'), findsWidgets);
+    expect(
+      tester.widget<FilledButton>(find.byKey(_confirmKey)).onPressed,
+      isNull,
+    );
+    expect(changed, 1);
   });
 }

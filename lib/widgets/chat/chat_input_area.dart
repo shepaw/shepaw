@@ -338,12 +338,31 @@ class ChatInputAreaState extends State<ChatInputArea> {
   int _instructionLoadSeq = 0;
   bool _handlingInstructionServiceChange = false;
 
+  /// 纯 SQLite 读缓存的「零网络」菜单快照。点按路径只读这份内存列表，
+  /// 绝不 await `instructions.list`（坏网络下它可能 30s 才超时）。
+  /// 权威名单仍由 [_loadInstructionSummaries] 后台刷新进 [_instructionSummaries]。
+  List<InstructionSet> _localInstructionSummaries = const <InstructionSet>[];
+  Future<void>? _instructionPrimeTask;
+  int _instructionPrimeSeq = 0;
+
+  /// 当前 Agent 的 Hub 侧 id：菜单分组 / 取正文都用同一份，预热时算好，
+  /// 点开菜单不再为它 await 数据库。
+  String? _instructionViewerAgentId;
+
   /// 摘要加载在飞时又收到 changed：记一次 missed wakeup，load 的
   /// `whenComplete` 后立刻再跑一次 `force:true`，绝不把旧名单当成最新。
   bool _pendingInstructionRefresh = false;
 
   @visibleForTesting
   List<InstructionSet>? get debugInstructionSummaries => _instructionSummaries;
+
+  @visibleForTesting
+  List<InstructionSet> get debugLocalInstructionSummaries =>
+      _localInstructionSummaries;
+
+  @visibleForTesting
+  Future<void> get debugInstructionPrime =>
+      _instructionPrimeTask ?? Future<void>.value();
 
   @visibleForTesting
   int get debugInstructionCacheRevision => _instructionCacheRevision;
@@ -397,6 +416,8 @@ class ChatInputAreaState extends State<ChatInputArea> {
     unawaited(_loadAgentControls());
     _syncInstructionVariableControllers(widget.attachedInstruction);
     if (_instructionEntryAvailable) {
+      // 本地快照先上屏（纯 SQLite），Hub 名单后台对齐；两者互不阻塞。
+      _primeInstructionSnapshot();
       unawaited(_loadInstructionSummaries());
     }
     InstructionSetService.instance.addListener(_onInstructionServiceChanged);
@@ -414,6 +435,9 @@ class ChatInputAreaState extends State<ChatInputArea> {
       _instructionCacheRevision = -1;
       _instructionPrefetch = null;
       if (_instructionEntryAvailable) {
+        // 换袋子后重读新库的本地快照，避免把上一只袋子的指令留在菜单里。
+        _localInstructionSummaries = const <InstructionSet>[];
+        _primeInstructionSnapshot();
         unawaited(_loadInstructionSummaries());
       }
     });
@@ -508,7 +532,11 @@ class ChatInputAreaState extends State<ChatInputArea> {
       _instructionCacheKey = null;
       _instructionCacheRevision = -1;
       _instructionPrefetch = null;
+      _instructionViewerAgentId = null;
+      // 旧 Agent 的私有指令绝不能出现在新作用域的菜单里。
+      _localInstructionSummaries = const <InstructionSet>[];
       if (_instructionEntryAvailable) {
+        _primeInstructionSnapshot();
         unawaited(_loadInstructionSummaries());
       }
     }
@@ -1008,9 +1036,10 @@ class ChatInputAreaState extends State<ChatInputArea> {
   bool get _instructionEntryAvailable => widget.onCreateInstruction != null;
 
   /// Hub / CLI 改完指令后 `instructions.changed` 会让 service 通知，
-  /// 这里立即作废摘要缓存并后台重拉，菜单第一眼就是新名单。
-  /// 若上一次摘要还在飞，就记一次 missed wakeup，等它完成后强制再拉，
-  /// 绝不把 E2 之后的 revision 打在 E2 之前的名单上。
+  /// 这里立即作废权威摘要并后台重拉；本地快照保留到最后一次成功名单，
+  /// 坏网络下菜单不会因此变空。若上一次摘要还在飞，就记一次 missed
+  /// wakeup，等它完成后强制再拉，绝不把 E2 之后的 revision 打在 E2 之前的
+  /// 名单上。
   void _onInstructionServiceChanged() {
     if (!mounted) return;
     if (_handlingInstructionServiceChange) {
@@ -1019,6 +1048,9 @@ class ChatInputAreaState extends State<ChatInputArea> {
     }
     _invalidateInstructionSummaries();
     if (!_instructionEntryAvailable) return;
+    // 本地离线写也会 bump revision：坏网络下 Hub 名单拉不回来时，
+    // 本地 SQLite 快照仍要跟上，菜单不能停留在旧名单。
+    _primeInstructionSnapshot();
     unawaited(_runInstructionSummaryRefresh());
   }
 
@@ -1381,6 +1413,9 @@ class ChatInputAreaState extends State<ChatInputArea> {
       final viewerAgentId = publicOnly
           ? null
           : await InstructionSetService.instance.canonicalAgentId(agentId);
+      if (mounted && _instructionScopeKey == scope) {
+        _instructionViewerAgentId = viewerAgentId;
+      }
       future = InstructionSetService.instance.listSummaries(
         viewerAgentId: viewerAgentId,
         publicOnly: publicOnly,
@@ -1394,6 +1429,8 @@ class ChatInputAreaState extends State<ChatInputArea> {
           _instructionSummaries = list;
           _instructionCacheKey = key;
           _instructionCacheRevision = revisionAtStart;
+          // 权威名单顺手刷新本地快照：下次点开菜单不用等 SQLite。
+          _localInstructionSummaries = list;
         });
       }
       return list;
@@ -1406,14 +1443,67 @@ class ChatInputAreaState extends State<ChatInputArea> {
     }
   }
 
+  /// 用本地 SQLite 快照预热下拉菜单。整条路径只做本地 DB 读，
+  /// 不触碰 Command Bus / Pouch，坏网络或冷启动也能在一帧内出菜单。
+  /// 用 seq 保证只有最后一次（换 Agent / 换袋子后）的快照能上屏。
+  void _primeInstructionSnapshot() {
+    final scope = _instructionScopeKey;
+    final seq = ++_instructionPrimeSeq;
+    final task = _readInstructionSnapshot(scope, seq);
+    _instructionPrimeTask = task;
+    unawaited(task.whenComplete(() {
+      if (identical(_instructionPrimeTask, task)) {
+        _instructionPrimeTask = null;
+      }
+    }));
+  }
+
+  Future<void> _readInstructionSnapshot(String scope, int seq) async {
+    try {
+      final rawAgentId = widget.agentId?.trim() ?? '';
+      final publicOnly = widget.isGroupMode || rawAgentId.isEmpty;
+      final viewerAgentId = publicOnly
+          ? null
+          : await InstructionSetService.instance.canonicalAgentId(rawAgentId);
+      if (!mounted || seq != _instructionPrimeSeq) return;
+      _instructionViewerAgentId = viewerAgentId;
+      final items = await InstructionSetService.instance.cachedSummaries(
+        viewerAgentId: viewerAgentId,
+        publicOnly: publicOnly,
+      );
+      if (!mounted ||
+          seq != _instructionPrimeSeq ||
+          _instructionScopeKey != scope) {
+        return;
+      }
+      setState(() => _localInstructionSummaries = items);
+    } catch (_) {
+      // 本地快照读失败只影响首帧菜单，权威名单仍由后台刷新兜底。
+    }
+  }
+
+  /// 后台对齐 Hub 名单：结果只用于刷新缓存，绝不参与弹层的显示等待。
+  /// 已有 load 在飞、或 changed 事件的重拉流程正在跑时直接复用，避免
+  /// 连点菜单用更高的 load seq 抢掉那条流程的结果（`/` 面板会空掉）。
+  Future<List<InstructionSet>> _refreshInstructionMenuSummaries() {
+    final pending = _instructionPrefetch;
+    if (pending != null) return pending;
+    if (_handlingInstructionServiceChange) {
+      return Future<List<InstructionSet>>.value(
+        _instructionSummaries ?? _localInstructionSummaries,
+      );
+    }
+    return _loadInstructionSummaries(force: true);
+  }
+
   /// 列出当前 Agent 可见的指令：公共指令 + 指定给当前 Agent 的私有指令。
   /// 群聊里只列公共指令。普通指令挂胶囊；`send_on_select=true` 才直接触发。
   Future<void> _showInstructionMenu() async {
     try {
       await _showInstructionMenuInner();
     } catch (_) {
-      // 菜单读取（currentRevision / canonicalAgentId / getById）都可能成为
-      // 未处理异步错误；这里统一降级成可见 toast。
+      // canonicalAgentId / getById 都可能成为未处理异步错误；这里统一
+      // 降级成可见 toast。菜单本身已在出错前出过，不会连带消失。
       if (!mounted) return;
       showTopToast(
         context,
@@ -1425,23 +1515,13 @@ class ChatInputAreaState extends State<ChatInputArea> {
   }
 
   Future<void> _showInstructionMenuInner() async {
-    // 登录 / 配对刚变化时，缓存可能还是 SQLite 快照，先确认版本。
-    final liveRevision =
-        await InstructionSetService.instance.currentRevision();
-    if (!mounted) return;
+    // 点按路径上绝不 await Host / Command Bus：`instructions.list` 在坏网络
+    // 下最长 30s 才超时，先前的 currentRevision + force 拉取会让整个弹层
+    // 陪着卡住。菜单只吃内存里的本地快照，权威名单后台静默对齐，
+    // 下次打开（或 `/` 面板）即时生效。
     _showInstructionStatusIfNeeded(AppLocalizations.of(context));
-    // 有缓存先出菜单，同时在后台刷新；没有缓存才等一次拉取。
-    final cached = _instructionCacheKey == _instructionViewerKey &&
-            _instructionCacheRevision == liveRevision
-        ? _instructionSummaries
-        : null;
-    if (cached == null) {
-      await _loadInstructionSummaries(force: true);
-    } else {
-      unawaited(_loadInstructionSummaries(force: true));
-    }
-    if (!mounted) return;
-    final items = cached ?? _instructionSummaries ?? const <InstructionSet>[];
+    final items = _instructionSummaries ?? _localInstructionSummaries;
+    unawaited(_refreshInstructionMenuSummaries());
     final overlayBox =
         Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlayBox == null) return;
@@ -1456,9 +1536,13 @@ class ChatInputAreaState extends State<ChatInputArea> {
     final rawAgentId = widget.agentId?.trim() ?? '';
     // 指令里存的是 Hub id；peer agent 的本地行 id 可能和 Hub id 不同，
     // 分组和取正文都先换成同一个 id，否则「我的指令」分不出来。
-    final agentId = widget.isGroupMode || rawAgentId.isEmpty
-        ? null
-        : await InstructionSetService.instance.canonicalAgentId(rawAgentId);
+    // 预热算好就直接用；还没预热完时补一次纯本地 DB 读（不走网络）。
+    var agentId = _instructionViewerAgentId;
+    if (!widget.isGroupMode &&
+        rawAgentId.isNotEmpty &&
+        (agentId == null || agentId.isEmpty)) {
+      agentId = await InstructionSetService.instance.canonicalAgentId(rawAgentId);
+    }
     if (!mounted) return;
     final mine = [
       for (final i in items)
@@ -1500,6 +1584,9 @@ class ChatInputAreaState extends State<ChatInputArea> {
       context: context,
       position: RelativeRect.fromSize(rect, overlayBox.size),
       constraints: _kComposerChoiceMenuConstraints,
+      // 冷启动 / 换袋子后本地快照还没落地时不放假的「正在加载」占位：
+      // showMenu 的 items 是快照，后台刷新无法改写已经打开的弹层。菜单
+      // 照常瞬时弹出（两个入口可用），对齐好的名单在下次打开时呈现。
       items: [
         if (mine.isNotEmpty) ...[
           header(l10n.chat_instructionCurrentAgent),
@@ -3821,7 +3908,11 @@ class ChatInputAreaState extends State<ChatInputArea> {
       _slashCommands = widget.slashCommandsResolver!();
     }
     if (_instructionSummaries == null && _instructionEntryAvailable) {
-      unawaited(_loadInstructionSummaries());
+      // changed 事件的重拉正在跑时别用新的 load seq 抢掉它的结果：
+      // 否则这次 `/` 面板读失败会让指令分组一直空到下一次按键。
+      if (!_handlingInstructionServiceChange && _instructionPrefetch == null) {
+        unawaited(_loadInstructionSummaries());
+      }
     }
     final entries = SlashPaletteEntry.build(
       commands: _effectiveSlashCommands,

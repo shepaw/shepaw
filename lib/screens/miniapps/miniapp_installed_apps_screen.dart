@@ -19,7 +19,7 @@ import '../../services/miniapp/miniapp_installed_executor.dart';
 import '../../services/miniapp/miniapp_runtime_types.dart';
 import '../../services/miniapp/miniapp_session.dart';
 import '../../services/miniapp/miniapp_share_service.dart';
-import 'miniapp_audit_view.dart';
+import 'miniapp_audit_page.dart';
 import 'miniapp_host_screen.dart';
 import 'miniapp_lifecycle_sheet.dart';
 import 'miniapp_permission_editor.dart';
@@ -253,19 +253,30 @@ class _MiniAppInstalledAppsScreenState
         apps.map((app) => widget.service.detail(app.appId)).toList(),
       );
       if (!mounted) return;
-      final rows = <Map<String, Object?>>[
-        for (final detail in details) ...detail.audit,
-      ];
-      if (rows.isEmpty) {
-        for (final app in apps) {
-          rows.addAll(app.audit);
-        }
+      // 老主机 / list 回包可能才是唯一的审计行来源：get 没给行时退回
+      // list 里带的那一份，但分页元数据仍以主机 get 为准。
+      final withRows = <MiniAppInstalledApp>[];
+      for (var index = 0; index < details.length; index++) {
+        final detail = details[index];
+        final fallback = index < apps.length
+            ? apps[index].audit
+            : const <Map<String, Object?>>[];
+        withRows.add(detail.audit.isEmpty && fallback.isNotEmpty
+            ? detail.withAuditPage(
+                rows: fallback,
+                hasMore: detail.auditHasMore,
+                total: detail.auditTotal,
+                before: detail.auditBefore,
+              )
+            : detail);
       }
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) => MiniAppAuditView(
-            app: details.first,
-            entries: rows,
+          // 分页由 MiniAppAuditPage 接：主机 audit_has_more 为真时，用 get
+          // 的 audit_before 游标继续翻更早记录，而不是只停在最近 50 条。
+          builder: (_) => MiniAppAuditPage(
+            service: widget.service,
+            details: withRows,
             title: apps.length > 1 ? '全部应用 · 能力调用审计' : null,
           ),
         ),

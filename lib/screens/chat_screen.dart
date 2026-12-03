@@ -944,7 +944,9 @@ class _ChatScreenState extends State<ChatScreen>
         draft = service.getDraft(agentKey);
         final aliasPill = service.attachedInstruction(agentKey);
         if (draft.isNotEmpty || aliasPill != null) {
-          service.migrate(fromKey: agentKey, toKey: key);
+          // 只搬草稿文本：别名上「另一条会话尚未落频道」的胶囊不能被这次
+          // 恢复抢进当前频道，胶囊归 _maybeMigrateComposerDraftKey 处理。
+          service.migrate(fromKey: agentKey, toKey: key, carryPill: false);
           _attachedInstruction = service.attachedInstruction(key);
           // Keep list alias so the conversation list can still find it.
           if (draft.isNotEmpty) {
@@ -3311,6 +3313,10 @@ class _ChatScreenState extends State<ChatScreen>
     if (!mounted) return true;
     // 按新 currentChannelId 取回新频道草稿并复位 _lastDraftKey。
     _restoreComposerDraft();
+    // 原位切频道不会重建 ChatScreen：switchChannel 的 notify 早于这里，
+    // 必须再刷一次，否则上一会话挂的指令胶囊会留在新会话输入框上方。
+    // 胶囊真值按频道存在 ComposerDraftService，这里只把 UI 对齐过去。
+    if (mounted) setState(() {});
     _rememberEmbeddedChannel(channelId, highlightMessageId: highlightMessageId);
     return true;
   }

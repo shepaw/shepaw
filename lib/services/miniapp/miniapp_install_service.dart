@@ -32,6 +32,10 @@ const String kMiniAppFallbackClientVersion = '1.0.24';
 /// 只给 E1-4 分享安装 prepare/commit 放宽；其它 op 保持既有 15s 默认。
 const Duration kMiniAppSharedInstallTimeout = Duration(seconds: 300);
 
+/// E1-7 生命周期（self 升级 / 回滚 / 卸载）也走 `install` op，同样按 D15
+/// 用 300s，且回包丢失一律标记「结果未知」，UI 不得自动换令牌二次提交。
+const Duration kMiniAppInstallTimeout = Duration(seconds: 300);
+
 final RegExp _kMiniAppSemver =
     RegExp(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$');
 
@@ -103,6 +107,7 @@ class MiniAppInstallService {
     Stream<PeerControlEvent>? events,
     this.timeout = const Duration(seconds: 15),
     this.sharedTimeout = kMiniAppSharedInstallTimeout,
+    this.installTimeout = kMiniAppInstallTimeout,
     MiniAppClientVersionReader? clientVersionReader,
   })  : _send = send ?? PeerConnectionManager.instance.sendControl,
         _readActive = readActive ?? PouchSessionStore.readActive,
@@ -117,6 +122,7 @@ class MiniAppInstallService {
   final Stream<PeerControlEvent> events;
   final Duration timeout;
   final Duration sharedTimeout;
+  final Duration installTimeout;
   final Uuid _uuid = const Uuid();
   String _lastHostPeerId = '';
 
@@ -141,6 +147,8 @@ class MiniAppInstallService {
         'draft_id': draftId,
         'source': source,
       },
+      timeout: installTimeout,
+      unknownOutcomeOnFailure: true,
     );
     return MiniAppInstallPrepare.fromJson(reply);
   }
@@ -158,6 +166,8 @@ class MiniAppInstallService {
         'grants': grants,
       },
       approvalToken: approvalToken,
+      timeout: installTimeout,
+      unknownOutcomeOnFailure: true,
     );
     return MiniAppInstallResult.fromJson(reply);
   }
@@ -323,8 +333,18 @@ class MiniAppInstallService {
         .toList(growable: false);
   }
 
-  Future<MiniAppInstalledApp> detail(String appId) async {
-    final reply = await _requestRaw('get', <String, Object?>{'app_id': appId});
+  /// P2-E1-5：主机 `get` 支持 `audit_before` / `audit_limit` 游标，用于翻更早
+  /// 的 `app_audit` 行；不新增 management op。不传游标时仍是原来的首页回包。
+  Future<MiniAppInstalledApp> detail(
+    String appId, {
+    int? auditBefore,
+    int? auditLimit,
+  }) async {
+    final reply = await _requestRaw('get', <String, Object?>{
+      'app_id': appId,
+      if (auditBefore != null) 'audit_before': auditBefore,
+      if (auditLimit != null) 'audit_limit': auditLimit,
+    });
     return MiniAppInstalledApp.fromJson(reply);
   }
 
@@ -357,6 +377,8 @@ class MiniAppInstallService {
       'uninstall',
       <String, Object?>{'app_id': appId},
       approvalToken: approvalToken,
+      timeout: installTimeout,
+      unknownOutcomeOnFailure: true,
     );
   }
 
@@ -378,7 +400,7 @@ class MiniAppInstallService {
     final reply = await _requestRaw('install', <String, Object?>{
       'phase': 'rollback.prepare',
       'app_id': appId,
-    });
+    }, timeout: installTimeout, unknownOutcomeOnFailure: true);
     return MiniAppRollbackPrepare.fromJson(reply);
   }
 
@@ -400,7 +422,9 @@ class MiniAppInstallService {
           'phase': 'rollback',
           'app_id': appId,
         },
-        approvalToken: approvalToken);
+        approvalToken: approvalToken,
+        timeout: installTimeout,
+        unknownOutcomeOnFailure: true);
     return MiniAppRollbackResult.fromJson(reply);
   }
 
@@ -419,7 +443,7 @@ class MiniAppInstallService {
       'app_id': appId,
       'draft_id': draftId,
       'source': 'self',
-    });
+    }, timeout: installTimeout, unknownOutcomeOnFailure: true);
     final normalized = Map<String, Object?>.from(reply);
     final previous = reply['previous_version'];
     if (previous is String && previous.isNotEmpty) {

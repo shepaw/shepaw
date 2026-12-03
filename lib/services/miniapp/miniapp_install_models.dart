@@ -815,6 +815,38 @@ class MiniAppInstalledApp {
   final int? auditTotal;
   final bool auditHasMore;
   final int? auditBefore;
+
+  /// 审计分页：外层把更早的行追加进来后，用同一份详情重建视图元数据。
+  /// 只替换 audit 与三个分页字段，其余主机权威字段原样保留。
+  MiniAppInstalledApp withAuditPage({
+    required List<Map<String, Object?>> rows,
+    required bool hasMore,
+    required int? total,
+    required int? before,
+  }) =>
+      MiniAppInstalledApp(
+        appId: appId,
+        name: name,
+        installedVersion: installedVersion,
+        packageHash: packageHash,
+        source: source,
+        trustTier: trustTier,
+        status: status,
+        dataVersion: dataVersion,
+        installedAt: installedAt,
+        updatedAt: updatedAt,
+        grants: grants,
+        keyId: keyId,
+        audit: rows,
+        shareable: shareable,
+        channelSubmission: channelSubmission,
+        approvalToken: approvalToken,
+        approvalExpiresAt: approvalExpiresAt,
+        permissionsView: permissionsView,
+        auditTotal: total,
+        auditHasMore: hasMore,
+        auditBefore: before,
+      );
 }
 
 /// `open` 的返回：除了详情，还有打开应用要用的会话令牌与冻结 manifest。
@@ -1018,10 +1050,12 @@ class MiniAppLifecycleInfo {
     final warnings = _messageObjects(map['warnings']);
     // prepare 回包里的 installed_version 是「当前已装版本」，升级成功后
     // 它就是 previous_version；get 回包里的 installed_version 则是当前版本。
-    final prepareLike =
-        map.containsKey('draft_id') ||
-        map.containsKey('version') ||
-        map.containsKey('upgrade');
+    // 主机 get 永远带 draft_id 键（没草稿时是 null），所以绝不能靠
+    // containsKey('draft_id') 判断这是不是 prepare 回包：那样会把首次安装
+    // 的当前版本伪造成 previous_version，凭空启用回滚按钮。
+    final prepareLike = map.containsKey('version') ||
+        map.containsKey('upgrade') ||
+        map['phase'] == 'prepare';
     var previous = _str(map['previous_version']);
     if (previous.isEmpty) previous = _str(permissionDiff['previous_version']);
     if (previous.isEmpty && prepareLike) {

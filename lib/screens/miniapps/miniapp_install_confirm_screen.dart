@@ -34,6 +34,8 @@ class _MiniAppInstallConfirmScreenState
   bool _busy = false;
   /// 重新 prepare 失败时旧的确认令牌已经作废，必须阻止再次提交。
   bool _needsPrepare = false;
+  /// D15「结果未知」：主机可能已经写完安装态，绝不补签令牌再提交一次。
+  bool _unknownOutcome = false;
   String? _prepareError;
 
   @override
@@ -44,7 +46,7 @@ class _MiniAppInstallConfirmScreenState
   }
 
   Future<void> _submit() async {
-    if (_busy || _needsPrepare) return;
+    if (_busy || _needsPrepare || _unknownOutcome) return;
     setState(() => _busy = true);
     // 主机确认门的 token 一次即焚：提交前先把它换掉，避免失败路径里
     // 页面还拿着一个已被消费的 token。
@@ -67,6 +69,19 @@ class _MiniAppInstallConfirmScreenState
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('${l10n.miniapp_installFailed}: $code $message')),
       );
+      if (error is MiniAppInstallException && error.isUnknownOutcome) {
+        // 回包丢失时 commit 可能已经在主机切了版本 / 跑完迁移：自动补签
+        // 再提交会装出多余版本或重复迁移。只留下不可再提交的页面，让用户
+        // 返回并刷新已安装列表，不复用任何令牌。
+        setState(() {
+          _unknownOutcome = true;
+          _needsPrepare = true;
+          _prepareError = '结果未知（$code，request_id='
+              '${error.requestId ?? '无'}）：主机可能已完成安装或升级，'
+              '已停止自动重试；请返回并刷新已安装列表后再决定。';
+        });
+        return;
+      }
       // 确认门 token 是一次性的，失败后要重新 prepare 才能再提交。
       try {
         final fresh = await widget.service.prepare(
@@ -107,7 +122,7 @@ class _MiniAppInstallConfirmScreenState
   }
 
   Future<void> _retryPrepare() async {
-    if (_busy) return;
+    if (_busy || _unknownOutcome) return;
     setState(() => _busy = true);
     try {
       final fresh = await widget.service.prepare(
@@ -225,7 +240,7 @@ class _MiniAppInstallConfirmScreenState
                     ),
                   FilledButton(
                     key: const Key('miniapp-install-submit'),
-                    onPressed: _busy
+                    onPressed: _busy || _unknownOutcome
                         ? null
                         : (_needsPrepare ? _retryPrepare : _submit),
                     child: Text(_busy

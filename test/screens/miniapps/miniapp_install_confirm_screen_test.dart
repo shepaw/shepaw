@@ -13,6 +13,20 @@ Widget _app(Widget home) => MaterialApp(
       home: home,
     );
 
+/// 管理帧服务有多个 await 边界；显式冲掉 FakeAsync 里的真实微任务，等
+/// `_prepareError` 出现再断言，和生命周期面板用例同一套泵法。
+Future<void> _pumpCommit(WidgetTester tester) async {
+  for (var i = 0; i < 20; i++) {
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    if (find.byKey(const Key('miniapp-install-prepare-error')).evaluate().isNotEmpty) {
+      return;
+    }
+  }
+  await tester.pumpAndSettle();
+}
+
 void main() {
   late FakeInstallHost host;
 
@@ -96,5 +110,38 @@ void main() {
     expect(find.byKey(const Key('miniapp-install-submit')), findsOneWidget);
     // 第一次提交确实被主机拒绝并触发了重新准备（新的 approval token）。
     expect(host.frames.where((f) => f['phase'] == 'commit').length, greaterThanOrEqualTo(1));
+  });
+
+  testWidgets('commit 回包丢失（结果未知）时不自动补签、也不能再次提交',
+      (tester) async {
+    var prepares = 0;
+    host.onRequest = (op, frame) {
+      if (frame['phase'] == 'commit') {
+        // E_TIMEOUT 是 D15 的「结果未知」，isUnknownOutcome 判定为 true。
+        // （真实「回包丢失」的服务侧标记由 install_service_test 覆盖。）
+        return host.error(frame, 'E_TIMEOUT', '结果未知，主机可能已完成');
+      }
+      prepares += 1;
+      return host.result(frame, prepareBody(version: '0.1.1'));
+    };
+    await tester.pumpWidget(_app(MiniAppInstallConfirmScreen(
+      service: host.service(),
+      prepare: prepare(),
+    )));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('miniapp-install-submit')));
+    await _pumpCommit(tester);
+
+    // 主机可能已经装完：自动 prepare 会自增 patch 再装一遍 / 重复迁移。
+    expect(prepares, 0);
+    expect(host.frames.where((f) => f['phase'] == 'commit'), hasLength(1));
+    expect(find.textContaining('结果未知'), findsWidgets);
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const Key('miniapp-install-submit')))
+          .onPressed,
+      isNull,
+    );
   });
 }

@@ -36,12 +36,14 @@ jobs:
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Conformance corpus gate
-        # 语料的 binding / runtime 用例与 sha256 清单必须全过；与主机副本的一致性由主机 CI 校验。
+        # 语料的 binding / runtime / operator 用例与 sha256 清单必须全过；
+        # 与主机副本的一致性由主机 CI 校验。
         run: >
           flutter test
           test/services/miniapp/binding_conformance_test.dart
           test/services/miniapp/runtime_conformance_test.dart
           test/services/miniapp/conformance_manifest_test.dart
+          test/services/miniapp/operator_conformance_test.dart
           --reporter=compact
 
       - name: Unit & widget tests

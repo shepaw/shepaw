@@ -771,4 +771,41 @@ void _e17LifecycleTests() {
     );
     expect(consumed, <String>{first.approvalToken, second.approvalToken});
   });
+
+  test('get 回包里的 draft_id:null 不会被当成升级 prepare 回包', () async {
+    // 主机 get 永远带 draft_id 键，首次安装时它是 null；previous_version
+    // 也是 null。旧实现会因 containsKey('draft_id') 把当前版本伪造成
+    // previous_version，面板据此启用根本不可用的回滚按钮。
+    host.onRequest = (op, frame) => host.result(
+          frame,
+          detailBody(previousVersion: '', dataVersion: 1),
+        );
+    final info = await service.lifecycleInfo('com.example.todo');
+    expect(info.installedVersion, '0.1.1');
+    expect(info.hasPreviousVersion, isFalse);
+    expect(info.draftId, isEmpty);
+  });
+
+  test('self 生命周期 commit 回包丢失标记结果未知且带 requestId', () async {
+    host.dropReplyForPhases.add('commit');
+    final timed = MiniAppInstallService(
+      send: host.send,
+      peerId: 'host-p12',
+      events: host.events,
+      installTimeout: const Duration(milliseconds: 5),
+    );
+    await expectLater(
+      timed.commit(
+        approvalToken: 'apt_upgrade_1',
+        grants: const <String, bool>{'storage.read': true},
+      ),
+      throwsA(
+        isA<MiniAppInstallException>()
+            .having((e) => e.unknownOutcome, 'unknownOutcome', isTrue)
+            .having((e) => e.isUnknownOutcome, 'isUnknownOutcome', isTrue)
+            .having((e) => e.requestId, 'requestId', isNotNull),
+      ),
+    );
+    expect(host.frames.where((f) => f['phase'] == 'commit'), hasLength(1));
+  });
 }
