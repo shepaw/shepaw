@@ -9,6 +9,7 @@ import 'agent_memory_store_service.dart';
 import 'logger_service.dart';
 import 'database/face_album_schema.dart';
 import 'database/instruction_set_schema.dart';
+import 'database/message_row_limits.dart';
 
 // 各业务领域的数据访问层（DAO）以 extension 形式拆分到 database/ 目录下，
 // 通过 export 重新导出，调用方只需 import 'local_database_service.dart' 即可
@@ -99,6 +100,31 @@ class LocalDatabaseService {
       version: 41,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
+      // 历史脏行自愈：旧版本把长回合的 progress 元数据整份塞进
+      // messages.metadata，Android 的 CursorWindow 装不下这一行。onOpen 会被
+      // openDatabase await，所以修完之前不会有业务查询进来。
+      //
+      // 不用「完成标记」跳过扫描：从快照恢复 / 降级 / 别的设备写进来的库可能
+      // 带着旧标记却仍有脏行。每次开库做一次 `length(metadata)` 探测（无脏行
+      // 时只是一次廉价全表扫描，不做分块读写），修失败也不写标记，下次自动重试。
+      onOpen: (db) async {
+        try {
+          final report = await repairOversizedMessageRows(db);
+          if (report.repaired > 0 || !report.ok) {
+            LoggerService().warning(
+              'oversized message rows: repaired=${report.repaired} '
+              'failed=${report.failed} error=${report.error}',
+              tag: 'Migration',
+            );
+          }
+        } catch (e) {
+          // 自愈失败不能拖垮 openDatabase：读侧安全投影仍能兜住。
+          LoggerService().error(
+            'oversized message repair failed: $e',
+            tag: 'Migration',
+          );
+        }
+      },
     );
   }
 

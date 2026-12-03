@@ -17,6 +17,7 @@ import '../models/agent_memory_entry.dart';
 import '../storage/memory_paths.dart';
 import '../storage/pouch_scope.dart';
 import '../storage/store_service.dart';
+import 'database/message_row_limits.dart';
 
 /// 数据导入导出服务（遗留 ZIP 路径；产品入口已改为储物袋加密快照）。
 ///
@@ -135,11 +136,15 @@ class DataExportImportService {
       }
 
       // 获取消息
-      final messages = await db.query(
-        'messages',
-        where: 'channel_id = ?',
-        whereArgs: [channelId],
-        orderBy: 'created_at ASC',
+      final messages = await hydrateMessageRows(
+        db,
+        await db.query(
+          'messages',
+          columns: [messageSafeColumnsSql],
+          where: 'channel_id = ?',
+          whereArgs: [channelId],
+          orderBy: 'created_at ASC',
+        ),
       );
 
       // 获取成员
@@ -200,7 +205,7 @@ class DataExportImportService {
         if (createdAt is String) {
           row['created_at'] = normalizeMessageCreatedAt(createdAt);
         }
-        await db.insert('messages', row);
+        await db.insert('messages', capMessageRowForStorage(row));
       }
 
       _logger.info('Channel import completed');
@@ -225,7 +230,12 @@ class DataExportImportService {
 
     for (final table in tables) {
       try {
-        final data = await db.query(table);
+        final data = table == 'messages'
+            ? await hydrateMessageRows(
+                db,
+                await db.query(table, columns: [messageSafeColumnsSql]),
+              )
+            : await db.query(table);
         final file = File('${dataDir.path}/$table.json');
         await file.writeAsString(json.encode(data));
         _logger.debug('Exported table: $table');
@@ -414,16 +424,19 @@ class DataExportImportService {
           final data = json.decode(content) as List;
 
           for (final row in data) {
+            final stored = tableName == 'messages'
+                ? capMessageRowForStorage(Map<String, dynamic>.from(row as Map))
+                : row;
             if (overwrite) {
               await db.insert(
                 tableName,
-                row,
+                stored,
                 conflictAlgorithm: ConflictAlgorithm.replace,
               );
             } else {
               await db.insert(
                 tableName,
-                row,
+                stored,
                 conflictAlgorithm: ConflictAlgorithm.ignore,
               );
             }

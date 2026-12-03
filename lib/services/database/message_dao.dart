@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 import '../local_database_service.dart';
+import 'message_row_limits.dart';
+
 import '../logger_service.dart';
 import '../../storage/pouch_chat_log.dart';
 import '../../storage/runtime_mirror_service.dart';
@@ -97,7 +99,7 @@ extension MessageDao on LocalDatabaseService {
         'sender_name': senderName,
         'content': content,
         'message_type': messageType,
-        'metadata': metadata != null ? jsonEncode(metadata) : null,
+        'metadata': metadata != null ? encodeMessageMetadata(metadata) : null,
         'reply_to_id': replyToId,
         'created_at': at,
         'is_read': effectiveIsRead,
@@ -116,7 +118,7 @@ extension MessageDao on LocalDatabaseService {
       content: content,
       messageType: messageType,
       createdAt: at,
-      metadata: metadata,
+      metadata: capMessageMetadata(metadata),
       replyToId: replyToId,
       isRead: effectiveIsRead,
     ));
@@ -153,7 +155,7 @@ extension MessageDao on LocalDatabaseService {
           'sender_name': row.senderName,
           'content': row.content,
           'message_type': row.messageType,
-          'metadata': row.metadata != null ? jsonEncode(row.metadata) : null,
+          'metadata': row.metadata != null ? encodeMessageMetadata(row.metadata) : null,
           'reply_to_id': row.replyToId,
           'created_at': messageCreatedAt(row.createdAt),
           'is_read': effectiveIsRead,
@@ -178,7 +180,7 @@ extension MessageDao on LocalDatabaseService {
           content: row.content,
           messageType: row.messageType,
           createdAt: messageCreatedAt(row.createdAt),
-          metadata: row.metadata,
+          metadata: capMessageMetadata(row.metadata),
           replyToId: row.replyToId,
           isRead: row.isRead,
         ),
@@ -245,13 +247,17 @@ extension MessageDao on LocalDatabaseService {
   Future<List<Map<String, dynamic>>> getChannelMessages(String channelId,
       {int limit = 100, int offset = 0}) async {
     final db = await database;
-    return await db.query(
-      'messages',
-      where: 'channel_id = ?',
-      whereArgs: [channelId],
-      orderBy: 'created_at DESC, rowid DESC',
-      limit: limit,
-      offset: offset,
+    return hydrateMessageRows(
+      db,
+      await db.query(
+        'messages',
+        columns: [messageSafeColumnsSql],
+        where: 'channel_id = ?',
+        whereArgs: [channelId],
+        orderBy: 'created_at DESC, rowid DESC',
+        limit: limit,
+        offset: offset,
+      ),
     );
   }
 
@@ -262,12 +268,16 @@ extension MessageDao on LocalDatabaseService {
     int limit = 50,
   }) async {
     final db = await database;
-    return await db.query(
-      'messages',
-      where: 'channel_id = ? AND created_at < ?',
-      whereArgs: [channelId, beforeCreatedAt],
-      orderBy: 'created_at DESC, rowid DESC',
-      limit: limit,
+    return hydrateMessageRows(
+      db,
+      await db.query(
+        'messages',
+        columns: [messageSafeColumnsSql],
+        where: 'channel_id = ? AND created_at < ?',
+        whereArgs: [channelId, beforeCreatedAt],
+        orderBy: 'created_at DESC, rowid DESC',
+        limit: limit,
+      ),
     );
   }
 
@@ -292,12 +302,16 @@ extension MessageDao on LocalDatabaseService {
     int limit = 20,
   }) async {
     final db = await database;
-    return await db.query(
-      'messages',
-      where: 'channel_id = ? AND metadata LIKE ?',
-      whereArgs: [channelId, '%$needle%'],
-      orderBy: 'created_at DESC',
-      limit: limit,
+    return hydrateMessageRows(
+      db,
+      await db.query(
+        'messages',
+        columns: [messageSafeColumnsSql],
+        where: 'channel_id = ? AND metadata LIKE ?',
+        whereArgs: [channelId, '%$needle%'],
+        orderBy: 'created_at DESC',
+        limit: limit,
+      ),
     );
   }
 
@@ -320,13 +334,17 @@ extension MessageDao on LocalDatabaseService {
             .replaceAll('%', '\\%')
             .replaceAll('_', '\\_')
         : needle;
-    return await db.query(
-      'messages',
-      where:
-          escapeWildcards ? r"metadata LIKE ? ESCAPE '\'" : 'metadata LIKE ?',
-      whereArgs: ['%$pattern%'],
-      orderBy: 'created_at DESC',
-      limit: limit,
+    return hydrateMessageRows(
+      db,
+      await db.query(
+        'messages',
+        columns: [messageSafeColumnsSql],
+        where:
+            escapeWildcards ? r"metadata LIKE ? ESCAPE '\'" : 'metadata LIKE ?',
+        whereArgs: ['%$pattern%'],
+        orderBy: 'created_at DESC',
+        limit: limit,
+      ),
     );
   }
 
@@ -340,13 +358,16 @@ extension MessageDao on LocalDatabaseService {
   }) async {
     if (limit <= 0) return const <Map<String, dynamic>>[];
     final db = await database;
-    return db.query(
-      'messages',
-      columns: const ['metadata'],
-      where: 'metadata LIKE ?',
-      whereArgs: const ['%pouch://%'],
-      orderBy: 'created_at DESC',
-      limit: limit,
+    return hydrateMessageRows(
+      db,
+      await db.query(
+        'messages',
+        columns: [messageSafeMetadataColumnSql, 'id'],
+        where: 'metadata LIKE ?',
+        whereArgs: const ['%pouch://%'],
+        orderBy: 'created_at DESC',
+        limit: limit,
+      ),
     );
   }
 
@@ -377,21 +398,28 @@ extension MessageDao on LocalDatabaseService {
   /// 内存里的频道标记决定还要不要按频道查。
   Future<List<Map<String, dynamic>>> listLiveTurnPlaceholderRows() async {
     final db = await database;
-    return await db.query(
-      'messages',
-      columns: const ['id', 'channel_id', 'metadata'],
-      where: 'id LIKE ?',
-      whereArgs: ['$liveTurnPlaceholderPrefix%'],
+    return hydrateMessageRows(
+      db,
+      await db.query(
+        'messages',
+        columns: ['id', 'channel_id', messageSafeMetadataColumnSql],
+        where: 'id LIKE ?',
+        whereArgs: ['$liveTurnPlaceholderPrefix%'],
+      ),
     );
   }
 
   /// 根据 ID 获取单条消息
   Future<Map<String, dynamic>?> getMessageById(String messageId) async {
     final db = await database;
-    final results = await db.query(
-      'messages',
-      where: 'id = ?',
-      whereArgs: [messageId],
+    final results = await hydrateMessageRows(
+      db,
+      await db.query(
+        'messages',
+        columns: [messageSafeColumnsSql],
+        where: 'id = ?',
+        whereArgs: [messageId],
+      ),
     );
     return results.isEmpty ? null : results.first;
   }
@@ -470,10 +498,14 @@ extension MessageDao on LocalDatabaseService {
       final end = i + chunkSize < ids.length ? i + chunkSize : ids.length;
       final chunk = ids.sublist(i, end);
       final placeholders = List.filled(chunk.length, '?').join(',');
-      final rows = await db.query(
-        'messages',
-        where: 'channel_id = ? AND id IN ($placeholders)',
-        whereArgs: [channelId, ...chunk],
+      final rows = await hydrateMessageRows(
+        db,
+        await db.query(
+          'messages',
+          columns: [messageSafeColumnsSql],
+          where: 'channel_id = ? AND id IN ($placeholders)',
+          whereArgs: [channelId, ...chunk],
+        ),
       );
       out.addAll(rows);
     }
@@ -514,18 +546,14 @@ extension MessageDao on LocalDatabaseService {
     String channelId,
   ) async {
     final db = await database;
-    return db.query(
-      'messages',
-      columns: const [
-        'id',
-        'sender_type',
-        'content',
-        'metadata',
-        'reply_to_id',
-        'is_read',
-      ],
-      where: "channel_id = ? AND id NOT GLOB 'peerhist_*'",
-      whereArgs: [channelId],
+    return hydrateMessageRows(
+      db,
+      await db.query(
+        'messages',
+        columns: [messageSafeColumnsSql],
+        where: "channel_id = ? AND id NOT GLOB 'peerhist_*'",
+        whereArgs: [channelId],
+      ),
     );
   }
 
@@ -590,7 +618,7 @@ extension MessageDao on LocalDatabaseService {
     };
 
     if (metadata != null) {
-      updateData['metadata'] = jsonEncode(metadata);
+      updateData['metadata'] = encodeMessageMetadata(metadata);
     }
 
     await db.update(
@@ -624,10 +652,14 @@ extension MessageDao on LocalDatabaseService {
       for (var start = 0; start < ids.length; start += 400) {
         final end = start + 400 > ids.length ? ids.length : start + 400;
         final chunk = ids.sublist(start, end);
-        final rows = await db.query(
-          'messages',
-          where: 'id IN (${List.filled(chunk.length, '?').join(',')})',
-          whereArgs: chunk,
+        final rows = await hydrateMessageRows(
+          db,
+          await db.query(
+            'messages',
+            columns: [messageSafeColumnsSql],
+            where: 'id IN (${List.filled(chunk.length, '?').join(',')})',
+            whereArgs: chunk,
+          ),
         );
         for (final row in rows) {
           await PouchChatLog.bound?.upsert(PouchChatRecord.fromSqliteRow(row));
@@ -646,7 +678,7 @@ extension MessageDao on LocalDatabaseService {
     final db = await database;
     await db.update(
       'messages',
-      {'metadata': jsonEncode(metadata)},
+      {'metadata': encodeMessageMetadata(metadata)},
       where: 'id = ?',
       whereArgs: [messageId],
     );
@@ -680,12 +712,15 @@ extension MessageDao on LocalDatabaseService {
     Map<String, dynamic> patch,
   ) async {
     final db = await database;
-    final rows = await db.query(
-      'messages',
-      columns: ['metadata'],
-      where: 'id = ?',
-      whereArgs: [messageId],
-      limit: 1,
+    final rows = await hydrateMessageRows(
+      db,
+      await db.query(
+        'messages',
+        columns: [messageSafeMetadataColumnSql, 'id'],
+        where: 'id = ?',
+        whereArgs: [messageId],
+        limit: 1,
+      ),
     );
     if (rows.isEmpty) return;
     final raw = rows.first['metadata'] as String?;
@@ -701,7 +736,7 @@ extension MessageDao on LocalDatabaseService {
     current.addAll(patch);
     await db.update(
       'messages',
-      {'metadata': jsonEncode(current)},
+      {'metadata': encodeMessageMetadata(current)},
       where: 'id = ?',
       whereArgs: [messageId],
     );
@@ -751,6 +786,7 @@ extension MessageDao on LocalDatabaseService {
       metadata['trace_id'] = 'trace_$messageId';
     }
 
+    final encodedMetadata = encodeMessageMetadata(metadata);
     final values = {
       'id': messageId,
       'channel_id': channelId,
@@ -759,7 +795,7 @@ extension MessageDao on LocalDatabaseService {
       'sender_name': senderName,
       'content': content,
       'message_type': 'text',
-      'metadata': jsonEncode(metadata),
+      'metadata': encodedMetadata,
       'reply_to_id': replyToId,
       'created_at': now,
       'is_read': 0,
@@ -772,7 +808,7 @@ extension MessageDao on LocalDatabaseService {
           'messages',
           {
             'content': content,
-            'metadata': jsonEncode(metadata),
+            'metadata': encodedMetadata,
           },
           where: 'id = ?',
           whereArgs: [messageId],
@@ -846,11 +882,15 @@ extension MessageDao on LocalDatabaseService {
   }) async {
     final db = await database;
     try {
-      final result = await db.query(
-        'messages',
-        where: 'id = ?',
-        whereArgs: [messageId],
-        limit: 1,
+      final result = await hydrateMessageRows(
+        db,
+        await db.query(
+          'messages',
+          columns: [messageSafeColumnsSql],
+          where: 'id = ?',
+          whereArgs: [messageId],
+          limit: 1,
+        ),
       );
 
       if (result.isEmpty) {
@@ -871,7 +911,7 @@ extension MessageDao on LocalDatabaseService {
 
       await db.update(
         'messages',
-        {'metadata': jsonEncode(metadata)},
+        {'metadata': encodeMessageMetadata(metadata)},
         where: 'id = ?',
         whereArgs: [messageId],
       );
@@ -908,14 +948,18 @@ extension MessageDao on LocalDatabaseService {
       if (finalMetadata != null) {
         finalMetadata['status'] = 'completed';
         finalMetadata['completed_at'] = DateTime.now().toIso8601String();
-        updates['metadata'] = jsonEncode(finalMetadata);
+        updates['metadata'] = encodeMessageMetadata(finalMetadata);
       } else {
         // Read current metadata and update status
-        final result = await db.query(
-          'messages',
-          where: 'id = ?',
-          whereArgs: [messageId],
-          limit: 1,
+        final result = await hydrateMessageRows(
+          db,
+          await db.query(
+            'messages',
+            columns: [messageSafeColumnsSql],
+            where: 'id = ?',
+            whereArgs: [messageId],
+            limit: 1,
+          ),
         );
 
         if (result.isNotEmpty) {
@@ -924,7 +968,7 @@ extension MessageDao on LocalDatabaseService {
               as Map<String, dynamic>;
           metadata['status'] = 'completed';
           metadata['completed_at'] = DateTime.now().toIso8601String();
-          updates['metadata'] = jsonEncode(metadata);
+          updates['metadata'] = encodeMessageMetadata(metadata);
         }
       }
 
@@ -966,13 +1010,17 @@ extension MessageDao on LocalDatabaseService {
     try {
       // SQLite JSON_EXTRACT for status field in metadata
       const jsonQuery = r'json_extract(metadata, "$.status")';
-      final results = await db.query(
-        'messages',
-        where:
-            'channel_id = ? AND ($jsonQuery = "streaming" OR $jsonQuery = "partial")',
-        whereArgs: [channelId],
-        orderBy: 'created_at DESC, rowid DESC',
-        limit: 50, // Reasonable limit for recovery
+      final results = await hydrateMessageRows(
+        db,
+        await db.query(
+          'messages',
+          columns: [messageSafeColumnsSql],
+          where:
+              'channel_id = ? AND ($jsonQuery = "streaming" OR $jsonQuery = "partial")',
+          whereArgs: [channelId],
+          orderBy: 'created_at DESC, rowid DESC',
+          limit: 50, // Reasonable limit for recovery
+        ),
       );
 
       LoggerService().debug(
@@ -999,12 +1047,16 @@ extension MessageDao on LocalDatabaseService {
     final db = await database;
     try {
       const jsonQuery = r'json_extract(metadata, "$.status")';
-      final results = await db.query(
-        'messages',
-        where:
-            'id = ? AND ($jsonQuery = "streaming" OR $jsonQuery = "partial")',
-        whereArgs: [messageId],
-        limit: 1,
+      final results = await hydrateMessageRows(
+        db,
+        await db.query(
+          'messages',
+          columns: [messageSafeColumnsSql],
+          where:
+              'id = ? AND ($jsonQuery = "streaming" OR $jsonQuery = "partial")',
+          whereArgs: [messageId],
+          limit: 1,
+        ),
       );
 
       return results.isNotEmpty ? results.first : null;
@@ -1031,11 +1083,15 @@ extension MessageDao on LocalDatabaseService {
 
       // Find abandoned partial messages
       const jsonQuery = r'json_extract(metadata, "$.status")';
-      final results = await db.query(
-        'messages',
-        where:
-            'created_at < ? AND ($jsonQuery = "streaming" OR $jsonQuery = "partial")',
-        whereArgs: [cutoffDate],
+      final results = await hydrateMessageRows(
+        db,
+        await db.query(
+          'messages',
+          columns: [messageSafeColumnsSql],
+          where:
+              'created_at < ? AND ($jsonQuery = "streaming" OR $jsonQuery = "partial")',
+          whereArgs: [cutoffDate],
+        ),
       );
 
       if (results.isEmpty) {
@@ -1052,7 +1108,7 @@ extension MessageDao on LocalDatabaseService {
 
         await db.update(
           'messages',
-          {'metadata': jsonEncode(metadata)},
+          {'metadata': encodeMessageMetadata(metadata)},
           where: 'id = ?',
           whereArgs: [messageId],
         );
@@ -1080,11 +1136,15 @@ extension MessageDao on LocalDatabaseService {
     if (log == null) return;
     unawaited(() async {
       final db = await database;
-      final rows = await db.query(
-        'messages',
-        where: 'id = ?',
-        whereArgs: [messageId],
-        limit: 1,
+      final rows = await hydrateMessageRows(
+        db,
+        await db.query(
+          'messages',
+          columns: [messageSafeColumnsSql],
+          where: 'id = ?',
+          whereArgs: [messageId],
+          limit: 1,
+        ),
       );
       if (rows.isEmpty) return;
       await log.upsert(PouchChatRecord.fromSqliteRow(rows.first));

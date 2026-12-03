@@ -9,6 +9,7 @@ import '../../storage/pouch_chat_log.dart';
 import '../../utils/session_utils.dart';
 import '../local_database_service.dart';
 import '../messaging/chat_history_content.dart';
+import 'message_row_limits.dart';
 
 /// In-flight streaming/partial flushes, hidden prompt artifacts, and system/audit
 /// rows are not unread agent replies — exclude them from unread tallies.
@@ -724,12 +725,16 @@ extension ChannelDao on LocalDatabaseService {
   Future<Map<String, dynamic>?> getLatestChannelMessage(
       String channelId) async {
     final db = await database;
-    final results = await db.query(
-      'messages',
-      where: 'channel_id = ?',
-      whereArgs: [channelId],
-      orderBy: 'created_at DESC',
-      limit: 1,
+    final results = await hydrateMessageRows(
+      db,
+      await db.query(
+        'messages',
+        columns: [messageSafeColumnsSql],
+        where: 'channel_id = ?',
+        whereArgs: [channelId],
+        orderBy: 'created_at DESC',
+        limit: 1,
+      ),
     );
     return results.isEmpty ? null : results.first;
   }
@@ -740,12 +745,16 @@ extension ChannelDao on LocalDatabaseService {
   /// （`metadata.ui_hidden` 或正文匹配 [SessionUtils.isHubInternalPromptArtifact]）。
   Future<Map<String, dynamic>?> getFirstChannelMessage(String channelId) async {
     final db = await database;
-    final results = await db.query(
-      'messages',
-      where: 'channel_id = ? AND message_type NOT IN (?, ?)',
-      whereArgs: [channelId, 'system', 'permission_audit'],
-      orderBy: 'created_at ASC, rowid ASC',
-      limit: 20,
+    final results = await hydrateMessageRows(
+      db,
+      await db.query(
+        'messages',
+        columns: [messageSafeColumnsSql],
+        where: 'channel_id = ? AND message_type NOT IN (?, ?)',
+        whereArgs: [channelId, 'system', 'permission_audit'],
+        orderBy: 'created_at ASC, rowid ASC',
+        limit: 20,
+      ),
     );
     for (final row in results) {
       if (_isDisplayableSessionTitleRow(row)) return row;
@@ -789,7 +798,7 @@ extension ChannelDao on LocalDatabaseService {
     final batch = db.batch();
     for (final id in channelIds) {
       batch.rawQuery(
-        'SELECT * FROM messages '
+        'SELECT $messageSafeColumnsSql FROM messages '
         "WHERE channel_id = ? AND message_type NOT IN ('system', 'permission_audit') "
         'ORDER BY created_at ASC, rowid ASC LIMIT ?',
         [id, _kSessionTitleScanLimit],
@@ -798,8 +807,11 @@ extension ChannelDao on LocalDatabaseService {
     final out = <String, Map<String, dynamic>>{};
     for (final result in await batch.commit()) {
       if (result is! List) continue;
-      for (final row in result) {
-        if (row is! Map<String, dynamic>) continue;
+      final rows = await hydrateMessageRows(
+        db,
+        result.whereType<Map<String, dynamic>>().toList(),
+      );
+      for (final row in rows) {
         final cid = row['channel_id'] as String?;
         if (cid == null || out.containsKey(cid)) continue;
         if (_isDisplayableSessionTitleRow(row)) out[cid] = row;
@@ -820,7 +832,7 @@ extension ChannelDao on LocalDatabaseService {
     final batch = db.batch();
     for (final id in channelIds) {
       batch.rawQuery(
-        'SELECT * FROM messages WHERE channel_id = ? '
+        'SELECT $messageSafeColumnsSql FROM messages WHERE channel_id = ? '
         'ORDER BY created_at DESC LIMIT 1',
         [id],
       );
@@ -828,8 +840,12 @@ extension ChannelDao on LocalDatabaseService {
     final out = <String, Map<String, dynamic>>{};
     for (final result in await batch.commit()) {
       if (result is! List || result.isEmpty) continue;
-      final row = result.first;
-      if (row is! Map<String, dynamic>) continue;
+      final rows = await hydrateMessageRows(
+        db,
+        result.whereType<Map<String, dynamic>>().toList(),
+      );
+      if (rows.isEmpty) continue;
+      final row = rows.first;
       final cid = row['channel_id'] as String?;
       if (cid != null) out[cid] = row;
     }
@@ -840,7 +856,7 @@ extension ChannelDao on LocalDatabaseService {
   Future<Map<String, dynamic>?> getLatestMessageForAgent(String agentId) async {
     final db = await database;
     final results = await db.rawQuery('''
-      SELECT m.* FROM messages m
+      SELECT ${messageSafeColumns(prefix: 'm.')} FROM messages m
       INNER JOIN channels c ON m.channel_id = c.id
       INNER JOIN channel_members cm ON c.id = cm.channel_id AND cm.agent_id = ?
       WHERE c.type = 'dm'
@@ -849,7 +865,8 @@ extension ChannelDao on LocalDatabaseService {
       ORDER BY m.created_at DESC
       LIMIT 1
     ''', [agentId]);
-    return results.isEmpty ? null : results.first;
+    final hydrated = await hydrateMessageRows(db, results);
+    return hydrated.isEmpty ? null : hydrated.first;
   }
 
   /// Agent 所有 DM 会话的未读总数（跨会话）。
@@ -912,14 +929,15 @@ extension ChannelDao on LocalDatabaseService {
   ) async {
     final db = await database;
     final results = await db.rawQuery('''
-      SELECT m.* FROM messages m
+      SELECT ${messageSafeColumns(prefix: 'm.')} FROM messages m
       INNER JOIN channels c ON m.channel_id = c.id
       WHERE c.type = 'group'
         AND (c.id = ? OR c.parent_group_id = ?)
       ORDER BY m.created_at DESC
       LIMIT 1
     ''', [parentGroupId, parentGroupId]);
-    return results.isEmpty ? null : results.first;
+    final hydrated = await hydrateMessageRows(db, results);
+    return hydrated.isEmpty ? null : hydrated.first;
   }
 
   /// 一次拿多个群家族的最新一条消息（[getLatestMessageForGroupFamily] 批量版）。
@@ -940,13 +958,14 @@ extension ChannelDao on LocalDatabaseService {
     final db = await database;
     final placeholders = allChannels.map((_) => '?').join(', ');
     final results = await db.rawQuery(
-      'SELECT m.*, MAX(m.created_at) FROM messages m '
+      'SELECT ${messageSafeColumns(prefix: 'm.')}, MAX(m.created_at) FROM messages m '
       'WHERE m.channel_id IN ($placeholders) '
       'GROUP BY m.channel_id',
       allChannels,
     );
+    final hydrated = await hydrateMessageRows(db, results);
     final latestByChannel = <String, Map<String, dynamic>>{
-      for (final row in results)
+      for (final row in hydrated)
         if (row['channel_id'] is String) row['channel_id'] as String: row,
     };
     final out = <String, Map<String, dynamic>>{};

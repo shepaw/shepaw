@@ -12,6 +12,7 @@ import '../models/acp_protocol.dart';
 import '../models/attachment_data.dart';
 import 'acp_interactive_connection.dart';
 import 'local_database_service.dart';
+import 'database/message_row_limits.dart';
 import 'tool_result_database_service.dart';
 import 'chat_message_notification.dart';
 import 'chat_navigation_service.dart';
@@ -2333,11 +2334,15 @@ class ChatService {
   }) async {
     final db = await _databaseService.database;
 
-    final messageRows = await db.query(
-      'messages',
-      where: 'channel_id = ?',
-      whereArgs: [sourceChannelId],
-      orderBy: 'created_at ASC',
+    final messageRows = await hydrateMessageRows(
+      db,
+      await db.query(
+        'messages',
+        columns: [messageSafeColumnsSql],
+        where: 'channel_id = ?',
+        whereArgs: [sourceChannelId],
+        orderBy: 'created_at ASC',
+      ),
     );
     if (messageRows.isEmpty) return;
 
@@ -2352,7 +2357,7 @@ class ChatService {
       final oldReplyTo = row['reply_to_id'] as String?;
       batch.insert(
         'messages',
-        {
+        capMessageRowForStorage(<String, dynamic>{
           'id': messageIdMap[row['id'] as String]!,
           'channel_id': newChannelId,
           'sender_id': row['sender_id'],
@@ -2364,7 +2369,7 @@ class ChatService {
           'reply_to_id': oldReplyTo != null ? messageIdMap[oldReplyTo] : null,
           'created_at': row['created_at'],
           'is_read': 1,
-        },
+        }),
         conflictAlgorithm: ConflictAlgorithm.abort,
       );
     }

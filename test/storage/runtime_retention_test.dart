@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:shepaw/storage/local_store.dart';
 import 'package:shepaw/storage/runtime_retention.dart';
 import 'package:shepaw/storage/store_protocol.dart';
+import 'package:shepaw/services/database/message_row_limits.dart';
 
 void main() {
   late Directory tmp;
@@ -129,6 +130,25 @@ void main() {
       'pouch://files/resume.md',
     ]);
     expect(refs, {'agent/ch/attachments/abc', 'agent/ch/attachments/other'});
+  });
+
+  test('超大 progress 行裁完之后仍能认出在用的附件', () {
+    const uri = 'pouch://runtime/agent/ch/attachments/in-use';
+    final capped = capMessageMetadata(<String, dynamic>{
+      'progress_content': 'x' * 700000,
+      'progress_steps': [
+        for (var i = 0; i < 1000; i++) {'id': 's$i', 'body': 'y' * 3000},
+      ],
+      'pouch_uri': uri,
+      'attachments': [
+        {'pouch_uri': uri},
+      ],
+      'status': 'completed',
+    })!;
+    expect(jsonEncode(capped).length,
+        lessThanOrEqualTo(kMaxMessageMetadataUnits));
+    expect(referencedRuntimeAttachmentPaths([jsonEncode(capped)]),
+        {'agent/ch/attachments/in-use'});
   });
 
   test('agent quota attention starts at 80 percent', () {

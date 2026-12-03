@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../services/app_lifecycle_service.dart';
 import '../services/local_database_service.dart';
+import '../services/database/message_row_limits.dart';
 import '../services/logger_service.dart';
 import 'device_identity.dart';
 import 'local_store.dart';
@@ -127,16 +128,40 @@ class RuntimeRetentionService {
     try {
       final db = await LocalDatabaseService().database;
       final rows = await db.rawQuery(
-        "SELECT metadata, content FROM messages "
+        "SELECT id, "
+        "CASE WHEN length(content) > $kMaxMessageTextUnits THEN NULL "
+        "ELSE content END AS content, "
+        "CASE WHEN length(metadata) > $kMaxMessageMetadataUnits THEN NULL "
+        "ELSE metadata END AS metadata, "
+        "length(content) AS content_len, length(metadata) AS meta_len "
+        "FROM messages "
         "WHERE metadata LIKE '%/attachments/%' "
         "OR content LIKE '%/attachments/%'",
       );
       final texts = <String>[];
       for (final row in rows) {
-        final metadata = row['metadata'];
-        final content = row['content'];
-        if (metadata is String && metadata.isNotEmpty) texts.add(metadata);
-        if (content is String && content.isNotEmpty) texts.add(content);
+        final id = row['id'] as String?;
+        if (id == null || id.isEmpty) return null;
+        final contentLen = (row['content_len'] as num?)?.toInt() ?? 0;
+        final metaLen = (row['meta_len'] as num?)?.toInt() ?? 0;
+        // 超限列一律分块读回**原文**再扫引用：截断前缀 / 裁剪后的 metadata
+        // 都可能漏掉尾部或字段里的附件 URI，那样会误删还在用的文件。
+        if (contentLen > kMaxMessageTextUnits) {
+          final full = await readMessageColumnInChunks(db, id, 'content');
+          if (full == null) return null;
+          texts.add(full);
+        } else {
+          final content = row['content'];
+          if (content is String && content.isNotEmpty) texts.add(content);
+        }
+        if (metaLen > kMaxMessageMetadataUnits) {
+          final full = await readMessageColumnInChunks(db, id, 'metadata');
+          if (full == null) return null;
+          texts.add(full);
+        } else {
+          final metadata = row['metadata'];
+          if (metadata is String && metadata.isNotEmpty) texts.add(metadata);
+        }
       }
       return referencedRuntimeAttachmentPaths(texts);
     } catch (e) {

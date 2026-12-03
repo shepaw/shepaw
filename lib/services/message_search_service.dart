@@ -4,6 +4,7 @@ import 'logger_service.dart';
 import '../models/message.dart';
 import '../utils/session_utils.dart';
 import 'local_database_service.dart';
+import 'database/message_row_limits.dart';
 
 /// 消息搜索服务 - 支持跨会话搜索
 class MessageSearchService {
@@ -50,7 +51,7 @@ class MessageSearchService {
       args.add(limit * 4);
 
       String sql = '''
-        SELECT m.*, c.name AS channel_name
+        SELECT ${messageSafeColumns(prefix: 'm.')}, c.name AS channel_name
         FROM messages m
         LEFT JOIN channels c ON m.channel_id = c.id
         WHERE (m.content LIKE ?
@@ -60,7 +61,10 @@ class MessageSearchService {
         LIMIT ?
       ''';
 
-      final List<Map<String, dynamic>> maps = await db.rawQuery(sql, args);
+      final List<Map<String, dynamic>> maps = await hydrateMessageRows(
+        db,
+        await db.rawQuery(sql, args),
+      );
       final results = <MessageSearchResult>[];
       for (final map in maps) {
         // Parse metadata
@@ -150,7 +154,7 @@ class MessageSearchService {
       final db = await _database.database;
 
       String sql = '''
-        SELECT m.*, c.name AS channel_name
+        SELECT ${messageSafeColumns(prefix: 'm.')}, c.name AS channel_name
         FROM messages m
         LEFT JOIN channels c ON m.channel_id = c.id
         WHERE m.created_at >= ? AND m.created_at <= ?
@@ -166,7 +170,10 @@ class MessageSearchService {
         args.add(channelId);
       }
 
-      final List<Map<String, dynamic>> maps = await db.rawQuery(sql, args);
+      final List<Map<String, dynamic>> maps = await hydrateMessageRows(
+        db,
+        await db.rawQuery(sql, args),
+      );
 
       return maps.map((map) {
         Map<String, dynamic>? metadata;
