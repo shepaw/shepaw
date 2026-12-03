@@ -202,7 +202,14 @@ class _MiniAppLifecycleSheetState extends State<MiniAppLifecycleSheet> {
       setState(() {
         _approvalToken = '';
         _needsToken = true;
-        _error = miniAppLifecycleErrorMessage(error);
+        // preserveError：提交失败后的自动补签不能把主机原来的错误码
+        // （例如 E_DATA_MIGRATION_MISSING）覆盖成补签失败的原因。
+        if (!preserveError) {
+          _error = miniAppLifecycleErrorMessage(error);
+        } else {
+          _error ??= miniAppLifecycleErrorMessage(error);
+          _status = '补签确认令牌失败，请重试';
+        }
       });
     } finally {
       if (mounted) setState(() => _minting = false);
@@ -262,7 +269,31 @@ class _MiniAppLifecycleSheetState extends State<MiniAppLifecycleSheet> {
       widget.onChanged?.call();
     } catch (error) {
       if (!mounted) return;
-      setState(() => _error = miniAppLifecycleErrorMessage(error));
+      MiniAppInstallException? unknownError;
+      if (error is MiniAppInstallException && error.isUnknownOutcome) {
+        unknownError = error;
+      }
+      setState(() {
+        _approvalToken = '';
+        _upgradePreview = null;
+        if (unknownError != null) {
+          // D15：回包丢失时主机可能已经切换版本 / 跑完迁移。此时绝不自动
+          // 补签再提交（会重复迁移或装出多余版本）；只提示刷新列表。
+          _action = _LifecycleAction.none;
+          _needsToken = false;
+          _error = '结果未知（${unknownError.code}，request_id='
+              '${unknownError.requestId ?? '无'}）：主机可能已完成操作，'
+              '未自动重签令牌；请刷新列表后重新打开面板。';
+          _status = '请刷新列表后再操作';
+        } else {
+          _needsToken = true;
+          _error = miniAppLifecycleErrorMessage(error);
+        }
+      });
+      if (unknownError != null) {
+        widget.onChanged?.call();
+        return;
+      }
       // 主机确认令牌一次即焚：失败后重新取一枚才允许再次确认。
       await _refreshToken(_action, preserveError: true);
     } finally {

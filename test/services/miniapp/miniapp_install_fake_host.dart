@@ -45,6 +45,8 @@ class FakeInstallHost {
       StreamController<PeerControlEvent>.broadcast(sync: true);
   final List<Map<String, dynamic>> frames = <Map<String, dynamic>>[];
   FakeInstallReply? onRequest;
+  /// 列出要「吞掉」回包的 phase：用于模拟 D15 的回包丢失 / 结果未知。
+  final Set<String> dropReplyForPhases = <String>{};
 
   Stream<PeerControlEvent> get events => _controller.stream;
 
@@ -84,6 +86,8 @@ class FakeInstallHost {
         result(frame, <String, Object?>{'ok': true});
     // 同步回包：testWidgets 的 FakeAsync 不会替我们 flush 自定义 microtask，
     // 广播流在当前监听者上同步投递，正好让 completer 在 await 之前就完成。
+    final phase = frame['phase'];
+    if (phase is String && dropReplyForPhases.contains(phase)) return true;
     if (!_controller.isClosed) {
       _controller.add(PeerControlEvent(peerId: peerId, data: reply));
     }
@@ -93,6 +97,7 @@ class FakeInstallHost {
   MiniAppInstallService service({
     MiniAppClientVersionReader? clientVersionReader,
     Duration? sharedTimeout,
+    Duration? installTimeout,
   }) =>
       MiniAppInstallService(
         send: send,
@@ -100,6 +105,7 @@ class FakeInstallHost {
         events: events,
         clientVersionReader: clientVersionReader,
         sharedTimeout: sharedTimeout ?? kMiniAppSharedInstallTimeout,
+        installTimeout: installTimeout ?? kMiniAppInstallTimeout,
       );
 
   Map<String, dynamic> lastFrame() => frames.last;
@@ -417,6 +423,8 @@ Map<String, Object?> detailBody({
   'app_id': appId,
   'name': 'AI 待办',
   'installed_version': version,
+  // 主机 get 永远带 draft_id 键；没草稿时是 null（E1-7 复审返修）。
+  'draft_id': null,
   'previous_version': previousVersion,
   'package_hash': 'hash-$version',
   'source': 'self',

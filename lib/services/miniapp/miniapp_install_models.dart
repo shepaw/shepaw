@@ -1050,10 +1050,12 @@ class MiniAppLifecycleInfo {
     final warnings = _messageObjects(map['warnings']);
     // prepare 回包里的 installed_version 是「当前已装版本」，升级成功后
     // 它就是 previous_version；get 回包里的 installed_version 则是当前版本。
-    final prepareLike =
-        map.containsKey('draft_id') ||
-        map.containsKey('version') ||
-        map.containsKey('upgrade');
+    // 主机 get 永远带 draft_id 键（没草稿时是 null），所以绝不能靠
+    // containsKey('draft_id') 判断这是不是 prepare 回包：那样会把首次安装
+    // 的当前版本伪造成 previous_version，凭空启用回滚按钮。
+    final prepareLike = map.containsKey('version') ||
+        map.containsKey('upgrade') ||
+        map['phase'] == 'prepare';
     var previous = _str(map['previous_version']);
     if (previous.isEmpty) previous = _str(permissionDiff['previous_version']);
     if (previous.isEmpty && prepareLike) {
