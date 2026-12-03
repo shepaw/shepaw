@@ -120,6 +120,9 @@ MiniAppHotReloadEvent? parseMiniAppHotReloadEvent(
   }
   final payload = frame['payload'];
   if (payload is! Map) return null;
+  // 复审 5：入站控制帧没有走 parseAppFrame，热更新帧同样要拒绝顶层
+  // 凭据类键（只查对象 + 顶层 denylist，不加键白名单 / 16 KiB 上限）。
+  if (validateAppEventPayload(payload) != null) return null;
   final body = asObjectMap(payload);
   final frameDraftId = body['draft_id'];
   if (frameDraftId is! String ||

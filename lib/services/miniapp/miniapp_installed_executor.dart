@@ -15,7 +15,8 @@ class MiniAppInstalledExecutor
     implements
         MiniAppHostExecutor,
         MiniAppHandlerExecutor,
-        MiniAppHostExecutorLifecycle {
+        MiniAppHostExecutorLifecycle,
+        MiniAppHostPeerSource {
   MiniAppInstalledExecutor({
     required this.service,
     required this.appId,
@@ -25,6 +26,9 @@ class MiniAppInstalledExecutor
   final MiniAppInstallService service;
   final String appId;
   final String installSessionToken;
+
+  @override
+  String get hostPeerId => service.hostPeerId;
 
   @override
   Future<MiniAppHostOutcome> invoke(MiniAppHostInvoke request) {
@@ -218,6 +222,9 @@ abstract final class MiniAppInstalledSessions {
         rootEffects: effects,
         // 页面表来自主机：只允许已声明的页，避免导航到空页面得到空白屏。
         openPages: false,
+        // E1-8：只有 Phase 2 已装会话放开「需回值 effect 出现在 steps 中间」
+        // 并按 §6.5 契约表校验步骤参数；预览 / 语料 runner 保持旧行为。
+        valueEffectsAllowed: true,
         allowedImageHosts: hosts,
         networkImagesAllowed: hosts.isNotEmpty,
         env: MiniAppRuntimeEnv(

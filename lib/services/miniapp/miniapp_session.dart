@@ -11,6 +11,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../peer/services/peer_connection_manager.dart';
 import 'miniapp_hot_reload.dart';
 import 'miniapp_launch.dart';
 import 'miniapp_runtime.dart';
@@ -131,6 +132,22 @@ class MiniAppSession extends ChangeNotifier {
       if (token.isNotEmpty) return token;
     }
     return launch.previewSessionToken;
+  }
+
+  /// E1-8：本会话实际绑定的主机 peerId，顺序与 factory 的解析一致：
+  /// `launch.peerId` → 执行器已解析的 `hostPeerId`（预览 Bridge 的
+  /// explicit/active/single-connected 回退，或安装服务的实际发帧主机）
+  /// → `activeHostPeerId`。为空时 effect 服务继续丢弃所有来源帧。
+  String get resolvedHostPeerId {
+    final explicit = launch.peerId?.trim() ?? '';
+    if (explicit.isNotEmpty) return explicit;
+    final executor = runtime.executor;
+    if (executor is MiniAppHostPeerSource) {
+      final resolved =
+          (executor as MiniAppHostPeerSource).hostPeerId.trim();
+      if (resolved.isNotEmpty) return resolved;
+    }
+    return PeerConnectionManager.instance.activeHostPeerId?.trim() ?? '';
   }
 
   /// 解析节点里的 `$slot` / 路径 / local 表达式；列表项带 `item`，

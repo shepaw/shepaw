@@ -11,6 +11,7 @@ import 'services/token_service.dart';
 import 'services/remote_agent_service.dart';
 import 'services/contacts_directory.dart';
 import 'services/message_collapse_preference.dart';
+import 'services/miniapp/miniapp_effect_service.dart';
 import 'services/miniapp/miniapp_install_service.dart';
 import 'services/miniapp/miniapp_session_factory.dart';
 import 'services/composer_draft_service.dart';
@@ -133,6 +134,11 @@ void setupServiceLocator() {
   // P1-2：本机自装 / 我的应用共用的主机帧服务。
   getIt.registerLazySingleton<MiniAppInstallService>(
     () => MiniAppInstallService(),
+  );
+  // P2-E1-8：需回值 effect 的全局分发（control 流 + 重连 effect.sync）。
+  // 宿主屏拿到会话令牌后 attach，执行器按 request_id 去重 10 分钟。
+  getIt.registerLazySingleton<MiniAppEffectService>(
+    () => MiniAppEffectService(),
   );
 
   if (!getIt.isRegistered<EventBus>()) {

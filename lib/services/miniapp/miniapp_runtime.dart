@@ -14,6 +14,7 @@ import 'dart:convert';
 
 import '../local_user_identity.dart';
 import 'miniapp_binding_eval.dart';
+import 'miniapp_capability_contract.dart';
 import 'miniapp_host_executor.dart';
 import 'miniapp_runtime_types.dart';
 
@@ -64,6 +65,7 @@ class MiniAppRuntime {
     required this.allowedImageHosts,
     required this.networkImagesAllowed,
     required this.executor,
+    required this.valueEffectsAllowed,
   });
 
   /// 构造并完成初始化，第二个元素是初始化 `StepOutput`（设计 §2.3 / §3）。
@@ -87,6 +89,7 @@ class MiniAppRuntime {
       allowedImageHosts: List<String>.unmodifiable(config.allowedImageHosts),
       networkImagesAllowed: config.networkImagesAllowed,
       executor: executor,
+      valueEffectsAllowed: config.valueEffectsAllowed,
     );
     runtime._initFuture = runtime._initialize(config);
     return runtime;
@@ -103,6 +106,15 @@ class MiniAppRuntime {
   List<String> allowedImageHosts;
   bool networkImagesAllowed;
   final MiniAppHostExecutor executor;
+
+  /// E1-8：Phase 2 已装会话置 true，放开「需回值 call 出现在 steps 中间」
+  /// 并按 §6.5 契约表校验步骤参数；默认 false 保持语料的旧规则。
+  final bool valueEffectsAllowed;
+
+  /// 模型层 `onEvent` 键校验结果（系统事件白名单 + 应用自定义事件）。
+  List<String> get invalidOnEventKeys => <String>[
+        for (final page in pages.values) ...page.invalidOnEventKeys,
+      ];
 
   final List<_PageInstance> _stack = <_PageInstance>[];
   final Map<String, MiniAppRequestRecord> _requests =
@@ -577,7 +589,39 @@ class MiniAppRuntime {
     final def = registry[action];
     if (def == null) return 'E_ACTION_NOT_FOUND';
     if (def.type == MiniAppActionType.declarative) {
-      if (!_effectsAreTerminal(def.steps)) return 'E_EFFECT_NOT_TERMINAL';
+      // 复审 4 / pinned addendum §G：不在契约表的 call 名（media.session、
+      // app.lease.*、device.camera/location/file …）优先于 offline 策略，
+      // 返回 E_CAPABILITY_UNSUPPORTED，不能被 offline:"queue" 抢成 E_OFFLINE。
+      for (final step in def.steps) {
+        final gate = validateCallGate(step.call);
+        if (gate != null) return gate;
+      }
+      // D24 第 12 / 17 条：offline:"queue" → E_OFFLINE；
+      // confirm:true + queue → E_INPUT_INVALID（pinned addendum §G）。
+      final offlineCode =
+          validateOfflinePolicy(def.offline, confirm: def.confirm);
+      if (offlineCode != null) return offlineCode;
+      if (!_effectsAreTerminal(
+        def.steps,
+        allowValueEffects: valueEffectsAllowed,
+      )) {
+        return kMiniAppErrorEffectNotTerminal;
+      }
+      if (valueEffectsAllowed) {
+        // Phase 2 声明期镜像：未知 call / 排除项 / 非法参数一律拦下；
+        // `events.emit` 的 name 允许系统白名单或页面 onEvent 声明过的自定义事件。
+        final declaredEvents = <String>{
+          for (final page in pages.values) ...page.onEvent.keys,
+        };
+        for (final step in def.steps) {
+          final code = validateStepCall(
+            step.call,
+            step.args,
+            declaredEvents: declaredEvents,
+          );
+          if (code != null) return code;
+        }
+      }
     }
     return null;
   }
@@ -731,6 +775,24 @@ class MiniAppRuntime {
     Map<String, Object?> payload,
     int index,
   ) async {
+    // E1-8：未知事件名 / 凭据类 payload / 超限 / 非对象一律忽略并留诊断，
+    // 不落聊天、不派发页面处理器（protocol.md §3）。
+    final invalid = validateEvent(name, payload);
+    if (invalid != null) {
+      return _finish(
+        diagnostics: <MiniAppDiagnostic>[
+          MiniAppDiagnostic(
+            index: index,
+            code: kMiniAppErrorInputInvalid,
+            message: 'ignored app_event "$name": $invalid',
+          ),
+        ],
+        effects: const <MiniAppRuntimeEffect>[],
+        lifecycle: const <String>[],
+        committed: false,
+        replayed: false,
+      );
+    }
     final pageId = _stack.last.pageId;
     final handler = pages[pageId]?.onEvent[name];
     if (handler != null) {
@@ -1356,22 +1418,18 @@ bool _isTerminalEffect(String call) {
       call == 'clipboard.write';
 }
 
-/// 需要回值的调用，绝不能出现在 steps 里。
-bool _isValueReturning(String call) {
-  return call == 'ui.modal' ||
-      call == 'ui.share' ||
-      call == 'clipboard.read' ||
-      call == 'notification.schedule' ||
-      call == 'notification.cancel' ||
-      call == 'background.sync.register' ||
-      call.startsWith('device.') ||
-      call.startsWith('media.') ||
-      call.startsWith('document.') ||
-      call.startsWith('speech.');
-}
+/// pinned addendum §D：与主机 `is_value_effect` 精确集合一致。
+/// `events.emit` / `storage.*` / `pouch.*` / `net.*` / `slips.*` 是主机步骤，
+/// 不是 effect，不参与末尾性校验。
+bool _isValueReturning(String call) => isValueEffect(call);
 
-bool _effectsAreTerminal(List<MiniAppActionStep> steps) {
-  if (steps.any((step) => _isValueReturning(step.call))) return false;
+bool _effectsAreTerminal(
+  List<MiniAppActionStep> steps, {
+  bool allowValueEffects = false,
+}) {
+  if (!allowValueEffects && steps.any((step) => _isValueReturning(step.call))) {
+    return false;
+  }
   final first = steps.indexWhere((step) => _isTerminalEffect(step.call));
   if (first < 0) return true;
   for (var i = first + 1; i < steps.length; i += 1) {

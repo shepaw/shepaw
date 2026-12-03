@@ -118,6 +118,15 @@ class MiniAppInstallService {
   final Duration timeout;
   final Duration sharedTimeout;
   final Uuid _uuid = const Uuid();
+  String _lastHostPeerId = '';
+
+  /// 本服务实际发帧用的主机 peerId。`_sendFrame` 已按
+  /// `peerId → PouchSessionStore.readActive().hostPeerId` 解析过一次，
+  /// 这里把结果暴露给会话层做 effect 帧来源过滤（E1-8）。
+  String get hostPeerId {
+    final injected = peerId?.trim() ?? '';
+    return injected.isNotEmpty ? injected : _lastHostPeerId;
+  }
 
   Future<MiniAppInstallPrepare> prepare({
     required String appId,
@@ -524,6 +533,7 @@ class MiniAppInstallService {
       );
     }
     final host = peerId ?? (await _readActive())?.hostPeerId ?? '';
+    _lastHostPeerId = host.trim();
     if (host.trim().isEmpty) {
       throw MiniAppInstallException(
         'E_OFFLINE',

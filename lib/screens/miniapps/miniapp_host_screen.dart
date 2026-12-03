@@ -15,9 +15,11 @@ import '../../peer/models/app_frames.dart';
 import '../../peer/services/peer_connection_manager.dart';
 import '../../service_locator.dart';
 import '../../services/miniapp/miniapp_dev_tools.dart';
+import '../../services/miniapp/miniapp_effect_service.dart';
 import '../../services/miniapp/miniapp_hot_reload.dart';
 import '../../services/miniapp/miniapp_install_models.dart';
 import '../../services/miniapp/miniapp_install_service.dart';
+import '../../services/miniapp/miniapp_installed_executor.dart';
 import '../../services/miniapp/miniapp_launch.dart';
 import '../../services/miniapp/miniapp_runtime.dart';
 import '../../services/miniapp/miniapp_session.dart';
@@ -66,6 +68,8 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
   // 加载期到达的事件 / 重连 resync 请求：等会话挂上再重放。
   MiniAppHotReloadEvent? _pendingHotReload;
   bool _pendingResync = false;
+  // E1-8：本屏绑定 effect 服务拿到的 owner token（dispose 只解绑自己）。
+  String? _effectOwner;
 
   @override
   void initState() {
@@ -103,9 +107,23 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
     }
     final name = data['event'];
     if (name is! String || name.isEmpty) return;
+    final payload = data['payload'];
+    // E1-8 / 复审 5：热更新事件也必须先过 app_event 校验（对象 + 顶层
+    // 凭据 denylist；现役事件没有键白名单 / 16 KiB 上限），再 early-return
+    // 交给 MiniAppDevTools，否则带 token 的 payload 会被静默接受。
+    final eventCode = validateAppEvent(name, payload);
+    if (eventCode != null) {
+      _devTools.recordLocal(
+        'app_event',
+        detail: '已忽略事件 $name',
+        error: eventCode,
+      );
+      return;
+    }
     // 热更新事件由 MiniAppDevTools 独占处理，别在这里重复派发。
     if (name == kAppEventDraftChanged || name == kAppEventDiagnostics) return;
-    final payload = data['payload'];
+    // 未知事件 / 凭据 payload / 超限 / 非对象一律忽略并记录诊断，
+    // 不落聊天消息；现役事件的既有 payload 键不受影响。
     final session = _session;
     if (session == null) return;
     unawaited(session.dispatchHostAppEvent(
@@ -242,6 +260,61 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
       _pendingResync = false;
       unawaited(session.resyncFromHost());
     }
+    _attachEffectService(session);
+  }
+
+  /// E1-8：把当前会话（app_id + **不带令牌**的 session_id + 会话令牌）
+  /// 绑到全局 effect 执行器。缺令牌 / 缺 session_id 时宁可不绑，
+  /// 也不给别的会话执行 ui.modal / clipboard.read。
+  void _attachEffectService(MiniAppSession session) {
+    if (!getIt.isRegistered<MiniAppEffectService>()) return;
+    final runtimeExecutor = session.runtime.executor;
+    var tokenKind = AppSessionTokenKind.preview;
+    String token = session.previewSessionToken ?? '';
+    if (runtimeExecutor is MiniAppInstalledExecutor) {
+      tokenKind = AppSessionTokenKind.install;
+      token = runtimeExecutor.installSessionToken;
+    }
+    final sessionId = session.launch.sessionId ?? '';
+    if (token.isEmpty || sessionId.isEmpty) return;
+    _effectOwner = getIt<MiniAppEffectService>().attach(
+      appId: session.launch.appId,
+      sessionId: sessionId,
+      sessionToken: token,
+      tokenKind: tokenKind,
+      modalHandler: _showEffectModal,
+      // factory / Bridge 已解析的主机 peerId（未启用 host scope 时也有值）。
+      peerId: session.resolvedHostPeerId,
+      ownerToken: 'miniapp_host_${identityHashCode(this)}',
+    );
+  }
+
+  /// `op:"effect"` 的 ui.modal：与旧的「只显示不回值」对话框不同，
+  /// 这里必须把用户选择作为 `{confirmed}` 回报主机。
+  Future<Object?> _showEffectModal(Map<String, Object?> args) async {
+    if (!mounted) return false;
+    final title = args['title'];
+    final content = args['content'];
+    final confirmText = args['confirmText'];
+    final cancelText = args['cancelText'];
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title is String ? title : ''),
+        content: content is String ? Text(content) : null,
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(cancelText is String ? cancelText : '取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(confirmText is String ? confirmText : '确定'),
+          ),
+        ],
+      ),
+    );
+    return confirmed ?? false;
   }
 
   MiniAppIssue _loadIssue(Object error) {
@@ -396,6 +469,11 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
     _appEventSub?.cancel();
     _devTools.removeListener(_onDevToolsChanged);
     _session?.removeListener(_onSessionChanged);
+    final owner = _effectOwner;
+    if (owner != null && getIt.isRegistered<MiniAppEffectService>()) {
+      getIt<MiniAppEffectService>().detach(owner);
+      _effectOwner = null;
+    }
     if (_ownsSession) _session?.dispose();
     // 注入的 devTools 也由屏幕统一释放（dispose 内部有幂等保护）。
     _devTools.dispose();

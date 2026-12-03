@@ -4,6 +4,8 @@
 /// JSON 键沿用语料 / 线协议的 camelCase。纯数据，不含状态机。
 library;
 
+import 'miniapp_capability_contract.dart';
+
 /// 一次页面加载或动作调用内冻结的环境值（D2 / D18）。
 class MiniAppRuntimeEnv {
   const MiniAppRuntimeEnv({
@@ -172,6 +174,11 @@ class MiniAppPageDef {
   final MiniAppLifecycleHandler? onUnload;
   final Map<String, MiniAppEventHandler> onEvent;
   final Object? tree;
+
+  /// 模型层校验 `onEvent` 键（系统事件白名单 + 应用自定义事件）。
+  /// 返回不合法的键；空列表表示全部合法。
+  List<String> get invalidOnEventKeys => validateOnEventKeys(onEvent.keys);
+
   final Map<String, MiniAppBinding> bindings;
   final Map<String, Object?> derived;
   final MiniAppListSpec? list;
@@ -232,6 +239,8 @@ class MiniAppActionDef {
     this.steps = const <MiniAppActionStep>[],
     this.prompt,
     this.flow,
+    this.offline,
+    this.confirm = false,
   });
 
   factory MiniAppActionDef.fromJson(Map<String, Object?> json) {
@@ -250,6 +259,8 @@ class MiniAppActionDef {
           : const <MiniAppActionStep>[],
       prompt: json['prompt'] as String?,
       flow: json['flow'] as String?,
+      offline: json['offline'] as String?,
+      confirm: json['confirm'] == true,
     );
   }
 
@@ -257,6 +268,10 @@ class MiniAppActionDef {
   final List<MiniAppActionStep> steps;
   final String? prompt;
   final String? flow;
+
+  /// D24 第 12 / 17 条：`offline:"queue"` 与 `confirm:true` 都被拒绝。
+  final String? offline;
+  final bool confirm;
 }
 
 class MiniAppRuntimeConfig {
@@ -273,6 +288,7 @@ class MiniAppRuntimeConfig {
     this.rootEffects = const <MiniAppRuntimeEffect>[],
     this.allowedImageHosts = const <String>[],
     this.networkImagesAllowed = false,
+    this.valueEffectsAllowed = false,
   });
 
   final String appId;
@@ -293,6 +309,12 @@ class MiniAppRuntimeConfig {
   final List<MiniAppRuntimeEffect> rootEffects;
   final List<String> allowedImageHosts;
   final bool networkImagesAllowed;
+
+  /// E1-8 / D24 第 3 条：**默认 false**（语料 runner / Phase 0–1 预览）保持
+  /// 旧的 `E_EFFECT_NOT_TERMINAL` 规则；true（Phase 2 已装应用会话）允许需回值
+  /// call 出现在 steps 中间，不回值 effect 仍须构成末尾连续一段。
+  /// 同时打开 steps 的 §6.5 契约参数校验（语料里的空 args 步骤不进这条路径）。
+  final bool valueEffectsAllowed;
 }
 
 class MiniAppRenderPatch {

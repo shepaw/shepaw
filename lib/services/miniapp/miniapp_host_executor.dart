@@ -33,6 +33,14 @@ abstract class MiniAppSessionTokenSource {
   String get previewSessionToken;
 }
 
+/// E1-8：执行器能给出**本会话已解析**的主机 peerId。App 在未启用
+/// host scope 时靠 `MiniAppSessionFactory` 的 `connected.length==1` 回退
+/// 打开应用，`activeHostPeerId` 可能为空；effect 服务必须按会话绑定
+/// 的 peer 过滤来源，不能只依赖 manager 的 activeHostPeerId。
+abstract class MiniAppHostPeerSource {
+  String get hostPeerId;
+}
+
 /// 主机能重新拉一份完整渲染树的可选能力（生产 Bridge 提供）。
 /// 事件缺口 / 大树的 requires_render 用它补齐，不需要重建整个会话。
 abstract class MiniAppRenderSource {

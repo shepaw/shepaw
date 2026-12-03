@@ -18,7 +18,8 @@ class MiniAppBridge
         MiniAppHostExecutorLifecycle,
         MiniAppIssueSource,
         MiniAppSessionTokenSource,
-        MiniAppRenderSource {
+        MiniAppRenderSource,
+        MiniAppHostPeerSource {
   MiniAppBridge({
     required this.launch,
     required this.peerId,
@@ -26,6 +27,7 @@ class MiniAppBridge
     MiniAppFrameSender? send,
     Stream<PeerControlEvent>? control,
     this.timeout = const Duration(seconds: 12),
+    this.onHostEffect,
   })  : _previewSessionToken = previewSessionToken?.trim() ?? '',
         _send = send ??
             ((frame) =>
@@ -37,12 +39,20 @@ class MiniAppBridge
 
   final MiniAppLaunch launch;
   final String peerId;
+  @override
+  String get hostPeerId => peerId;
   String _previewSessionToken;
   @override
   String get previewSessionToken => _previewSessionToken;
   final Duration timeout;
   final MiniAppFrameSender _send;
   final Stream<PeerControlEvent> _control;
+
+  /// E1-8：主机主动发来的 `app` / `op:"effect"` 分发钩子。它带着 effect
+  /// 自己的 request_id，不能拿去完成预览 invoke 的 _pending completer。
+  /// 生产路径由全局 MiniAppEffectService 订阅 control 流；这里给测试 /
+  /// 单会话宿主保留一条可注入的 seam。
+  final Future<bool> Function(Map<String, dynamic>)? onHostEffect;
 
   final Map<String, Completer<Map<String, dynamic>>> _pending =
       <String, Completer<Map<String, dynamic>>>{};
@@ -230,6 +240,20 @@ class MiniAppBridge
 
   void _onControl(PeerControlEvent event) {
     if (!AppFrameType.isAppFrame(event.data['type'])) return;
+    if (isHostAppEffectFrame(event.data)) {
+      final hook = onHostEffect;
+      if (hook != null) unawaited(hook(event.data));
+      return;
+    }
+    // 复审 5：app_event 入站帧没走 parseAppFrame，这里补一层形状 +
+    // 事件白名单 / 顶层凭据 denylist，坏帧不能完成任何 _pending 请求。
+    if (event.data['type'] == AppFrameType.appEvent.wireName) {
+      final name = event.data['event'];
+      if (name is! String ||
+          validateAppEvent(name, event.data['payload']) != null) {
+        return;
+      }
+    }
     final requestId = event.data['request_id'];
     if (requestId is! String) return;
     final pending = _pending.remove(requestId);

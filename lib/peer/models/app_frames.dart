@@ -14,6 +14,14 @@ const int kAppFrameMaxBytes = 192 * 1024;
 /// 调试 `echo` 的 payload 上限（D24 第 8 条链路 spike 口径）。
 const int kAppEchoPayloadMaxBytes = 16 * 1024;
 
+/// 系统事件 / effect 参数的 payload 上限（E1-8 constraints）。
+const int kAppEventPayloadMaxBytes = 16 * 1024;
+
+/// E1-8 挂起/恢复协议：主机 → App 的 effect 帧、重连后的 effect 同步帧。
+/// 复用现有四帧，不新增第五种 `type`（protocol.md §4.1）。
+const String kAppEffectOp = 'effect';
+const String kAppEffectSyncOp = 'effect.sync';
+
 /// 会话令牌的 UTF-8 字节上限（D24 第 2 条令牌矩阵）。
 const int kAppSessionTokenMaxBytes = 512;
 
@@ -45,6 +53,9 @@ const String kAppErrorAppNotInstalled = 'E_APP_NOT_INSTALLED';
 const String kAppErrorCacheTampered = 'E_CACHE_TAMPERED';
 const String kAppErrorSignatureInvalid = 'E_SIGNATURE_INVALID';
 const String kAppErrorDataMigrationMissing = 'E_DATA_MIGRATION_MISSING';
+const String kAppErrorOffline = 'E_OFFLINE';
+const String kAppErrorTimeout = 'E_TIMEOUT';
+const String kAppErrorEffectNotTerminal = 'E_EFFECT_NOT_TERMINAL';
 
 /// P1-2 的管理 op：走已认证连接的 Principal + 主机签发的
 /// `approval_token`，**不**带 `preview_session_token` /
@@ -145,8 +156,25 @@ class AppFrame {
   String get appVersion =>
       raw['app_version'] is String ? raw['app_version'] as String : '';
   String get event => raw['event'] is String ? raw['event'] as String : '';
+  String get sessionId =>
+      raw['session_id'] is String ? raw['session_id'] as String : '';
   Object? get result => raw['result'];
   Object? get payload => raw['payload'];
+
+  /// 主机 → App 的 `op:"effect"` 体：`{call, args}`；不是 effect 帧时为 null。
+  Map<String, Object?>? get effect {
+    final value = raw['effect'];
+    if (value is! Map) return null;
+    return value.map<String, Object?>(
+      (key, item) => MapEntry(key.toString(), item),
+    );
+  }
+
+  /// effect 成功响应的 `result.value`；形状不对返回 null。
+  Object? get resultValue {
+    final value = raw['result'];
+    return value is Map && value.containsKey('value') ? value['value'] : null;
+  }
 
   /// `app_error` 的 `{code, message}`；不是错误帧时返回 null。
   Map<String, dynamic>? get error {
@@ -187,6 +215,22 @@ AppFrame? parseAppFrame(Map<String, dynamic> raw) {
           'protocolVersion must be an int',
         );
       }
+      if (raw['op'] == kAppEffectOp) {
+        // 主机 → App 的挂起 effect（protocol.md §4.1）：没有 session_id /
+        // effect 体就不能安全执行，也不能凭空造一个 request_id 回包。
+        _requireString(raw, 'app_id');
+        _requireString(raw, 'session_id');
+        final effect = raw['effect'];
+        if (effect is! Map ||
+            effect['call'] is! String ||
+            (effect['call'] as String).isEmpty ||
+            effect['args'] is! Map) {
+          throw const AppFrameException(
+            kAppErrorInputInvalid,
+            'app effect requires {call, args}',
+          );
+        }
+      }
       break;
     case AppFrameType.appResult:
       _requireString(raw, 'request_id');
@@ -216,6 +260,14 @@ AppFrame? parseAppFrame(Map<String, dynamic> raw) {
         throw const AppFrameException(
           kAppErrorInputInvalid,
           'app_event requires payload',
+        );
+      }
+      final eventCode =
+          validateAppEvent(raw['event'] as String, raw['payload']);
+      if (eventCode != null) {
+        throw AppFrameException(
+          eventCode,
+          'app_event rejected: ${raw['event']}',
         );
       }
       break;
@@ -262,6 +314,117 @@ int appFrameBytes(Map<String, dynamic> frame) =>
 
 int appValueBytes(Object? value) => utf8.encode(jsonEncode(value)).length;
 
+/// Spec §5.1 七项 + 现役生命周期/运营事件（protocol.md §3、
+/// constraints.md 修订版）。`slip.changed` 是现役功能，不能删；
+/// `operator_takeover` 与 `operator_mirror` 也不能因白名单收紧而失效。
+const Set<String> kAppSystemEvents = <String>{
+  'notification.clicked',
+  'media.state',
+  'media.remoteCommand',
+  'schedule.fired',
+  'background.sync',
+  'app.resume',
+  'app.pause',
+  'draft_changed',
+  'diagnostics',
+  'published',
+  'submitted',
+  'review_status',
+  'update_available',
+  'installed',
+  'uninstalled',
+  'telemetry',
+  'operator_mirror',
+  'operator_takeover',
+  'slip.changed',
+};
+
+/// 严格键白名单只作用于 §5.1 的 7 个新事件；现役事件保留既有 payload 键。
+const Map<String, Set<String>> kAppStrictEventPayloadKeys =
+    <String, Set<String>>{
+  'notification.clicked': <String>{'notificationId', 'deepLink', 'payload'},
+  'media.state': <String>{'sessionId', 'state', 'positionMs'},
+  'media.remoteCommand': <String>{'sessionId', 'command'},
+  'schedule.fired': <String>{'scheduleId', 'firedAt'},
+  'background.sync': <String>{'reason', 'quotaRemaining'},
+  'app.resume': <String>{'reason'},
+  'app.pause': <String>{'reason'},
+};
+
+const Set<String> _kAppCredentialExactKeys = <String>{
+  'token',
+  'secret',
+  'password',
+  'credential',
+  'private_key',
+  'approval_token',
+  'install_session_token',
+  'preview_session_token',
+};
+
+/// 凭据类键名。`operator_session_id` 是不透明会话 id，不在拒绝范围。
+bool isAppCredentialKey(String key) {
+  final lower = key.toLowerCase();
+  if (_kAppCredentialExactKeys.contains(lower)) return true;
+  return lower.contains('token') ||
+      lower.contains('secret') ||
+      lower.contains('password') ||
+      lower.contains('credential');
+}
+
+/// 事件 payload 通用校验（pinned addendum §E）：
+/// 所有事件都要求 payload 是对象、且**仅顶层**键名不能带凭据；
+/// **只有** Spec §5.1 的 7 个新事件再做 ≤16 KiB + 严格键白名单。
+/// 现役事件（`draft_changed` 会内联整棵树，上限 2 MiB）不套 16 KiB，
+/// 也不递归进 `data` / `page` 子树（编译产物里的 `password` 是业务键）。
+/// 返回 `null` 表示合法，否则 Spec §11 错误码。
+String? validateAppEventPayload(Object? payload, {String? event}) {
+  if (payload is! Map) return kAppErrorInputInvalid;
+  for (final key in payload.keys) {
+    if (key is! String || isAppCredentialKey(key)) {
+      return kAppErrorInputInvalid;
+    }
+  }
+  final strict = event == null ? null : kAppStrictEventPayloadKeys[event];
+  if (strict == null) return null;
+  int bytes;
+  try {
+    bytes = appValueBytes(payload);
+  } on Object {
+    return kAppErrorInputInvalid;
+  }
+  if (bytes > kAppEventPayloadMaxBytes) return kAppErrorInputInvalid;
+  for (final key in payload.keys) {
+    if (!strict.contains(key)) return kAppErrorInputInvalid;
+  }
+  return null;
+}
+
+/// 事件名 + payload 一起校验（未知名字 → `E_INPUT_INVALID`）。
+String? validateAppEvent(String event, Object? payload) {
+  if (!kAppSystemEvents.contains(event)) return kAppErrorInputInvalid;
+  return validateAppEventPayload(payload, event: event);
+}
+
+/// `app` 帧是不是主机发来的 `op:"effect"`（需回值 effect 挂起协议）。
+/// 该方向**不带任何会话令牌**（pinned addendum §A，令牌矩阵只管出站）。
+bool isHostAppEffectFrame(Map<String, dynamic> frame) =>
+    frame['type'] == AppFrameType.app.wireName &&
+    frame['op'] == kAppEffectOp;
+
+/// 主机对 `effect.sync` 的 ack：`app_result{op:"effect.sync",result:{resent:n}}`。
+bool isAppEffectSyncAck(Map<String, dynamic> frame) =>
+    frame['type'] == AppFrameType.appResult.wireName &&
+    frame['op'] == kAppEffectSyncOp;
+
+int? appEffectSyncResentCount(Map<String, dynamic> frame) {
+  if (!isAppEffectSyncAck(frame)) return null;
+  final result = frame['result'];
+  if (result is! Map) return null;
+  final resent = result['resent'];
+  return resent is int ? resent : null;
+}
+
 /// 发帧前的本地校验；返回 Spec §11 错误码，`null` 表示可以发。
 /// 顺序与主机 `app_frame_reply` 一致：大小 → 版本 → 字段形状 → 令牌矩阵 → op 分发。
 /// 注意 [appFrameBytes] 走 `jsonEncode`，注入非 JSON 值时会抛异常，调用方应
@@ -302,6 +465,18 @@ String? validateAppRequest(Map<String, dynamic> frame) {
     }
   } else if (token == null && op != kAppPreviewOpenOp) {
     return kAppErrorSessionTokenKind;
+  }
+  if (op == kAppEffectSyncOp) {
+    // 令牌矩阵在上面的分支已强制「带且只带一种」；这里再限定 sync
+    // 只能同步一个明确的活跃会话，不允许跨 app / 空 session 拉别人的 effect。
+    final sessionId = frame['session_id'];
+    final appId = frame['app_id'];
+    if (sessionId is! String ||
+        sessionId.isEmpty ||
+        appId is! String ||
+        appId.isEmpty) {
+      return kAppErrorInputInvalid;
+    }
   }
   if (op == kAppEchoOp &&
       appValueBytes(frame['payload']) > kAppEchoPayloadMaxBytes) {
@@ -417,4 +592,70 @@ Map<String, dynamic> buildAppEventFrame({
       'event': event,
       'payload': payload ?? <String, dynamic>{},
       if (tokenKind != null && token != null) tokenKind.fieldName: token,
+    };
+
+/// 主机 → App 的 effect 请求（测试桩 / 双端交叉校验用）。
+/// `request_id` 是 effect 自己的幂等键，不是原 invoke 的 request_id。
+Map<String, dynamic> buildAppEffectRequest({
+  required String requestId,
+  required String appId,
+  required String sessionId,
+  required String call,
+  Map<String, Object?>? args,
+}) =>
+    {
+      'type': AppFrameType.app.wireName,
+      'op': kAppEffectOp,
+      'protocolVersion': kAppProtocolVersion,
+      'request_id': requestId,
+      'app_id': appId,
+      'session_id': sessionId,
+      'effect': <String, Object?>{
+        'call': call,
+        'args': args ?? <String, Object?>{},
+      },
+    };
+
+/// App → 主机的 effect 成功响应；不回显任何会话令牌（D24 第 15 条）。
+Map<String, dynamic> buildAppEffectResultFrame({
+  required String requestId,
+  required Object? value,
+}) =>
+    buildAppResultFrame(
+      requestId: requestId,
+      op: kAppEffectOp,
+      result: <String, Object?>{'value': value},
+    );
+
+/// App → 主机的 effect 失败响应；同样不带令牌。
+Map<String, dynamic> buildAppEffectErrorFrame({
+  required String requestId,
+  required String code,
+  required String message,
+}) =>
+    buildAppErrorFrame(
+      requestId: requestId,
+      op: kAppEffectOp,
+      code: code,
+      message: message,
+    );
+
+/// 断线重连后 App 主动发的同步请求（pinned addendum §B）：sync id 为
+/// `sync_<uuid>`，主机先回 ack，再用**原 effect 的同一 request_id** 重发
+/// Awaiting effect。带且只带一种会话令牌。
+Map<String, dynamic> buildAppEffectSyncRequest({
+  required String requestId,
+  required String appId,
+  required String sessionId,
+  AppSessionTokenKind tokenKind = AppSessionTokenKind.install,
+  String token = '',
+}) =>
+    {
+      'type': AppFrameType.app.wireName,
+      'op': kAppEffectSyncOp,
+      'protocolVersion': kAppProtocolVersion,
+      'request_id': requestId,
+      'app_id': appId,
+      'session_id': sessionId,
+      tokenKind.fieldName: token,
     };

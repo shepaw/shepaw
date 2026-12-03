@@ -99,6 +99,8 @@ MiniAppRuntimeConfig miniAppConfigFromInitial(Map<String, Object?> initial) {
         : null,
     rootRevision: _intValue(initial['revision']) ?? 0,
     env: MiniAppRuntimeEnv.fromJson(initial['env']),
+    // pinned addendum §D：conformance runner 硬钉 false，不依赖构造默认值。
+    valueEffectsAllowed: false,
   );
 }
 
