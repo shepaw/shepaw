@@ -27,6 +27,13 @@ class ComposerDraftService extends ChangeNotifier {
   final Map<String, String> _drafts = {};
   final Map<String, DateTime> _updatedAt = {};
   final Map<String, AttachedInstruction> _attachedInstructions = {};
+
+  /// 胶囊挂在「channelId 还没解析出来」的别名主 key 上：只有这些胶囊允许
+  /// 被 [migrate] 带到真实频道。旧版本把胶囊镜像到每个 `agent:` / `group:`
+  /// 列表别名，那些一律视作别的会话的副本，绝不迁移。
+  /// 显式记归属，不靠「内容长得一样」去猜：同一条公共指令可以同时挂在
+  /// 两条会话上，猜错会把用户刚挂的胶囊丢掉，或把旧副本灌进新会话。
+  final Set<String> _unassignedPillKeys = {};
   bool _restoredFromDisk = false;
 
   /// 按键落盘去抖。内存立即可见；磁盘在停手后再写，离开会话时 [flush]。
@@ -66,6 +73,7 @@ class ComposerDraftService extends ChangeNotifier {
     _drafts.clear();
     _updatedAt.clear();
     _attachedInstructions.clear();
+    _unassignedPillKeys.clear();
     _restoredFromDisk = false;
     await restoreFromDisk();
     notifyListeners();
@@ -111,6 +119,19 @@ class ComposerDraftService extends ChangeNotifier {
         }
       }
 
+      final unassignedRaw = decoded['unassigned_pill_keys'];
+      if (unassignedRaw is List) {
+        for (final raw in unassignedRaw) {
+          final key = raw?.toString();
+          if (key != null && key.isNotEmpty) _unassignedPillKeys.add(key);
+        }
+      }
+      // 旧版本写在列表别名上的胶囊全是别的会话的镜像，磁盘上直接丢掉；
+      // 只有自己显式标记的「未落频道」胶囊才允许保留。
+      _attachedInstructions.removeWhere(
+        (key, _) => _isListAliasKey(key) && !_unassignedPillKeys.contains(key),
+      );
+
       // 旧标记：只留标题、没有正文；迁移到新地图后不再写回旧键。
       final legacyRaw = decoded['instructions'];
       if (legacyRaw is Map) {
@@ -120,6 +141,9 @@ class ComposerDraftService extends ChangeNotifier {
           final title = entry.value?.toString();
           if (key == null ||
               key.isEmpty ||
+              // 旧版 setDraft 把标题镜像到所有列表别名，那些是别的会话的
+              // 副本，没有正文也无从归属：恢复时直接丢弃，避免升级后串胶囊。
+              _isListAliasKey(key) ||
               title == null ||
               title.trim().isEmpty ||
               _attachedInstructions.containsKey(key)) {
@@ -202,8 +226,25 @@ class ComposerDraftService extends ChangeNotifier {
     );
     if (keys.isEmpty) return;
     final now = DateTime.now();
+    if (_isListAliasKey(key)) {
+      // channelId 还没解析出来：这枚胶囊归当前会话，等 [migrate] 带到频道。
+      _unassignedPillKeys.add(key);
+    } else {
+      _unassignedPillKeys.remove(key);
+    }
     for (final k in keys) {
-      _attachedInstructions[k] = instruction;
+      // 别名上「未落频道」的胶囊属于另一条会话，当前的挂 / 删 / 改不能碰。
+      if (_foreignUnassignedPill(k, key)) continue;
+      // 胶囊只属于这条会话（channel id）。列表别名只记时间戳让会话列表
+      // 把未发送草稿排前，绝不存胶囊副本：否则切 session 时别名上的副本
+      // 会被误当成「新草稿」灌进另一条会话的输入框。
+      if (k != key && _isListAliasKey(k)) {
+        // 同时清掉旧版本可能残留在别名上的胶囊。
+        _attachedInstructions.remove(k);
+        _unassignedPillKeys.remove(k);
+      } else {
+        _attachedInstructions[k] = instruction;
+      }
       _updatedAt[k] = now;
     }
     if (notify) notifyListeners();
@@ -224,7 +265,9 @@ class ComposerDraftService extends ChangeNotifier {
     );
     if (keys.isEmpty) return;
     for (final k in keys) {
+      if (_foreignUnassignedPill(k, key)) continue;
       _attachedInstructions.remove(k);
+      _unassignedPillKeys.remove(k);
       if (_drafts[k]?.isEmpty ?? true) _updatedAt.remove(k);
     }
     if (notify) notifyListeners();
@@ -247,6 +290,8 @@ class ComposerDraftService extends ChangeNotifier {
     if (keys.isEmpty) return;
     var changed = false;
     for (final k in keys) {
+      // 别把当前会话的变量写进另一条会话尚未落频道的胶囊。
+      if (_foreignUnassignedPill(k, key)) continue;
       final attached = _attachedInstructions[k];
       if (attached == null) continue;
       _attachedInstructions[k] = attached.copyWith(
@@ -273,7 +318,7 @@ class ComposerDraftService extends ChangeNotifier {
       groupFamilyId: groupFamilyId,
     );
     if (keys.isEmpty) return;
-    _removeKeys(keys);
+    _removeKeys(keys, primaryKey: key);
     if (notify) notifyListeners();
     _persistNow();
   }
@@ -294,26 +339,53 @@ class ComposerDraftService extends ChangeNotifier {
     return false;
   }
 
+  /// 丢掉列表别名上的胶囊与「未落频道」标记；别名只保留文本镜像与时间戳。
+  void _scrubAliasPill(String key) {
+    if (!_isListAliasKey(key)) return;
+    _attachedInstructions.remove(key);
+    _unassignedPillKeys.remove(key);
+  }
+
   /// Copies a draft from [fromKey] to [toKey] when the conversation identity
   /// resolves. Keeps [toKey]'s existing draft if both exist.
-  void migrate({required String fromKey, required String toKey}) {
+  ///
+  /// [carryPill] 只对「本页 channelId 刚解析出来」的迁移为 true；会话列表
+  /// 恢复草稿时会传 false，避免把另一条会话尚未落频道的胶囊抢过来。
+  void migrate({
+    required String fromKey,
+    required String toKey,
+    bool carryPill = true,
+  }) {
     if (fromKey.isEmpty || toKey.isEmpty || fromKey == toKey) return;
-    if (_isListAliasKey(fromKey) &&
-        listAliasMirrorsAnotherChannel(fromKey, channelId: toKey)) {
-      return;
-    }
+    final isAlias = _isListAliasKey(fromKey);
+    final textIsMirror = isAlias &&
+        listAliasMirrorsAnotherChannel(fromKey, channelId: toKey);
     final fromDraft = _drafts[fromKey];
     final fromAt = _updatedAt[fromKey];
-    final fromAttached = _attachedInstructions[fromKey];
-    if ((fromDraft == null || fromDraft.isEmpty) && fromAttached == null) {
+    // 别名上的胶囊只有「channelId 未解析时挂上的那一枚」归本次迁移；
+    // 其余（旧版本落盘的镜像、别的会话的副本）一律不搬。绝不按内容比对
+    // 猜归属：同一条公共指令可以同时挂在两条会话上。
+    final pillOwnedByFromKey = !isAlias ||
+        (carryPill && _unassignedPillKeys.contains(fromKey));
+    final fromAttached = pillOwnedByFromKey
+        ? _attachedInstructions[fromKey]
+        : null;
+    final hadAliasPill = isAlias && _attachedInstructions.containsKey(fromKey);
+    if (carryPill) _scrubAliasPill(fromKey);
+
+    // 文本是别的会话的镜像时只跳过文本，不能把本会话刚挂的胶囊一起丢掉。
+    final String? textToCopy =
+        (!textIsMirror && fromDraft != null && fromDraft.isNotEmpty)
+            ? fromDraft
+            : null;
+    if (textToCopy == null && fromAttached == null) {
+      if (hadAliasPill) _persistNow();
       return;
     }
 
     final existing = _drafts[toKey];
-    if ((existing == null || existing.isEmpty) &&
-        fromDraft != null &&
-        fromDraft.isNotEmpty) {
-      _drafts[toKey] = fromDraft;
+    if (textToCopy != null && (existing == null || existing.isEmpty)) {
+      _drafts[toKey] = textToCopy;
       if (fromAt != null) _updatedAt[toKey] = fromAt;
     }
     if (fromAttached != null && _attachedInstructions[toKey] == null) {
@@ -322,10 +394,11 @@ class ComposerDraftService extends ChangeNotifier {
     }
 
     // Drop only non-list keys (e.g. a temporary key). Keep aliases.
-    if (!_isListAliasKey(fromKey)) {
+    if (!isAlias) {
       _drafts.remove(fromKey);
       _updatedAt.remove(fromKey);
       _attachedInstructions.remove(fromKey);
+      _unassignedPillKeys.remove(fromKey);
     }
     _persistNow();
   }
@@ -360,11 +433,23 @@ class ComposerDraftService extends ChangeNotifier {
     };
   }
 
-  void _removeKeys(Set<String> keys) {
+  /// 别名上「未落频道」的胶囊属于另一条会话（channelId 还没解析）。
+  /// 当前会话的挂 / 删 / 改 / 清空都不能顺手把它擦掉或改掉。
+  bool _foreignUnassignedPill(String k, String primaryKey) =>
+      k != primaryKey &&
+      _isListAliasKey(k) &&
+      _unassignedPillKeys.contains(k);
+
+  void _removeKeys(Set<String> keys, {String? primaryKey}) {
     for (final k in keys) {
       _drafts.remove(k);
+      // 另一条会话未落频道的胶囊还在别名上：文本清掉，胶囊与时间戳留着。
+      if (primaryKey != null && _foreignUnassignedPill(k, primaryKey)) {
+        continue;
+      }
       _updatedAt.remove(k);
       _attachedInstructions.remove(k);
+      _unassignedPillKeys.remove(k);
     }
   }
 
@@ -411,6 +496,7 @@ class ComposerDraftService extends ChangeNotifier {
             for (final e in _attachedInstructions.entries)
               e.key: e.value.toJson(),
           },
+          'unassigned_pill_keys': _unassignedPillKeys.toList(),
           'updatedAt': {
             for (final e in _updatedAt.entries)
               e.key: e.value.toIso8601String(),

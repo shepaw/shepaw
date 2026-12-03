@@ -731,6 +731,115 @@ void main() {
     expect(state.debugInstructionCacheRevision, isNot(-1));
   });
 
+  testWidgets(
+      'chat instruction chip opens instantly even while the Hub list hangs',
+      (tester) async {
+    // 坏网络：`instructions.list` 迟迟不回包（真实客户端最长 30s 超时）。
+    // 点开下拉必须只吃本地 SQLite 快照，不能等任何 Command Bus 调用。
+    final listGate = Completer<Map<String, dynamic>>();
+    InstructionSetService.debugCommandAvailableOverride = () async => true;
+    InstructionSetService.debugCommandCallOverride = (command, args) async {
+      if (command == 'instructions.list') return listGate.future;
+      return <String, dynamic>{'ok': true};
+    };
+
+    final db = LocalDatabaseService();
+    await tester.runAsync(() => db.upsertInstructionSet(
+          const InstructionSet(
+            id: 'hub-local-cached',
+            name: '本地缓存指令',
+            content: '正文',
+            ownerAgentId: '',
+            cached: true,
+            hubId: 'hub-local-cached',
+            createdAt: 1,
+            updatedAt: 2,
+          ).toRow(),
+        ));
+
+    tester.view.physicalSize = const Size(1200 * 2, 900 * 2);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    final controller = TextEditingController();
+    final focus = FocusNode();
+    addTearDown(controller.dispose);
+    addTearDown(focus.dispose);
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: Scaffold(
+            body: ChatInputArea(
+              messageController: controller,
+              textFieldFocusNode: focus,
+              isLoading: false,
+              isGroupMode: false,
+              agentId: 'agent-weekly',
+              pendingAttachments: const [],
+              groupAgents: const [],
+              audioRecordingService: AudioRecordingService(),
+              isRecording: false,
+              isCancelZone: false,
+              onSend: () {},
+              onToggleAttachmentPanel: () {},
+              showAttachmentPanel: false,
+              onPickFile: () {},
+              onPickFromStorageBag: () {},
+              onRemoveAttachment: (_) {},
+              onCreateInstruction: () {},
+              onManageInstructions: () {},
+              slashCommands: const [],
+            ),
+          ),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pump();
+    final state = tester.state<ChatInputAreaState>(find.byType(ChatInputArea));
+    // 等本地快照落地（纯 SQLite 读，不涉及上面的挂起请求）。
+    await tester.runAsync(() async {
+      for (var attempt = 0; attempt < 20; attempt++) {
+        await state.debugInstructionPrime;
+        if (state.debugLocalInstructionSummaries.isNotEmpty) break;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    });
+    await tester.pump();
+    expect(
+      state.debugLocalInstructionSummaries.any((i) => i.name == '本地缓存指令'),
+      isTrue,
+    );
+    expect(listGate.isCompleted, isFalse);
+
+    await tester.tap(find.text('指令集'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('新增指令'), findsOneWidget);
+    expect(find.text('本地缓存指令'), findsOneWidget);
+    // 菜单已经出现，而 Hub 的 list 仍然挂着 —— 证明点按路径零网络等待。
+    expect(listGate.isCompleted, isFalse);
+
+    // 收尾：放行后台请求，避免把挂起的 future 留给 tearDown。
+    if (!listGate.isCompleted) {
+      listGate.complete(<String, dynamic>{
+        'ok': true,
+        'instructions': <Map<String, dynamic>>[
+          hubSummary(
+            id: 'hub-local-cached',
+            name: '本地缓存指令',
+            preview: '正文',
+          ),
+        ],
+        'tombstones': <String>[],
+      });
+    }
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)));
+  });
+
   testWidgets('R4-3 legacy editor autosave after reconnect keeps the typed body',
       (tester) async {
     final service = InstructionSetService.instance;

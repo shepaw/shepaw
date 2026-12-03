@@ -287,6 +287,45 @@ class InstructionSetService extends ChangeNotifier {
         includeContent: false,
       );
 
+  /// 纯本地 SQLite 读缓存的摘要：不碰 Command Bus，也不读 Pouch。
+  ///
+  /// 给聊天输入框下拉做「零网络等待」的首帧菜单。Hub 在线时权威名单仍由
+  /// [listSummaries] 在后台刷新；坏网络 / 冷启动时 `instructions.list` 可能
+  /// 要等满 30s 超时，点开菜单绝不能陪着一起等。合并口径与 [_listOffline]
+  /// 一致（cached 打底、离线新写按 id 覆盖、tombstone 剔除），只是不读
+  /// Pouch 兼容镜像，也不播种内置指令。
+  Future<List<InstructionSet>> cachedSummaries({
+    String? viewerAgentId,
+    bool publicOnly = false,
+  }) async {
+    final rows = await _db.queryAllInstructionSets();
+    final byId = <String, InstructionSet>{};
+    for (final row in rows) {
+      if (row.cached && !row.pendingDelete) byId[row.id] = row;
+    }
+    for (final row in rows) {
+      if (!row.cached && !row.pendingDelete) byId[row.id] = row;
+    }
+    final tombstones = <String>{
+      for (final row in rows)
+        if (row.pendingDelete) ...<String>[
+          row.id,
+          if (row.hubId.isNotEmpty) row.hubId,
+        ],
+    };
+    for (final id in tombstones) {
+      byId.remove(id);
+    }
+    return _stripContent(
+      _filter(
+        byId.values.toList(),
+        viewerAgentId: viewerAgentId,
+        publicOnly: publicOnly,
+      ),
+      includeContent: false,
+    );
+  }
+
   List<InstructionSet> _filter(
     List<InstructionSet> items, {
     String? ownerAgentId,

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shepaw/models/instruction_message.dart';
@@ -168,6 +170,214 @@ void main() {
     expect(service.hasDraft('ch-1'), isFalse);
   });
 
+  /// 旧版本会把胶囊同时写到频道 key 与列表别名，模拟已落盘的历史数据。
+  Future<ComposerDraftService> restoredLegacyAliasPill() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const pill = AttachedInstruction(
+      id: 'i-jade',
+      name: '玉简整理',
+      contentSnapshot: '整理玉简',
+    );
+    SharedPreferences.setMockInitialValues({
+      'composer_drafts_v1': jsonEncode({
+        'attached_instructions': {
+          'ch-1': pill.toJson(),
+          ComposerDraftService.agentListKey('a1'): pill.toJson(),
+          ComposerDraftService.groupListKey('g1'): pill.toJson(),
+        },
+      }),
+    });
+    final service = ComposerDraftService();
+    await service.restoreFromDisk();
+    return service;
+  }
+
+  test('attached instruction is channel-scoped: alias only keeps a timestamp',
+      () {
+    final service = ComposerDraftService();
+    const pill = AttachedInstruction(
+      id: 'i-jade',
+      name: '玉简整理',
+      contentSnapshot: '整理玉简',
+    );
+    // 从会话 ch-1 挂胶囊：只有 channel key 有胶囊，列表别名只记时间戳。
+    service.attachInstruction('ch-1', pill, agentId: 'a1', groupFamilyId: 'g1');
+    final alias = ComposerDraftService.agentListKey('a1');
+    expect(service.attachedInstruction('ch-1'), isNotNull);
+    expect(service.attachedInstruction(alias), isNull);
+    expect(service.attachedInstruction(ComposerDraftService.groupListKey('g1')),
+        isNull);
+    expect(service.draftUpdatedAt(alias), isNotNull);
+
+    // 切到 ch-2：别名上已经没有胶囊可串。
+    service.migrate(fromKey: alias, toKey: 'ch-2');
+    expect(service.attachedInstruction('ch-1'), isNotNull);
+    expect(service.attachedInstruction('ch-2'), isNull);
+
+    // 同一 agent 下再切一条会话，仍然干净。
+    service.migrate(fromKey: alias, toKey: 'ch-3');
+    expect(service.attachedInstruction('ch-3'), isNull);
+
+    // 胶囊变量改动也只落在当前会话。
+    service.updateInstructionVariables('ch-1', {'目标': '本周'}, agentId: 'a1');
+    service.migrate(fromKey: alias, toKey: 'ch-4');
+    expect(service.attachedInstruction('ch-4'), isNull);
+    expect(service.attachedInstruction(alias), isNull);
+  });
+
+  test('restored legacy list-alias pills are dropped, not carried to ch-2',
+      () async {
+    final service = await restoredLegacyAliasPill();
+    final alias = ComposerDraftService.agentListKey('a1');
+    expect(service.attachedInstruction('ch-1'), isNotNull);
+    // 旧盘里别名上的胶囊全是别的会话的镜像，恢复时直接丢掉。
+    expect(service.attachedInstruction(alias), isNull);
+    expect(service.attachedInstruction(ComposerDraftService.groupListKey('g1')),
+        isNull);
+    service.migrate(fromKey: alias, toKey: 'ch-2');
+    expect(service.attachedInstruction('ch-2'), isNull);
+  });
+
+  test('a pill picked before channel resolution survives an identical pill '
+      'in another session', () {
+    final service = ComposerDraftService();
+    const pill = AttachedInstruction(
+      id: 'i-jade',
+      name: '玉简整理',
+      contentSnapshot: '整理玉简',
+    );
+    final alias = ComposerDraftService.agentListKey('a1');
+    // 另一条会话已经挂了同一条公共指令。
+    service.attachInstruction('ch-1', pill, agentId: 'a1');
+    // 新会话 channelId 还没解析：胶囊挂在 agent 别名主 key 上。
+    service.attachInstruction(alias, pill, agentId: 'a1');
+    service.migrate(fromKey: alias, toKey: 'ch-2');
+    // 绝不能靠「内容一样」判定成镜像而把用户刚挂的胶囊丢掉。
+    expect(service.attachedInstruction('ch-1'), isNotNull);
+    expect(service.attachedInstruction('ch-2'), isNotNull);
+    expect(service.attachedInstruction(alias), isNull);
+  });
+
+  test('channel operations do not touch another session\'s unassigned pill', () {
+    final service = ComposerDraftService();
+    final alias = ComposerDraftService.agentListKey('a1');
+    const pending = AttachedInstruction(
+      id: 'i-pending',
+      name: '未落频道',
+      contentSnapshot: '待办',
+    );
+    const other = AttachedInstruction(
+      id: 'i-other',
+      name: '另一条会话',
+      contentSnapshot: '周报',
+    );
+    service.attachInstruction(alias, pending, agentId: 'a1');
+    // 同一 agent 的 ch-1 里挂 / 改 / 删 / 清空，都不能动上面那枚胶囊。
+    service.attachInstruction('ch-1', other, agentId: 'a1');
+    expect(service.attachedInstruction(alias)?.name, '未落频道');
+    service.updateInstructionVariables('ch-1', {'目标': '本周'}, agentId: 'a1');
+    expect(service.attachedInstruction(alias)?.variables, isEmpty);
+    service.removeAttachedInstruction('ch-1', agentId: 'a1');
+    expect(service.attachedInstruction(alias)?.name, '未落频道');
+    service.clearDraft('ch-1', agentId: 'a1');
+    expect(service.attachedInstruction(alias)?.name, '未落频道');
+
+    // 原会话频道解析后，胶囊仍然能落到自己的频道。
+    service.migrate(fromKey: alias, toKey: 'ch-2');
+    expect(service.attachedInstruction('ch-2')?.name, '未落频道');
+    expect(service.attachedInstruction(alias), isNull);
+  });
+
+  test('restore-style migrate never steals another session\'s pill', () {
+    final service = ComposerDraftService();
+    final alias = ComposerDraftService.agentListKey('a1');
+    const pending = AttachedInstruction(
+      id: 'i-pending',
+      name: '未落频道',
+      contentSnapshot: '待办',
+    );
+    service.attachInstruction(alias, pending, agentId: 'a1');
+    service.setDraft(alias, '补充说明');
+    // 会话列表恢复草稿：只搬文本，胶囊留在原会话。
+    service.migrate(fromKey: alias, toKey: 'ch-1', carryPill: false);
+    expect(service.getDraft('ch-1'), '补充说明');
+    expect(service.attachedInstruction('ch-1'), isNull);
+    expect(service.attachedInstruction(alias)?.name, '未落频道');
+    // 原会话频道解析后照样能带走自己的胶囊。
+    service.migrate(fromKey: alias, toKey: 'ch-2');
+    expect(service.attachedInstruction('ch-2')?.name, '未落频道');
+  });
+
+  test('unassigned pill survives restoreFromDisk and then migrates', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({});
+    final alias = ComposerDraftService.agentListKey('a1');
+    final service = ComposerDraftService();
+    service.attachInstruction(
+      alias,
+      const AttachedInstruction(
+        id: 'i-jade',
+        name: '玉简整理',
+        contentSnapshot: '整理玉简',
+      ),
+      agentId: 'a1',
+    );
+    await service.flush();
+
+    final restored = ComposerDraftService();
+    await restored.restoreFromDisk();
+    expect(restored.attachedInstruction(alias)?.name, '玉简整理');
+    restored.migrate(fromKey: alias, toKey: 'ch-1');
+    expect(restored.attachedInstruction('ch-1')?.name, '玉简整理');
+    expect(restored.attachedInstruction(alias), isNull);
+  });
+
+  test('attached instruction on an unresolved agent key still migrates', () {
+    final service = ComposerDraftService();
+    final alias = ComposerDraftService.agentListKey('a1');
+    const pill = AttachedInstruction(
+      id: 'i-jade',
+      name: '玉简整理',
+      contentSnapshot: '整理玉简',
+    );
+    // channelId 还没解析出来时，agent: 别名本身就是主草稿 key。
+    service.attachInstruction(alias, pill, agentId: 'a1');
+    service.migrate(fromKey: alias, toKey: 'ch-1');
+    expect(service.attachedInstruction('ch-1'), isNotNull);
+    expect(service.attachedInstruction(alias), isNull);
+
+    // 落地之后别名不再有胶囊：再切一条会话不能复制过去。
+    service.migrate(fromKey: alias, toKey: 'ch-2');
+    expect(service.attachedInstruction('ch-2'), isNull);
+  });
+
+  test('migrating an alias still carries fresh draft text without a pill',
+      () async {
+    final service = await restoredLegacyAliasPill();
+    final alias = ComposerDraftService.agentListKey('a1');
+    // 用户在「还没有频道 id」的新会话里敲了字：文本落在 agent 别名主 key。
+    service.setDraft(alias, '新会话补充说明');
+    service.migrate(fromKey: alias, toKey: 'ch-2');
+    expect(service.getDraft('ch-2'), '新会话补充说明');
+    // 旧盘里的别名胶囊已被丢弃，不能把新会话的文本一起挡掉。
+    expect(service.attachedInstruction('ch-2'), isNull);
+  });
+
+  test('clearing a pill on its channel leaves no alias copy behind', () {
+    final service = ComposerDraftService();
+    final alias = ComposerDraftService.agentListKey('a1');
+    service.attachInstruction(
+      'ch-1',
+      const AttachedInstruction(id: 'i-1', name: '周报', contentSnapshot: '正文'),
+      agentId: 'a1',
+    );
+    // 全局搜索进来的会话 agentId 可能为空：clearDraft 只拿到频道 key。
+    service.clearDraft('ch-1');
+    expect(service.attachedInstruction(alias), isNull);
+    service.migrate(fromKey: alias, toKey: 'ch-2');
+    expect(service.attachedInstruction('ch-2'), isNull);
+  });
+
   test('instruction variables can be updated without losing draft text', () {
     final service = ComposerDraftService();
     final pill = AttachedInstruction(
@@ -194,16 +404,18 @@ void main() {
     TestWidgetsFlutterBinding.ensureInitialized();
     SharedPreferences.setMockInitialValues({
       'composer_drafts_v1': '''
-{"drafts":{"agent:a1":"旧草稿"},"instructions":{"agent:a1":"沉淀指令"},"updatedAt":{"agent:a1":"2026-07-12T12:00:00.000Z"}}
+{"drafts":{"ch-1":"旧草稿"},"instructions":{"ch-1":"沉淀指令","agent:a1":"旧镜像"},"updatedAt":{"ch-1":"2026-07-12T12:00:00.000Z"}}
 ''',
     });
 
     final service = ComposerDraftService();
     await service.restoreFromDisk();
-    expect(service.draftText('agent:a1'), '旧草稿');
-    final pill = service.attachedInstruction('agent:a1');
+    expect(service.draftText('ch-1'), '旧草稿');
+    final pill = service.attachedInstruction('ch-1');
     expect(pill?.name, '沉淀指令');
     expect(pill?.legacy, isTrue);
+    // 旧版镜像到列表别名的标题不能复活成胶囊，否则升级后会串到别的会话。
+    expect(service.attachedInstruction('agent:a1'), isNull);
 
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString('composer_drafts_v1')!;
