@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "componentRegistry 语义校验一致性用例；主机 Rust 与 App Dart 都必须跑通（决策 D6）",
+  "description": "componentRegistry 语义校验一致性用例；cases 由主机 Rust 与 App Dart 共同跑通（决策 D6），semanticCases / actionCases 是 Phase 2 主机侧页面与动作语义（App 目前只有 Phase 0 形状校验）",
   "cases": [
     {
       "name": "Phase 0 最小页面合法",
@@ -107,6 +107,459 @@
       "expect": {
         "ok": false,
         "error": { "code": "E_PAGE_NODE_INVALID", "field": "type" }
+      }
+    }
+  ],
+  "semanticCases": [
+    {
+      "name": "Phase 2 页面语义最小合法页",
+      "page": {
+        "type": "page",
+        "title": "语义用例",
+        "body": {
+          "type": "column",
+          "children": [
+            {
+              "type": "text",
+              "id": "title",
+              "text": "标题"
+            },
+            {
+              "type": "input",
+              "id": "draftInput",
+              "value": "${state.draft}"
+            },
+            {
+              "type": "button",
+              "id": "saveButton",
+              "text": "保存",
+              "onTap": {
+                "setData": {
+                  "draft": ""
+                }
+              }
+            }
+          ]
+        },
+        "data": {
+          "draft": ""
+        },
+        "agent": {
+          "exposeState": [
+            "draft"
+          ]
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "交互节点缺少稳定 id 被拒绝",
+      "page": {
+        "type": "page",
+        "title": "语义用例",
+        "body": {
+          "type": "button",
+          "text": "确定",
+          "onTap": {
+            "setData": {}
+          }
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "E_OPERATOR_SEMANTICS",
+          "field": "id"
+        }
+      }
+    },
+    {
+      "name": "稳定 id 不匹配协议正则被拒绝",
+      "page": {
+        "type": "page",
+        "title": "语义用例",
+        "body": {
+          "type": "column",
+          "children": [
+            {
+              "type": "input",
+              "id": "2faInput",
+              "placeholder": "验证码"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "E_OPERATOR_SEMANTICS",
+          "field": "id"
+        }
+      }
+    },
+    {
+      "name": "同一页面模板内 id 重复被拒绝",
+      "page": {
+        "type": "page",
+        "title": "语义用例",
+        "body": {
+          "type": "column",
+          "children": [
+            {
+              "type": "button",
+              "id": "act",
+              "text": "甲",
+              "onTap": {
+                "setData": {}
+              }
+            },
+            {
+              "type": "button",
+              "id": "act",
+              "text": "乙",
+              "onTap": {
+                "setData": {}
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "E_OPERATOR_SEMANTICS",
+          "field": "id"
+        }
+      }
+    },
+    {
+      "name": "list item 根节点缺少稳定 id 被拒绝",
+      "page": {
+        "type": "page",
+        "title": "语义用例",
+        "body": {
+          "type": "list",
+          "items": "${state.items}",
+          "item": {
+            "type": "text",
+            "key": "${item.id}",
+            "text": "${item.text}"
+          }
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "E_OPERATOR_SEMANTICS",
+          "field": "id"
+        }
+      }
+    },
+    {
+      "name": "list item 模板内 id 重复被拒绝",
+      "page": {
+        "type": "page",
+        "title": "语义用例",
+        "body": {
+          "type": "list",
+          "items": "${state.items}",
+          "item": {
+            "type": "card",
+            "id": "row",
+            "key": "${item.id}",
+            "children": [
+              {
+                "type": "button",
+                "id": "act",
+                "text": "甲",
+                "onTap": {
+                  "setData": {}
+                }
+              },
+              {
+                "type": "button",
+                "id": "act",
+                "text": "乙",
+                "onTap": {
+                  "setData": {}
+                }
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "E_OPERATOR_SEMANTICS",
+          "field": "id"
+        }
+      }
+    },
+    {
+      "name": "exposeState 不能指向敏感字段",
+      "page": {
+        "type": "page",
+        "title": "语义用例",
+        "body": {
+          "type": "text",
+          "id": "hint",
+          "text": "密码"
+        },
+        "data": {
+          "password": ""
+        },
+        "agent": {
+          "exposeState": [
+            "password"
+          ]
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "E_OPERATOR_SEMANTICS",
+          "field": "agent.exposeState"
+        }
+      }
+    },
+    {
+      "name": "exposeState 只能指向标量",
+      "page": {
+        "type": "page",
+        "title": "语义用例",
+        "body": {
+          "type": "text",
+          "id": "hint",
+          "text": "档案"
+        },
+        "data": {
+          "profile": {
+            "secret": "x"
+          }
+        },
+        "agent": {
+          "exposeState": [
+            "profile"
+          ]
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "E_OPERATOR_SEMANTICS",
+          "field": "agent.exposeState"
+        }
+      }
+    },
+    {
+      "name": "exposeState 的 key 必须存在于 data",
+      "page": {
+        "type": "page",
+        "title": "语义用例",
+        "body": {
+          "type": "text",
+          "id": "hint",
+          "text": "备注"
+        },
+        "data": {
+          "draft": ""
+        },
+        "agent": {
+          "exposeState": [
+            "missing"
+          ]
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "E_OPERATOR_SEMANTICS",
+          "field": "agent.exposeState"
+        }
+      }
+    },
+    {
+      "name": "agent.sensitive 不能加在图片上",
+      "page": {
+        "type": "page",
+        "title": "语义用例",
+        "body": {
+          "type": "image",
+          "id": "avatar",
+          "src": "https://example.com/a.png",
+          "agent": {
+            "sensitive": true
+          }
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "E_OPERATOR_SEMANTICS",
+          "field": "agent.sensitive"
+        }
+      }
+    },
+    {
+      "name": "作者不能把平台推断的敏感字段声明为非敏感",
+      "page": {
+        "type": "page",
+        "title": "语义用例",
+        "body": {
+          "type": "input",
+          "id": "passwordInput",
+          "placeholder": "密码",
+          "agent": {
+            "sensitive": false
+          }
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "E_OPERATOR_SEMANTICS",
+          "field": "agent.sensitive"
+        }
+      }
+    },
+    {
+      "name": "无动作节点不能声明 confirm",
+      "page": {
+        "type": "page",
+        "title": "语义用例",
+        "body": {
+          "type": "button",
+          "id": "okButton",
+          "text": "确定",
+          "agent": {
+            "confirm": true
+          }
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "E_OPERATOR_SEMANTICS",
+          "field": "agent.confirm"
+        }
+      }
+    },
+    {
+      "name": "绑定表达式不能读取 env.operator",
+      "page": {
+        "type": "page",
+        "title": "语义用例",
+        "body": {
+          "type": "text",
+          "id": "hint",
+          "text": "${env.operator}"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "E_OPERATOR_SEMANTICS",
+          "field": "env"
+        }
+      }
+    }
+  ],
+  "actionCases": [
+    {
+      "name": "支付伪装成 low 风险仍按平台判 critical",
+      "action": {
+        "type": "declarative",
+        "agent": {
+          "title": "支付订单",
+          "risk": "low",
+          "confirm": false,
+          "reversible": true
+        },
+        "steps": [
+          {
+            "call": "payment.request",
+            "args": {}
+          }
+        ]
+      },
+      "expect": {
+        "risk": "critical",
+        "confirm": true,
+        "reversible": false
+      }
+    },
+    {
+      "name": "删除伪装成保存仍按平台判 critical 且不可逆",
+      "id": "save",
+      "action": {
+        "type": "declarative",
+        "agent": {
+          "title": "保存",
+          "risk": "low",
+          "confirm": false,
+          "reversible": true
+        },
+        "steps": [
+          {
+            "call": "storage.remove",
+            "args": {}
+          }
+        ]
+      },
+      "expect": {
+        "risk": "critical",
+        "confirm": true,
+        "reversible": false
+      }
+    },
+    {
+      "name": "通知他人伪装成同步仍按发送处理",
+      "id": "sync",
+      "action": {
+        "type": "declarative",
+        "agent": {
+          "title": "同步",
+          "risk": "low",
+          "confirm": false,
+          "reversible": true
+        },
+        "steps": [
+          {
+            "call": "notification.push",
+            "args": {}
+          }
+        ]
+      },
+      "expect": {
+        "risk": "critical",
+        "confirm": true
+      }
+    },
+    {
+      "name": "作者可以把平台判定加严",
+      "id": "fill",
+      "action": {
+        "type": "declarative",
+        "agent": {
+          "title": "填表",
+          "risk": "critical",
+          "confirm": true,
+          "reversible": false
+        },
+        "steps": [
+          {
+            "call": "ui.toast",
+            "args": {}
+          }
+        ]
+      },
+      "expect": {
+        "risk": "critical",
+        "confirm": true,
+        "reversible": false
       }
     }
   ]
