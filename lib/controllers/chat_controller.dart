@@ -42,7 +42,6 @@ import '../peer/pouch_turn_relay.dart';
 import '../peer/services/hub_event_client.dart';
 import '../peer/services/peer_agent_client_service.dart';
 import '../peer/services/peer_turn_recovery.dart';
-import '../peer/services/peer_storage_service.dart';
 import '../peer/services/peer_connection_manager.dart';
 import '../peer/services/session_runtime_mirror.dart';
 import '../storage/store_uri_reader.dart';
@@ -50,7 +49,6 @@ import '../peer/services/peer_connection.dart'
     show PeerConnectionEvent, PeerConnectionEventType;
 import '../peer/services/peer_inflight_turn.dart' show bareMessageId;
 import '../peer/peer_approval_selection.dart';
-import '../peer/peer_agent_channel.dart' show isPeerAgentChannel;
 import '../peer/peer_approval_payload.dart';
 import '../peer/models/card_status.dart';
 import '../peer/interaction_card_close.dart' show metadataMarkingFormDeferred;
@@ -74,7 +72,6 @@ import 'chat_message_reconciler.dart';
 import 'chat_send_planner.dart';
 import 'dm_send_turn_planner.dart';
 import 'group_interaction_planner.dart';
-import 'peer_device_label_resolver.dart';
 import 'chat_load_channel_planner.dart';
 import 'streaming_action_confirmation.dart';
 import 'inbound_file_message_parser.dart';
@@ -549,11 +546,6 @@ abstract class _ChatControllerBase extends ChangeNotifier
   // ---- Mutable agent info ----
   String? agentName;
   String? agentAvatar;
-
-  /// 当前会话来源设备标签。仅当本机作为 host、当前会话是某配对设备的入站会话
-  /// （channelId 形如 `peer__{peerId}__{agentId}`）时为非空，用于在聊天界面标题
-  /// 上标注「来自哪个设备」，避免多设备会话名过长被省略时分不清。
-  String? sourceDeviceLabel;
 
   // ---- Group mode state ----
   bool isGroupMode = false;

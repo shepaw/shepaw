@@ -18,10 +18,6 @@ class ChatDMAppBarTitle extends StatelessWidget {
   final VoidCallback? onAvatarTap;
   final VoidCallback? onStopGenerating;
 
-  /// 来源设备标签。非空时表示当前会话是某配对设备的入站会话，会在标题旁显示
-  /// 一个「来自 设备名」徽标，方便多设备场景下区分。
-  final String? sourceDeviceLabel;
-
   /// 当前单聊 Agent，用于标题旁展示事件监听徽标。
   final String? agentId;
 
@@ -37,7 +33,6 @@ class ChatDMAppBarTitle extends StatelessWidget {
     required this.isAgentOnline,
     this.onAvatarTap,
     this.onStopGenerating,
-    this.sourceDeviceLabel,
     this.agentId,
     this.syncingRemote = false,
   });
@@ -95,11 +90,6 @@ class ChatDMAppBarTitle extends StatelessWidget {
             children: [
               _ChatAppBarNameRow(
                 name: displayName ?? l10n.chat_agentFallbackName,
-                badge:
-                    sourceDeviceLabel != null && sourceDeviceLabel!.isNotEmpty
-                        ? _SourceDeviceBadge(label: sourceDeviceLabel!)
-                        : null,
-                badgeMaxWidth: metrics.badgeMaxWidth,
                 style: metrics.nameStyle,
               ),
               SizedBox(height: metrics.subtitleGap),
@@ -200,7 +190,6 @@ class ChatGroupAppBarTitle extends StatelessWidget {
             children: [
               _ChatAppBarNameRow(
                 name: groupName,
-                badgeMaxWidth: metrics.badgeMaxWidth,
                 style: metrics.nameStyle,
               ),
               SizedBox(height: metrics.subtitleGap),
@@ -244,7 +233,6 @@ class _ChatAppBarMetrics {
   final double groupIconSize;
   final double gap;
   final double subtitleGap;
-  final double badgeMaxWidth;
   final TextStyle nameStyle;
 
   const _ChatAppBarMetrics({
@@ -254,7 +242,6 @@ class _ChatAppBarMetrics {
     required this.groupIconSize,
     required this.gap,
     required this.subtitleGap,
-    required this.badgeMaxWidth,
     required this.nameStyle,
   });
 
@@ -267,7 +254,6 @@ class _ChatAppBarMetrics {
         groupIconSize: 20,
         gap: 12,
         subtitleGap: 2,
-        badgeMaxWidth: 140,
         nameStyle: TextStyle(
           fontSize: 16,
           fontWeight: FontWeight.w600,
@@ -282,7 +268,6 @@ class _ChatAppBarMetrics {
       groupIconSize: 18,
       gap: 8,
       subtitleGap: 2,
-      badgeMaxWidth: 96,
       nameStyle: TextStyle(
         fontSize: 16,
         fontWeight: FontWeight.w600,
@@ -362,37 +347,20 @@ class _ChatAppBarAvatar extends StatelessWidget {
 
 class _ChatAppBarNameRow extends StatelessWidget {
   final String name;
-  final Widget? badge;
-  final double badgeMaxWidth;
   final TextStyle style;
 
   const _ChatAppBarNameRow({
     required this.name,
     required this.style,
-    required this.badgeMaxWidth,
-    this.badge,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Flexible(
-          child: Text(
-            name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: style,
-          ),
-        ),
-        if (badge != null) ...[
-          const SizedBox(width: 6),
-          ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: badgeMaxWidth),
-            child: badge!,
-          ),
-        ],
-      ],
+    return Text(
+      name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style,
     );
   }
 }
@@ -534,43 +502,6 @@ class _SyncingMeta extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _SourceDeviceBadge extends StatelessWidget {
-  final String label;
-
-  const _SourceDeviceBadge({required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    final color = Theme.of(context).primaryColor;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.devices_outlined, size: 12, color: color),
-          const SizedBox(width: 3),
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11,
-                color: color,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

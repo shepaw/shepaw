@@ -325,9 +325,9 @@ class _JadeSlipDispatchDialogState extends State<_JadeSlipDispatchDialog> {
     }
   }
 
-  Future<void> _pickAgent() async {
+  Future<void> _pickAgent(BuildContext anchor) async {
     final picked = await showJadeSlipAgentPicker(
-      context,
+      anchor,
       agents: widget.agents,
       currentAgentId: _agentId,
     );
@@ -415,7 +415,7 @@ class _JadeSlipDispatchDialogState extends State<_JadeSlipDispatchDialog> {
               ],
               _label(l10n.jadeSlip_handOffAgent, theme, scheme),
               const SizedBox(height: 6),
-              _agentRow(agent, l10n, theme, scheme),
+              _agentRow(agent, theme, scheme),
               const SizedBox(height: 16),
               _label(l10n.jadeSlip_handOffScope, theme, scheme),
               const SizedBox(height: 6),
@@ -514,31 +514,36 @@ class _JadeSlipDispatchDialogState extends State<_JadeSlipDispatchDialog> {
 
   Widget _agentRow(
     ({String id, String name, String avatar}) agent,
-    AppLocalizations l10n,
     ThemeData theme,
     ColorScheme scheme,
   ) {
     final hasAgent = agent.id.isNotEmpty;
-    return Row(
-      children: [
-        AgentListAvatar(avatar: agent.avatar, name: agent.name, size: 32),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            agent.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodyLarge?.copyWith(
-              fontWeight: FontWeight.w500,
-              color: hasAgent ? scheme.onSurface : scheme.onSurfaceVariant,
-            ),
+    return Builder(
+      builder: (anchor) => InkWell(
+        onTap: () => unawaited(_pickAgent(anchor)),
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          child: Row(
+            children: [
+              AgentListAvatar(avatar: agent.avatar, name: agent.name, size: 32),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  agent.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    fontWeight: FontWeight.w500,
+                    color: hasAgent ? scheme.onSurface : scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              Icon(Icons.expand_more, size: 18, color: scheme.onSurfaceVariant),
+            ],
           ),
         ),
-        TextButton(
-          onPressed: () => unawaited(_pickAgent()),
-          child: Text(l10n.common_modify),
-        ),
-      ],
+      ),
     );
   }
 

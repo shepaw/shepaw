@@ -31,7 +31,6 @@ class OuterStructuralSnapshot {
   final bool isViewingGroupBoundMemberSession;
   final bool isViewingSheBoundSession;
   final String? sourceGroupName;
-  final String? sourceDeviceLabel;
   final bool hasReplyingTo;
   final String? highlightedMessageId;
   final int queueLength;
@@ -62,7 +61,6 @@ class OuterStructuralSnapshot {
     required this.isViewingGroupBoundMemberSession,
     required this.isViewingSheBoundSession,
     required this.sourceGroupName,
-    required this.sourceDeviceLabel,
     required this.hasReplyingTo,
     required this.highlightedMessageId,
     required this.queueLength,
@@ -91,7 +89,6 @@ class OuterStructuralSnapshot {
       isViewingGroupBoundMemberSession: c.isViewingGroupBoundMemberSession,
       isViewingSheBoundSession: c.isViewingSheBoundSession,
       sourceGroupName: c.sourceGroupName,
-      sourceDeviceLabel: c.sourceDeviceLabel,
       hasReplyingTo: c.replyingToMessage != null,
       highlightedMessageId: c.highlightedMessageId,
       queueLength: c.messageQueue.length,
@@ -124,7 +121,6 @@ class OuterStructuralSnapshot {
             isViewingGroupBoundMemberSession &&
         other.isViewingSheBoundSession == isViewingSheBoundSession &&
         other.sourceGroupName == sourceGroupName &&
-        other.sourceDeviceLabel == sourceDeviceLabel &&
         other.hasReplyingTo == hasReplyingTo &&
         other.highlightedMessageId == highlightedMessageId &&
         other.queueLength == queueLength &&
@@ -153,7 +149,6 @@ class OuterStructuralSnapshot {
         isViewingGroupBoundMemberSession,
         isViewingSheBoundSession,
         sourceGroupName,
-        sourceDeviceLabel,
         hasReplyingTo,
         highlightedMessageId,
         queueLength,
