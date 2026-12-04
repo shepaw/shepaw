@@ -91,11 +91,17 @@ void main() {
       // 2 项里 1 项已完成 → 只交待办的那 1 项。
       expect(find.text('待办 1 项（共 2 项）'), findsOneWidget);
 
-      // 弹层给出三种会话选择与「修改」入口。
+      // 弹层给出三种会话选择，改 Agent 走头像行的下拉箭头（原「修改」按钮已删）。
       expect(find.text('当前会话'), findsOneWidget);
       expect(find.text('新开会话'), findsOneWidget);
       expect(find.text('指定会话'), findsOneWidget);
-      expect(find.text('修改'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byIcon(Icons.expand_more),
+        ),
+        findsOneWidget,
+      );
 
       await tester.tap(find.text('取消'));
       await settle(tester);

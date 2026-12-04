@@ -7,6 +7,7 @@ import 'package:shepaw/models/jade_slip.dart';
 import 'package:shepaw/peer/services/hub_flow.dart';
 import 'package:shepaw/peer/services/peer_connection_manager.dart';
 import 'package:shepaw/screens/flow_start_screen.dart';
+import 'package:shepaw/screens/jade_slip_agent_picker.dart';
 import 'package:shepaw/screens/jade_slip_dispatch_dialog.dart';
 import 'package:shepaw/screens/jade_slip_flow_dispatch.dart';
 import 'package:shepaw/services/jade_slip_service.dart';
@@ -349,7 +350,20 @@ void main() {
       expect(find.text('当前会话'), findsOneWidget);
       expect(find.text('新开会话'), findsOneWidget);
       expect(find.text('指定会话'), findsOneWidget);
-      expect(find.text('修改'), findsOneWidget);
+      // 改 Agent 的「修改」按钮已换成头像行的下拉箭头。
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byIcon(Icons.expand_more),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byIcon(Icons.expand_more),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byType(PopupMenuItem<JadeSlipAgentPick>), findsWidgets);
       expect(find.textContaining('开跑工作流'), findsNothing);
       expect(find.text('开跑'), findsNothing);
     });

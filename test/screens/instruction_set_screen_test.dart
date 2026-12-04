@@ -7,6 +7,7 @@ import 'package:shepaw/models/instruction_set.dart';
 import 'package:shepaw/models/remote_agent.dart';
 import 'package:shepaw/screens/instruction_set_editor_screen.dart';
 import 'package:shepaw/screens/instruction_set_screen.dart';
+import 'package:shepaw/screens/jade_slip_agent_picker.dart';
 import 'package:shepaw/service_locator.dart';
 import 'package:shepaw/services/audio_recording_service.dart';
 import 'package:shepaw/services/composer_draft_service.dart';
@@ -128,10 +129,14 @@ void main() {
     await tester.runAsync(() async {
       await tester.tap(find.byKey(const ValueKey('instruction-owner')));
       await Future<void>.delayed(const Duration(milliseconds: 500));
-      await tester.pump(const Duration(milliseconds: 300));
+      // 选人已改成贴着输入框的下拉菜单：菜单 300ms 弹出动画期间是
+      // IgnorePointer，必须等动画收稳再点，否则 tap 会落在遮罩上丢掉。
+      await tester.pumpAndSettle();
       expect(find.text('周报助手'), findsOneWidget);
       await tester.tap(find.text('周报助手'));
-      await tester.pump(const Duration(milliseconds: 200));
+      // 菜单收起动画走完 showMenu 才把选择结果交回来；不等就填表保存，
+      // owner 还停在「公共」。
+      await tester.pumpAndSettle();
 
       await tester.enterText(
           find.byKey(const ValueKey('instruction-name')), '周报');
@@ -173,11 +178,12 @@ void main() {
     await tester.runAsync(() async {
       await tester.tap(find.byKey(const ValueKey('instruction-owner')));
       await Future<void>.delayed(const Duration(milliseconds: 500));
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
       await tester.tap(find.descendant(
-        of: find.byType(AlertDialog),
+        of: find.byType(PopupMenuItem<JadeSlipAgentPick>),
         matching: find.text('惜宝'),
       ));
+      await tester.pumpAndSettle();
       await Future<void>.delayed(const Duration(milliseconds: 1200));
       await tester.pump(const Duration(milliseconds: 300));
     });
