@@ -1,7 +1,7 @@
 part of 'chat_controller.dart';
 
 // ---------------------------------------------------------------------------
-// Message loading + peer device label resolution
+// Message loading
 // ---------------------------------------------------------------------------
 
 mixin _LoadOps on _ChatControllerBase {
@@ -94,11 +94,6 @@ mixin _LoadOps on _ChatControllerBase {
       // Detect group mode & resolve agent info from channel metadata
       final channel =
           await localDatabaseService.getChannelById(currentChannelId!);
-      // channel 已落库时按 channel 解析；全新会话（channel 尚未持久化）回退到
-      // 构造参数 agentId，确保 peer agent 首次对话也能展示来源设备标签。
-      sourceDeviceLabel = channel != null
-          ? await _resolveSourceDeviceLabel(channel)
-          : await _resolveClientPeerAgentDeviceLabel(null);
       // Reset group-bound DM markers; re-set below when applicable.
       sourceGroupChannelId = null;
       sourceGroupName = null;
@@ -355,7 +350,7 @@ mixin _LoadOps on _ChatControllerBase {
     }
 
     // 7. 复位会话级 UI 态：loadMessages 首次 _notify 前不会清这些字段。
-    //    isGroupMode / sourceDeviceLabel 由 loadMessages 按频道元数据重推。
+    //    isGroupMode 由 loadMessages 按频道元数据重推。
     replyingToMessage = null;
     replyQuoteText = null;
     highlightedMessageId = null;
@@ -849,68 +844,6 @@ mixin _LoadOps on _ChatControllerBase {
       hasMoreOlderMessages = total > _persistedMessageCount();
     } catch (_) {
       hasMoreOlderMessages = messages.length >= ChatMessageWindow.initialLimit;
-    }
-  }
-
-  /// 解析当前会话的来源设备标签。
-  ///
-  /// 覆盖两类「来自配对设备」的会话：
-  /// - **Host 侧入站会话**（`peer__{peerId}__{agentId}`）：从 channel 成员中取出
-  ///   `peer:{peerId}` 成员，按 peerId 查配对设备名；查不到时回退到 channel 名称中
-  ///   `← ` 之后的部分。
-  /// - **Client 侧访问对端分享的 agent**（普通 `dm_` channel，agent 为 peer 类型）：
-  ///   从 agent 成员对应的 [RemoteAgent.sourcePeerId] 实时查配对设备名，回退到
-  ///   [RemoteAgent.sourcePeerName] 快照。
-  ///
-  /// 都解析不到时返回 null。
-  Future<String?> _resolveSourceDeviceLabel(Channel channel) async {
-    if (isPeerAgentChannel(channel.id)) {
-      return _resolveHostInboundDeviceLabel(channel);
-    }
-    return _resolveClientPeerAgentDeviceLabel(channel);
-  }
-
-  /// Host 侧：本机被某配对设备访问时的入站会话来源设备名。
-  Future<String?> _resolveHostInboundDeviceLabel(Channel channel) async {
-    final peers = await _peerDeviceEntries();
-    return PeerDeviceLabelResolver.hostInboundLabel(
-      channel: channel,
-      peers: peers,
-    );
-  }
-
-  /// Client 侧：当前 DM 会话访问的是对端分享的 peer agent 时的来源设备名。
-  Future<String?> _resolveClientPeerAgentDeviceLabel(Channel? channel) async {
-    final targetAgentId = PeerDeviceLabelResolver.clientAgentId(
-      channel: channel,
-      fallbackAgentId: agentId,
-    );
-    if (targetAgentId == null) return null;
-
-    try {
-      final agent =
-          await localDatabaseService.getRemoteAgentById(targetAgentId);
-      if (agent == null) return null;
-      final peers = await _peerDeviceEntries();
-      return PeerDeviceLabelResolver.clientPeerAgentLabel(
-        isPeerAgent: agent.isPeerAgent,
-        isShe: relaysHostSheTurn(agent),
-        sourcePeerId: agent.sourcePeerId,
-        sourcePeerNameSnapshot: agent.sourcePeerName,
-        peers: peers,
-      );
-    } catch (_) {}
-    return null;
-  }
-
-  Future<List<({String id, String deviceName})>> _peerDeviceEntries() async {
-    try {
-      final peers = await PeerStorageService().loadAllPeers();
-      return [
-        for (final p in peers) (id: p.id, deviceName: p.deviceName),
-      ];
-    } catch (_) {
-      return const [];
     }
   }
 

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
 import '../models/remote_agent.dart';
-import '../peer/widgets/peer_source_badge.dart';
 import '../services/she_service.dart';
 import '../widgets/agent_list_avatar.dart';
 
@@ -19,10 +18,11 @@ class JadeSlipAgentPick {
   final String avatar;
 }
 
-/// 选择 Agent 的弹层：头像 + 设备标签 + 搜索过滤。
+/// 选择 Agent 的下拉菜单：从头像旁展开，只显示名字。
 ///
 /// 玉简里三处选人（指派 pill、点「交给 Agent」、派发兜底）共用这一个入口，
-/// 避免各写一遍弹层、样式与顺序还不一致。
+/// 避免各写一遍弹层、样式与顺序还不一致。调用方的 [context] 尽量传按钮
+/// 自己的，菜单会贴在那个控件下面；传了整页 context 时贴在区域右上角。
 Future<JadeSlipAgentPick?> showJadeSlipAgentPicker(
   BuildContext context, {
   required List<RemoteAgent> agents,
@@ -30,63 +30,133 @@ Future<JadeSlipAgentPick?> showJadeSlipAgentPicker(
   String? title,
   bool includePublic = false,
 }) {
-  return showDialog<JadeSlipAgentPick>(
+  final l10n = AppLocalizations.of(context);
+  final header = title?.trim() ?? '';
+  return showMenu<JadeSlipAgentPick>(
     context: context,
-    builder: (ctx) => _JadeSlipAgentPickerDialog(
-      agents: agents,
-      currentAgentId: currentAgentId,
-      title: title,
-      includePublic: includePublic,
+    position: _dropdownPosition(context),
+    constraints: const BoxConstraints(
+      minWidth: 220,
+      maxWidth: 280,
+      maxHeight: 320,
     ),
+    items: [
+      if (header.isNotEmpty)
+        PopupMenuItem<JadeSlipAgentPick>(
+          enabled: false,
+          height: 32,
+          child: Text(
+            header,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+          ),
+        ),
+      if (includePublic)
+        PopupMenuItem(
+          value: const JadeSlipAgentPick(id: '', name: '', avatar: ''),
+          child: _DropdownAgentLabel(
+            name: l10n.instructionSet_public,
+            icon: Icons.public,
+            selected: (currentAgentId ?? '').trim().isEmpty,
+          ),
+        ),
+      PopupMenuItem(
+        value: JadeSlipAgentPick(
+          id: SheService.sheId,
+          name: l10n.she_name,
+          avatar: SheService.sheAvatar,
+        ),
+        child: _DropdownAgentLabel(
+          avatar: SheService.sheAvatar,
+          name: l10n.she_name,
+          selected: currentAgentId == SheService.sheId,
+        ),
+      ),
+      for (final agent in agents)
+        if (agent.id != SheService.sheId)
+          PopupMenuItem(
+            value: JadeSlipAgentPick(
+              id: agent.id,
+              name: agent.name,
+              avatar: agent.avatar,
+            ),
+            child: _DropdownAgentLabel(
+              avatar: agent.avatar,
+              name: agent.name,
+              selected: currentAgentId == agent.id,
+            ),
+          ),
+    ],
   );
 }
 
-class _JadeSlipAgentPickerDialog extends StatefulWidget {
-  const _JadeSlipAgentPickerDialog({
-    required this.agents,
-    this.currentAgentId,
-    this.title,
-    this.includePublic = false,
-  });
-
-  final List<RemoteAgent> agents;
-  final String? currentAgentId;
-  final String? title;
-  final bool includePublic;
-
-  @override
-  State<_JadeSlipAgentPickerDialog> createState() =>
-      _JadeSlipAgentPickerDialogState();
+/// 小控件贴在它下面；整页 context 则贴在区域右上角，避免菜单铺满屏幕。
+RelativeRect _dropdownPosition(BuildContext context) {
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  final box = context.findRenderObject();
+  if (box is! RenderBox || !box.hasSize) {
+    return RelativeRect.fromLTRB(16, 48, overlay.size.width - 280, 0);
+  }
+  final origin = box.localToGlobal(Offset.zero, ancestor: overlay);
+  final size = box.size;
+  final compact = size.width <= 360 && size.height <= 72;
+  const menuWidth = 260.0;
+  final rect = compact
+      ? origin & size
+      : Rect.fromLTWH(
+          (origin.dx + size.width - menuWidth)
+              .clamp(8.0, overlay.size.width - menuWidth),
+          origin.dy + 8,
+          menuWidth.clamp(0, size.width),
+          36,
+        );
+  return RelativeRect.fromRect(rect, Offset.zero & overlay.size);
 }
 
-class _JadeSlipAgentPickerDialogState
-    extends State<_JadeSlipAgentPickerDialog> {
+class _DropdownAgentLabel extends StatelessWidget {
+  const _DropdownAgentLabel({
+    required this.name,
+    required this.selected,
+    this.avatar,
+    this.icon,
+  });
+
+  final String name;
+  final bool selected;
+  final String? avatar;
+  final IconData? icon;
+
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    return AlertDialog(
-      title: Text(widget.title ?? l10n.jadeSlip_pickAgent),
-      content: SizedBox(
-        width: 420,
-        height: 380,
-        child: JadeSlipAgentList(
-          agents: widget.agents,
-          currentAgentId: widget.currentAgentId,
-          includePublic: widget.includePublic,
-          onPick: (pick) => Navigator.pop(context, pick),
+    final scheme = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        if (icon != null)
+          Icon(icon, size: 18, color: scheme.onSurfaceVariant)
+        else
+          AgentListAvatar(avatar: avatar ?? '', name: name, size: 22),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            ),
+          ),
         ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(l10n.common_cancel),
-        ),
+        if (selected)
+          Icon(Icons.check, size: 16, color: scheme.primary),
       ],
     );
   }
 }
 
-/// 选 Agent 的名单。对话框和流程右侧栏共用。
+/// 选 Agent 的名单。流程右侧栏还在用这份可搜索列表。
 class JadeSlipAgentList extends StatefulWidget {
   const JadeSlipAgentList({
     super.key,
@@ -121,9 +191,7 @@ class _JadeSlipAgentListState extends State<JadeSlipAgentList> {
     final q = _query.text.trim().toLowerCase();
     final agents = widget.agents.where((a) {
       if (q.isEmpty) return true;
-      if (a.name.toLowerCase().contains(q)) return true;
-      final device = a.sourcePeerName ?? '';
-      return device.toLowerCase().contains(q);
+      return a.name.toLowerCase().contains(q);
     }).toList();
     final sheMatches = q.isEmpty || l10n.she_name.toLowerCase().contains(q);
     final publicMatches = widget.includePublic &&
@@ -180,12 +248,6 @@ class _JadeSlipAgentListState extends State<JadeSlipAgentList> {
                         _AgentOptionRow(
                           avatar: agent.avatar,
                           name: agent.name,
-                          deviceLabel: agent.isPeerAgent
-                              ? null
-                              : l10n.jadeSlip_deviceLocal,
-                          badge: agent.isPeerAgent
-                              ? PeerSourceBadge.fromAgent(agent)
-                              : null,
                           selected: widget.currentAgentId == agent.id,
                           onTap: () => widget.onPick(JadeSlipAgentPick(
                             id: agent.id,
@@ -207,8 +269,6 @@ class _AgentOptionRow extends StatelessWidget {
     required this.name,
     required this.selected,
     required this.onTap,
-    this.deviceLabel,
-    this.badge,
     this.icon,
   });
 
@@ -216,8 +276,6 @@ class _AgentOptionRow extends StatelessWidget {
   final String name;
   final bool selected;
   final VoidCallback onTap;
-  final String? deviceLabel;
-  final Widget? badge;
   final IconData? icon;
 
   @override
@@ -245,8 +303,7 @@ class _AgentOptionRow extends StatelessWidget {
                       color: scheme.surfaceContainerHighest,
                       shape: BoxShape.circle,
                     ),
-                    child: Icon(icon,
-                        size: 20, color: scheme.onSurfaceVariant),
+                    child: Icon(icon, size: 20, color: scheme.onSurfaceVariant),
                   ),
                 )
               else
@@ -262,23 +319,6 @@ class _AgentOptionRow extends StatelessWidget {
                   ),
                 ),
               ),
-              if (badge != null) badge!,
-              if (badge == null && deviceLabel != null)
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    deviceLabel!,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontSize: 10,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
             ],
           ),
         ),

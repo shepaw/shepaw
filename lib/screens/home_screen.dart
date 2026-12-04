@@ -23,7 +23,6 @@ import '../services/onboarding_service.dart';
 import '../services/contacts_directory.dart';
 import '../services/she_service.dart';
 import '../storage/pouch_session.dart';
-import 'agent_source_badge.dart';
 import '../l10n/app_localizations.dart';
 import '../theme/app_theme.dart';
 import '../providers/notification_provider.dart';
@@ -1853,32 +1852,14 @@ class HomeScreenState extends State<HomeScreen> {
                   Row(
                     children: [
                       Expanded(
-                        child: Row(
-                          children: [
-                            Flexible(
-                              child: Text(
-                                displayName,
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            if (agentSourceBadge(
-                                  agentId: agent.id,
-                                  metadata: agent.metadata,
-                                  hostPeerId: _hostPeerId,
-                                )
-                                case final badge?) ...[
-                              const SizedBox(width: 6),
-                              _buildPeerSourceBadge(
-                                badge,
-                                offline: agentNodeOffline(agent.metadata),
-                              ),
-                            ],
-                          ],
+                        child: Text(
+                          displayName,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w500,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                       // 最近消息时间 / 草稿时间
@@ -1943,38 +1924,6 @@ class HomeScreenState extends State<HomeScreen> {
           Text(
             peer.pairingRoleShortLabel(l10n) ?? '',
             style: TextStyle(fontSize: 10, color: color),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 来源标识小徽标：标记该 agent 来自某台配对设备。
-  Widget _buildPeerSourceBadge(String? sourceName, {bool offline = false}) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final foreground =
-        offline ? colorScheme.onSurfaceVariant : colorScheme.primary;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: offline
-            ? colorScheme.surfaceContainerHighest
-            : colorScheme.primaryContainer.withValues(alpha: 0.5),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.devices_outlined, size: 11, color: foreground),
-          const SizedBox(width: 3),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 120),
-            child: Text(
-              sourceName ?? AppLocalizations.of(context).peerPairing_title,
-              style: TextStyle(fontSize: 10, color: foreground),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
           ),
         ],
       ),

@@ -4007,7 +4007,6 @@ class _ChatScreenState extends State<ChatScreen>
                   isCheckingHealth: c.isCheckingHealth,
                   isAgentOnline: c.isAgentOnline,
                   agentId: c.agentId,
-                  sourceDeviceLabel: c.sourceDeviceLabel,
                   syncingRemote: _syncingPeerHistory,
                   onAvatarTap: _navigateToAgentDetail,
                   onStopGenerating: c.isProcessing && !c.mirrorsRemoteTurn
