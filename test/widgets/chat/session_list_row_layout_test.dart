@@ -77,7 +77,7 @@ void main() {
         (widget) => widget is CustomScrollView || widget is ListView,
       );
 
-  /// 列表内的会话行（不含列表外的「新建会话」行）。
+  /// 列表内的会话行（「新建会话」已移到抽屉工具条，列表里不再有这一行）。
   Finder rowsInList() => find.descendant(
         of: scrollView(),
         matching: find.byType(ListTile),
@@ -172,7 +172,6 @@ void main() {
         sessions: sessions,
         currentChannelId: 's4',
         controller: controller,
-        onNewSession: () {},
         onSwitchSession: (_) {},
         onBatchDelete: (_) {},
         listRefreshTick: ValueNotifier(0),
@@ -199,13 +198,9 @@ void main() {
     );
     expect(twoLine.size.height, greaterThan(oneLine.size.height * 1.5));
 
-    // 「新建会话」行已移出列表（它比会话行矮，留在列表里会破坏等高前提），
-    // 现在固定在列表上方。
-    expect(find.text('新建会话'), findsOneWidget);
-    expect(
-      tester.getRect(find.text('新建会话')).bottom,
-      lessThanOrEqualTo(tester.getRect(scrollView()).top + 0.01),
-    );
+    // 「新建会话」入口已移进抽屉搜索工具条的 `+` 按钮，列表里不再有这一行
+    // （它比会话行矮，留着会破坏等高前提）。
+    expect(find.text('新建会话'), findsNothing);
   });
 
   testWidgets('群会话各行等高、文字不越界', (tester) async {
@@ -234,7 +229,6 @@ void main() {
         sessions: sessions,
         currentChannelId: 'g1',
         controller: controller,
-        onNewSession: () {},
         onSwitchSession: (_) {},
         onBatchDelete: (_) {},
         listRefreshTick: ValueNotifier(0),
@@ -265,7 +259,6 @@ void main() {
         sessions: sessions,
         currentChannelId: 's1',
         controller: controller,
-        onNewSession: () {},
         onSwitchSession: (_) {},
         onBatchDelete: (_) {},
         listRefreshTick: ValueNotifier(0),
@@ -303,7 +296,6 @@ void main() {
                     sessions: sessions,
                     currentChannelId: 's0',
                     controller: controller,
-                    onNewSession: () {},
                     onSwitchSession: (_) {},
                     onBatchDelete: (_) {},
                     listRefreshTick: ValueNotifier(0),
@@ -356,7 +348,6 @@ void main() {
         sessions: sessions,
         currentChannelId: 's1',
         controller: controller,
-        onNewSession: () {},
         onSwitchSession: (_) {},
         onBatchDelete: (_) {},
         listRefreshTick: ValueNotifier(0),

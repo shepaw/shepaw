@@ -40,14 +40,12 @@ Widget _selectionCheckbox(
 /// - Switching between sessions
 /// - Batch selection & deletion
 ///
-/// 标题栏已并入抽屉搜索栏，本组件只负责列表本身与批量选择 UI。
-/// 「更多」按钮（[SessionListHeaderMoreButton]）由调用方传入，渲染在
-/// 「新建会话」行右侧。
+/// 标题栏、搜索框与「新建会话 / 列表管理」已并入抽屉工具条，本组件只负责
+/// 列表本身与批量选择 UI。
 class GroupSessionListPanel extends StatelessWidget {
   final List<Channel> sessions;
   final String? currentChannelId;
   final ChatController controller;
-  final VoidCallback onNewSession;
   final ValueChanged<String> onSwitchSession;
   final ValueChanged<List<String>> onBatchDelete;
 
@@ -57,9 +55,9 @@ class GroupSessionListPanel extends StatelessWidget {
   /// 外部驱动的批量选择进入（「更多」菜单点批量选择后自增）。
   final ValueListenable<int> selectionModeRequest;
 
-  /// 会话列表「更多」按钮（[SessionListHeaderMoreButton]），渲染在
-  /// 「新建会话」行右侧；为空则整行保持纯新建入口。
-  final Widget? moreButton;
+
+  /// 批量选择状态：由列表层写入，抽屉据此隐藏搜索 / 新建工具条。
+  final ValueNotifier<bool>? selectionMode;
 
   /// 每会话底部菜单「查看 Trace」回调（按该会话过滤）。
   final void Function(String channelId, String channelName)? onViewTrace;
@@ -78,12 +76,11 @@ class GroupSessionListPanel extends StatelessWidget {
     required this.sessions,
     this.currentChannelId,
     required this.controller,
-    required this.onNewSession,
     required this.onSwitchSession,
     required this.onBatchDelete,
     required this.listRefreshTick,
     required this.selectionModeRequest,
-    this.moreButton,
+    this.selectionMode,
     this.onViewTrace,
     this.onForkSession,
     this.onResetSession,
@@ -97,12 +94,11 @@ class GroupSessionListPanel extends StatelessWidget {
       currentChannelId: currentChannelId,
       groupChannel: controller.groupChannel,
       controller: controller,
-      onNewSession: onNewSession,
       onSwitchSession: onSwitchSession,
       onBatchDelete: onBatchDelete,
       listRefreshTick: listRefreshTick,
       selectionModeRequest: selectionModeRequest,
-      moreButton: moreButton,
+      selectionMode: selectionMode,
       onViewTrace: onViewTrace,
       onForkSession: onForkSession,
       onResetSession: onResetSession,
@@ -119,14 +115,12 @@ class _GroupSessionListContent extends StatefulWidget {
   /// 用于读取 [ChatService.typingChannelIds] 以显示会话的「输入中」状态。
   final ChatController controller;
 
-  final VoidCallback onNewSession;
   final ValueChanged<String> onSwitchSession;
   final ValueChanged<List<String>> onBatchDelete;
   final ValueListenable<int> listRefreshTick;
   final ValueListenable<int> selectionModeRequest;
 
-  /// 会话列表「更多」按钮，渲染在「新建会话」行右侧。
-  final Widget? moreButton;
+  final ValueNotifier<bool>? selectionMode;
 
   /// 每会话底部菜单「查看 Trace」回调（按该会话过滤）。
   final void Function(String channelId, String channelName)? onViewTrace;
@@ -145,12 +139,11 @@ class _GroupSessionListContent extends StatefulWidget {
     this.currentChannelId,
     this.groupChannel,
     required this.controller,
-    required this.onNewSession,
     required this.onSwitchSession,
     required this.onBatchDelete,
     required this.listRefreshTick,
     required this.selectionModeRequest,
-    this.moreButton,
+    this.selectionMode,
     this.onViewTrace,
     this.onForkSession,
     this.onResetSession,
@@ -300,12 +293,28 @@ class _GroupSessionListContentState extends State<_GroupSessionListContent> {
       oldWidget.listRefreshTick.removeListener(_onExternalListRefresh);
       widget.listRefreshTick.addListener(_onExternalListRefresh);
     }
+    if (widget.selectionModeRequest != oldWidget.selectionModeRequest) {
+      oldWidget.selectionModeRequest.removeListener(_onSelectionModeRequested);
+      widget.selectionModeRequest.addListener(_onSelectionModeRequested);
+    }
     if (widget.currentChannelId != oldWidget.currentChannelId) {
       markSwitchedSessionPreviewsStale(
         _previews,
         fromChannelId: oldWidget.currentChannelId,
         toChannelId: widget.currentChannelId,
       );
+    }
+    // 换群家族 / 换当前会话时，上一个名单的勾选不能留到新面板。
+    // groupChannel 是父级传进来的快照，oldWidget 里那份仍是切换前的；
+    // 两边都为 null 时（群信息还没加载）再靠 currentChannelId 兜一层。
+    if (oldWidget.groupChannel?.groupFamilyId !=
+            widget.groupChannel?.groupFamilyId ||
+        oldWidget.currentChannelId != widget.currentChannelId) {
+      _isSelectionMode = false;
+      _selectedIds.clear();
+      if (widget.selectionMode?.value == true) {
+        widget.selectionMode!.value = false;
+      }
     }
     // 会话被删后缓存条目随手清理
     _previews.removeWhere((k, _) => !widget.sessions.any((s) => s.id == k));
@@ -317,11 +326,14 @@ class _GroupSessionListContentState extends State<_GroupSessionListContent> {
   void dispose() {
     widget.listRefreshTick.removeListener(_onExternalListRefresh);
     widget.selectionModeRequest.removeListener(_onSelectionModeRequested);
+    // 页面级 notifier 比固定面板活得久，卸载时必须退出批量选择态。
+    widget.selectionMode?.value = false;
     super.dispose();
   }
 
   void _onSelectionModeRequested() {
     if (!mounted) return;
+    widget.selectionMode?.value = true;
     setState(() {
       _isSelectionMode = true;
       _selectedIds.clear();
@@ -368,9 +380,6 @@ class _GroupSessionListContentState extends State<_GroupSessionListContent> {
     return Column(
       children: [
         if (_isSelectionMode) _buildSelectionHeader(l10n),
-        // 「新建会话」行不参与滚动：它比会话行矮（无副标题），留在
-        // [ListView.builder] 里会破坏等高前提（见 [_buildList]）。
-        if (!_isSelectionMode) _buildNewSessionItem(context, l10n),
         Expanded(child: _buildList()),
         if (_isSelectionMode) _buildBottomBar(l10n),
       ],
@@ -386,10 +395,13 @@ class _GroupSessionListContentState extends State<_GroupSessionListContent> {
             children: [
               IconButton(
                 icon: const Icon(Icons.close),
-                onPressed: () => setState(() {
-                  _isSelectionMode = false;
-                  _selectedIds.clear();
-                }),
+                onPressed: () {
+                  widget.selectionMode?.value = false;
+                  setState(() {
+                    _isSelectionMode = false;
+                    _selectedIds.clear();
+                  });
+                },
               ),
               Text(
                 l10n.chat_selectSessions,
@@ -484,39 +496,6 @@ class _GroupSessionListContentState extends State<_GroupSessionListContent> {
                     }),
           ),
         );
-      },
-    );
-  }
-
-  Widget _buildNewSessionItem(BuildContext context, AppLocalizations l10n) {
-    return ListTile(
-      leading: Container(
-        width: 40,
-        height: 40,
-        decoration: BoxDecoration(
-          color: Theme.of(context).primaryColor.withOpacity(0.1),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        alignment: Alignment.center,
-        child: Icon(
-          Icons.add,
-          color: Theme.of(context).primaryColor,
-          size: 24,
-        ),
-      ),
-      title: Text(
-        l10n.chat_newSession,
-        style: TextStyle(
-          color: Theme.of(context).primaryColor,
-          fontWeight: FontWeight.w500,
-        ),
-      ),
-      // 「更多」按钮放新建会话行的右侧：搜索栏只留输入，按钮与「新建会话」
-      // 同属列表一级操作，视觉上成组。
-      trailing: widget.moreButton,
-      onTap: () {
-        closePanelRoute(context);
-        widget.onNewSession();
       },
     );
   }

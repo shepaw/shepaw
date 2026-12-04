@@ -262,6 +262,17 @@ class _ChatScreenState extends State<ChatScreen>
   String? _drawerSessionsCacheKey;
   List<Channel> _drawerSessionsCache = const [];
 
+  /// 当前抽屉的会话 notifier 与重拉闭包：在只读来源里「分叉到私聊」成功后，
+  /// 用它把新私聊立刻补进抽屉的平铺名单（否则要关掉重开才看得到）。
+  /// [_drawerSessionsLive] 标记 notifier 还没 dispose，避免异步重拉撞上
+  /// 抽屉已关闭的窗口。
+  ValueNotifier<List<Channel>>? _drawerSessionsNotifier;
+  Future<List<Channel>> Function()? _drawerReloadSessions;
+  bool _drawerSessionsLive = false;
+
+  /// 抽屉会话查询的序号：初始装载与分叉后重拉可能同时在飞，只认最后一次。
+  int _drawerLoadGeneration = 0;
+
   /// 行预览（标题 / 最新消息 / 未读）跨抽屉路由存活。
   ///
   /// 列表面板的 State 随抽屉路由 dispose，这份 map 留在页面上：再划开时
@@ -322,6 +333,11 @@ class _ChatScreenState extends State<ChatScreen>
   final ValueNotifier<int> _pinnedPanelRefreshTick = ValueNotifier<int>(0);
   final ValueNotifier<int> _pinnedPanelSelectionModeRequest =
       ValueNotifier<int>(0);
+
+  /// 批量选择时抽屉要隐藏搜索 / 新建工具条：面板层写入，[ChatMoreDrawer]
+  /// 监听；与上面两个 notifier 一样随页面存活。
+  final ValueNotifier<bool> _pinnedPanelSelectionMode =
+      ValueNotifier<bool>(false);
 
   /// 面板真正关心的只有"会话切换 / 消息数变化"这类结构性变化。流式
   /// chunk 只改消息内容，不计数、不换会话，用这个 tick 把面板与流式
@@ -526,6 +542,7 @@ class _ChatScreenState extends State<ChatScreen>
     _pinnedPanelRefreshTick.dispose();
     _pinnedPanelStructTick.dispose();
     _pinnedPanelSelectionModeRequest.dispose();
+    _pinnedPanelSelectionMode.dispose();
     // 抽屉挂在 root Navigator 上、动画控制器却由本页持有。任何未先
     // await dismissed 的拆页（工作流、通知跳转、CloseScreen）都会把
     // 退场卡死，遮罩冻在全屏。dispose 时立刻卸路由，不能再播退场。
@@ -2506,6 +2523,7 @@ class _ChatScreenState extends State<ChatScreen>
                   l10n: l10n,
                   refreshTick: _pinnedPanelRefreshTick,
                   selectionModeRequest: _pinnedPanelSelectionModeRequest,
+                  selectionMode: _pinnedPanelSelectionMode,
                   pinned: true,
                   onPinToggle: _unpinPanel,
                   onClose: _unpinPanel,
@@ -2663,6 +2681,35 @@ class _ChatScreenState extends State<ChatScreen>
     ));
   }
 
+  /// 只读来源「分叉到私聊」成功：主机名单由 AgentSessionFolders 对齐，这里把
+  /// 本机平铺名单也重拉一次，切回「私聊」胶囊就能看到刚分叉出来的会话。
+  Future<void> _refreshDrawerSessionsAfterFork() async {
+    if (_showPinnedPanel) {
+      await _refreshPinnedPanelSessions(force: true);
+      return;
+    }
+    final reload = _drawerReloadSessions;
+    final notifier = _drawerSessionsNotifier;
+    if (!_drawerSessionsLive || reload == null || notifier == null) return;
+    final generation = ++_drawerLoadGeneration;
+    try {
+      final loaded = await reload();
+      if (!mounted ||
+          !_drawerSessionsLive ||
+          generation != _drawerLoadGeneration) {
+        return;
+      }
+      _drawerSessionsCache = loaded;
+      _drawerSessionsCacheKey = _pinnedPanelKey;
+      // 结构没变就只换缓存引用，别把搜索框焦点和列表 element 一起重建。
+      if (!_sameSessionIds(notifier.value, loaded)) {
+        notifier.value = loaded;
+      }
+    } catch (_) {
+      // 重拉失败不打断分叉成功提示；下次打开抽屉会重新查。
+    }
+  }
+
   /// 构造会话菜单面板内容（抽屉与固定面板共用）。
   ///
   /// [sessions] 由调用方装载（抽屉先给缓存、再由 [_openSessionDrawer] 拉到的
@@ -2674,84 +2721,120 @@ class _ChatScreenState extends State<ChatScreen>
     required AppLocalizations l10n,
     required ValueNotifier<int> refreshTick,
     required ValueNotifier<int> selectionModeRequest,
+    required ValueNotifier<bool> selectionMode,
     bool pinned = false,
     VoidCallback? onPinToggle,
     VoidCallback? onClose,
   }) {
     final c = _controller;
-    return c.isGroupMode
-        ? ChatMoreDrawer(
-            header: _buildGroupDrawerHeader(l10n),
-            headerOnTap: _navigateToGroupDetail,
-            headerTrailingIcon: Icons.group_outlined,
-            headerTrailingTooltip: l10n.chat_groupMembers,
-            onHeaderTrailing: _showGroupMembersPanel,
-            searchHint: l10n.chat_searchSessions,
-            bodyBuilder: (context, query) => _buildGroupPanelBody(
+    final groupMode = c.isGroupMode;
+    final convertLabel = qc(l10n, 'convertDiscussion');
+    // 「新建会话」与「列表管理」都进搜索工具条，列表里不再占独立一行。
+    final onNewSession = groupMode
+        ? () {
+            _persistUnsentComposerBeforeLeave();
+            c.createNewGroupSession();
+          }
+        : () {
+            _persistUnsentComposerBeforeLeave();
+            c.createNewSession();
+          };
+    final listMoreButton = SessionListHeaderMoreButton(
+      sessions: sessions,
+      currentChannelId: c.currentChannelId,
+      databaseService: c.localDatabaseService,
+      refreshTick: refreshTick,
+      onMarkAll: () => _markAllDrawerSessionsRead(sessions, refreshTick),
+      onEnterSelectionMode:
+          sessions.length > 1 ? () => selectionModeRequest.value++ : null,
+    );
+    // 储物袋 / 群成员做直达图标，其余空间与管理动作收进 Header 的 ⋯ 菜单；
+    // 底部常驻 Footer 清空（设计稿 §3.2）。
+    final headerIconActions = groupMode
+        ? [
+            ChatDrawerAction(
+              icon: Icons.group_outlined,
+              label: l10n.chat_groupMembers,
+              onTap: _showGroupMembersPanel,
+            ),
+          ]
+        : [
+            ChatDrawerAction(
+              icon: Icons.inventory_2_outlined,
+              label: l10n.chat_storageSpace,
+              onTap: _navigateToStorageSpace,
+            ),
+          ];
+    final headerMenuActions = groupMode
+        ? [
+            ChatDrawerAction(
+              icon: Icons.inventory_2_outlined,
+              label: l10n.chat_storageSpace,
+              onTap: _navigateToStorageSpace,
+            ),
+            ChatDrawerAction(
+              icon: Icons.assignment_outlined,
+              label: l10n.chat_tasks,
+              onTap: _showGroupTasks,
+            ),
+            ChatDrawerAction(
+              icon: Icons.edit_outlined,
+              label: l10n.chat_editGroupInfo,
+              onTap: _editGroupInfo,
+            ),
+            ChatDrawerAction(
+              icon: Icons.assignment_turned_in_outlined,
+              label: convertLabel,
+              onTap: _convertCurrentDiscussionToJadeSlip,
+            ),
+          ]
+        : [
+            ChatDrawerAction(
+              icon: Icons.edit_outlined,
+              label: l10n.chat_editAgent,
+              onTap: _navigateToAgentDetailForEdit,
+            ),
+            ChatDrawerAction(
+              icon: Icons.assignment_turned_in_outlined,
+              label: convertLabel,
+              onTap: _convertCurrentDiscussionToJadeSlip,
+            ),
+          ];
+    return ChatMoreDrawer(
+      header: groupMode
+          ? _buildGroupDrawerHeader(l10n)
+          : _buildDmDrawerHeader(l10n),
+      headerOnTap:
+          groupMode ? _navigateToGroupDetail : _navigateToAgentDetail,
+      headerIconActions: headerIconActions,
+      headerMenuActions: headerMenuActions,
+      searchHint: l10n.chat_searchSessions,
+      onNewSession: onNewSession,
+      listMoreButton: listMoreButton,
+      toolbarHidden: selectionMode,
+      bodyBuilder: (context, query) => groupMode
+          ? _buildGroupPanelBody(
               context,
               query,
               sessions: sessions,
               l10n: l10n,
               refreshTick: refreshTick,
               selectionModeRequest: selectionModeRequest,
-            ),
-            footerActions: [
-              ChatDrawerAction(
-                icon: Icons.inventory_2_outlined,
-                label: l10n.chat_storageSpace,
-                onTap: _navigateToStorageSpace,
-              ),
-              ChatDrawerAction(
-                icon: Icons.assignment_outlined,
-                label: l10n.chat_tasks,
-                onTap: _showGroupTasks,
-              ),
-              ChatDrawerAction(
-                icon: Icons.edit_outlined,
-                label: l10n.chat_editGroupInfo,
-                onTap: _editGroupInfo,
-              ),
-              ChatDrawerAction(
-                icon: Icons.assignment_turned_in_outlined,
-                label: qc(l10n, 'convertDiscussion'),
-                onTap: _convertCurrentDiscussionToJadeSlip,
-              ),
-            ],
-            pinned: pinned,
-            onPinToggle: onPinToggle,
-            onClose: onClose,
-          )
-        : ChatMoreDrawer(
-            header: _buildDmDrawerHeader(l10n),
-            headerOnTap: _navigateToAgentDetail,
-            headerTrailingIcon: Icons.edit_outlined,
-            headerTrailingTooltip: l10n.chat_editAgent,
-            onHeaderTrailing: _navigateToAgentDetailForEdit,
-            searchHint: l10n.chat_searchSessions,
-            bodyBuilder: (context, query) => _buildDmPanelBody(
+              selectionMode: selectionMode,
+            )
+          : _buildDmPanelBody(
               context,
               query,
               sessions: sessions,
               l10n: l10n,
               refreshTick: refreshTick,
               selectionModeRequest: selectionModeRequest,
+              selectionMode: selectionMode,
             ),
-            footerActions: [
-              ChatDrawerAction(
-                icon: Icons.inventory_2_outlined,
-                label: l10n.chat_storageSpace,
-                onTap: _navigateToStorageSpace,
-              ),
-              ChatDrawerAction(
-                icon: Icons.assignment_turned_in_outlined,
-                label: qc(l10n, 'convertDiscussion'),
-                onTap: _convertCurrentDiscussionToJadeSlip,
-              ),
-            ],
-            pinned: pinned,
-            onPinToggle: onPinToggle,
-            onClose: onClose,
-          );
+      pinned: pinned,
+      onPinToggle: onPinToggle,
+      onClose: onClose,
+    );
   }
 
   Widget _buildDmPanelBody(
@@ -2761,6 +2844,7 @@ class _ChatScreenState extends State<ChatScreen>
     required AppLocalizations l10n,
     required ValueNotifier<int> refreshTick,
     required ValueNotifier<int> selectionModeRequest,
+    required ValueNotifier<bool> selectionMode,
   }) {
     final c = _controller;
     if (query.trim().isNotEmpty) {
@@ -2780,15 +2864,13 @@ class _ChatScreenState extends State<ChatScreen>
       currentChannelId: c.currentChannelId,
       controller: c,
       previewCache: _drawerPreviewCache,
-      onNewSession: () {
-        // 先把输入框落成草稿，空会话清理才能看见还没发送的内容。
-        _persistUnsentComposerBeforeLeave();
-        c.createNewSession();
-      },
+      agentId: c.agentId,
       onSwitchSession: _openDrawerSession,
       onBatchDelete: (ids) => c.batchDeleteSessions(ids, isGroup: false),
       listRefreshTick: refreshTick,
       selectionModeRequest: selectionModeRequest,
+      selectionMode: selectionMode,
+      onForked: (_) => unawaited(_refreshDrawerSessionsAfterFork()),
       onViewTrace: (channelId, channelName) async {
         await _closeDrawerAndWait();
         if (!mounted) return;
@@ -2797,16 +2879,6 @@ class _ChatScreenState extends State<ChatScreen>
       onForkSession: (session) => _forkDrawerSession(session, isGroup: false),
       onCopyToAgent: (session) => _copySessionToAgent(context, session),
       onResetSession: () => _resetDrawerSession(isGroup: false),
-      // 「更多」按钮放「新建会话」行右侧，搜索栏只保留输入。
-      moreButton: SessionListHeaderMoreButton(
-        sessions: sessions,
-        currentChannelId: c.currentChannelId,
-        databaseService: c.localDatabaseService,
-        refreshTick: refreshTick,
-        onMarkAll: () => _markAllDrawerSessionsRead(sessions, refreshTick),
-        onEnterSelectionMode:
-            sessions.length > 1 ? () => selectionModeRequest.value++ : null,
-      ),
     );
   }
 
@@ -2817,6 +2889,7 @@ class _ChatScreenState extends State<ChatScreen>
     required AppLocalizations l10n,
     required ValueNotifier<int> refreshTick,
     required ValueNotifier<int> selectionModeRequest,
+    required ValueNotifier<bool> selectionMode,
   }) {
     final c = _controller;
     if (query.trim().isNotEmpty) {
@@ -2834,14 +2907,11 @@ class _ChatScreenState extends State<ChatScreen>
       currentChannelId: c.currentChannelId,
       controller: c,
       previewCache: _drawerPreviewCache,
-      onNewSession: () {
-        _persistUnsentComposerBeforeLeave();
-        c.createNewGroupSession();
-      },
       onSwitchSession: _openDrawerSession,
       onBatchDelete: (ids) => c.batchDeleteSessions(ids, isGroup: true),
       listRefreshTick: refreshTick,
       selectionModeRequest: selectionModeRequest,
+      selectionMode: selectionMode,
       onViewTrace: (channelId, channelName) async {
         await _closeDrawerAndWait();
         if (!mounted) return;
@@ -2849,16 +2919,6 @@ class _ChatScreenState extends State<ChatScreen>
       },
       onForkSession: (session) => _forkDrawerSession(session, isGroup: true),
       onResetSession: () => _resetDrawerSession(isGroup: true),
-      // 「更多」按钮放「新建会话」行右侧，搜索栏只保留输入。
-      moreButton: SessionListHeaderMoreButton(
-        sessions: sessions,
-        currentChannelId: c.currentChannelId,
-        databaseService: c.localDatabaseService,
-        refreshTick: refreshTick,
-        onMarkAll: () => _markAllDrawerSessionsRead(sessions, refreshTick),
-        onEnterSelectionMode:
-            sessions.length > 1 ? () => selectionModeRequest.value++ : null,
-      ),
     );
   }
 
@@ -2895,6 +2955,7 @@ class _ChatScreenState extends State<ChatScreen>
     final l10n = AppLocalizations.of(context);
     final refreshTick = ValueNotifier<int>(0);
     final selectionModeRequest = ValueNotifier<int>(0);
+    final selectionMode = ValueNotifier<bool>(false);
     final cacheHit = cacheKey != null && cacheKey == _drawerSessionsCacheKey;
     // 换了 agent / 群：旧预览和滚动位置都属于上一份列表，立刻丢掉。
     if (!cacheHit) {
@@ -2904,6 +2965,9 @@ class _ChatScreenState extends State<ChatScreen>
     final sessions = ValueNotifier<List<Channel>>(
       cacheHit ? _drawerSessionsCache : const <Channel>[],
     );
+    _drawerSessionsNotifier = sessions;
+    _drawerReloadSessions = loadSessions;
+    _drawerSessionsLive = true;
     try {
       final width = _chatDrawerWidth(context);
       final handle = gestureMode
@@ -2922,6 +2986,7 @@ class _ChatScreenState extends State<ChatScreen>
               l10n: l10n,
               refreshTick: refreshTick,
               selectionModeRequest: selectionModeRequest,
+              selectionMode: selectionMode,
               // 桌面端抽屉 header 提供钉住按钮：转固定停靠面板。
               onPinToggle: LayoutUtils.isDesktopLayout(context)
                   ? _pinPanelFromDrawer
@@ -2943,9 +3008,13 @@ class _ChatScreenState extends State<ChatScreen>
       }));
 
       // 会话查询排在 push 之后：抽屉此刻已经跟手，这里只负责把内容填进去。
+      // generation 与分叉后的重拉共用：先发出的旧查询不能覆盖更新的结果。
+      final loadGeneration = ++_drawerLoadGeneration;
       try {
         final loaded = await loadSessions();
-        if (mounted) {
+        if (mounted &&
+            _drawerSessionsNotifier == sessions &&
+            loadGeneration == _drawerLoadGeneration) {
           // 同一份 id/顺序再赋新 List 会让 ValueListenableBuilder 整棵重
           // 建 ChatMoreDrawer（搜索框焦点、列表 element 都重建）。缓存命
           // 中时列表已经在画，结构没变就只更新缓存引用。
@@ -2958,7 +3027,7 @@ class _ChatScreenState extends State<ChatScreen>
           }
         }
       } catch (e) {
-        if (mounted) {
+        if (mounted && loadGeneration == _drawerLoadGeneration) {
           showTopToast(
             context,
             loadFailedMessage(e),
@@ -2980,6 +3049,9 @@ class _ChatScreenState extends State<ChatScreen>
     } finally {
       _drawerHandle = null;
       _isChatDrawerOpen = false;
+      _drawerSessionsNotifier = null;
+      _drawerReloadSessions = null;
+      _drawerSessionsLive = false;
       // 钉住按钮会先关抽屉再固定，此时面板子树可能仍在退场（路由未
       // 销毁）：notifier 的 dispose 延后到路由彻底销毁（与上面注释同理，
       // 避免 "used after being disposed"）。
@@ -2989,11 +3061,13 @@ class _ChatScreenState extends State<ChatScreen>
         unawaited(drawerRoute.dismissed.then((_) {
           refreshTick.dispose();
           selectionModeRequest.dispose();
+          selectionMode.dispose();
           list.dispose();
         }));
       } else {
         refreshTick.dispose();
         selectionModeRequest.dispose();
+        selectionMode.dispose();
         list.dispose();
       }
     }
@@ -3869,13 +3943,32 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
-  /// 单聊 / 群聊顶部「沉淀为指令」入口：触发内置 distill 指令。
+  /// 单聊 / 群聊顶栏统一的「当前讨论转化」菜单：转玉简 + 沉淀为指令。
+  /// 两项针对的都是当前会话消息流，不再强迫用户先滑开会话抽屉再滑到底部。
   Widget _buildDistillMenuButton(AppLocalizations l10n) {
     return PopupMenuButton<String>(
-      tooltip: l10n.instructionSet_distill,
-      icon: const Icon(Icons.playlist_add_check_outlined),
-      onSelected: (_) => unawaited(_triggerDistillInstruction()),
+      key: const Key('chat_discussion_actions_menu'),
+      tooltip: l10n.chat_discussionTools,
+      icon: const Icon(Icons.auto_awesome_outlined),
+      onSelected: (value) {
+        switch (value) {
+          case 'jade':
+            _convertCurrentDiscussionToJadeSlip();
+          case 'distill':
+            unawaited(_triggerDistillInstruction());
+        }
+      },
       itemBuilder: (context) => [
+        PopupMenuItem<String>(
+          value: 'jade',
+          child: Row(
+            children: [
+              const Icon(Icons.assignment_turned_in_outlined, size: 18),
+              const SizedBox(width: 8),
+              Text(qc(l10n, 'convertDiscussion')),
+            ],
+          ),
+        ),
         PopupMenuItem<String>(
           value: 'distill',
           child: Row(

@@ -68,7 +68,6 @@ void main() {
       sessions: sessions,
       currentChannelId: currentChannelId,
       controller: controller,
-      onNewSession: () {},
       onSwitchSession: (_) {},
       onBatchDelete: onBatchDelete,
       listRefreshTick: ValueNotifier(0),
@@ -169,7 +168,6 @@ void main() {
         sessions: sessions,
         // 不设当前会话：两个判断（当前会话 / 群根会话）分开验证。
         controller: controller,
-        onNewSession: () {},
         onSwitchSession: (_) {},
         onBatchDelete: (_) {},
         listRefreshTick: ValueNotifier(0),
@@ -208,7 +206,6 @@ void main() {
         sessions: sessions,
         currentChannelId: 'g2',
         controller: controller,
-        onNewSession: () {},
         onSwitchSession: (_) {},
         onBatchDelete: (_) {},
         listRefreshTick: ValueNotifier(0),

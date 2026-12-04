@@ -5,11 +5,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/l10n/app_localizations.dart';
 import 'package:shepaw/models/channel.dart';
 import 'package:shepaw/peer/models/folded_sessions.dart';
-import 'package:shepaw/screens/session_history_screen.dart';
 import 'package:shepaw/peer/services/hub_folded_sessions.dart';
 import 'package:shepaw/peer/services/peer_connection_manager.dart';
+import 'package:shepaw/screens/flow_run_screen.dart';
+import 'package:shepaw/screens/group_view_screen.dart';
+import 'package:shepaw/screens/session_history_screen.dart';
 import 'package:shepaw/widgets/chat/agent_session_folders.dart';
 
+/// 主机摘要的假实现：把请求带回一条 `agent_sessions_resp`。
 HubFoldedSessions _host(
         StreamController<PeerControlEvent> bus, Object? folders) =>
     HubFoldedSessions(
@@ -26,7 +29,7 @@ HubFoldedSessions _host(
       },
     );
 
-/// 摘要之外还答得出组明细：用来试「就地展开」。
+/// 摘要之外还答得出组明细：旧主机回包形状在这里留作兼容参照。
 HubFoldedSessions _hostWithItems(StreamController<PeerControlEvent> bus) =>
     HubFoldedSessions(
       events: bus.stream,
@@ -66,264 +69,128 @@ HubFoldedSessions _hostWithItems(StreamController<PeerControlEvent> bus) =>
       },
     );
 
-/// 真实用法的外层：展开态由它持有（[AgentSessionFolders] 自己没有展开态，
-/// 没有 [AgentSessionFolders.onToggle] 就点不开）。
-///
-/// 面板里还会在「展开那一行滑出可视区」时盖一行上去，那是面板自己的事；
-/// 这两个用例只关心就地展开 / 收起。
-class _WithExpandedState extends StatefulWidget {
-  const _WithExpandedState({
-    required this.peerId,
-    required this.remoteAgentId,
-    required this.client,
-    this.refresh,
-  });
+/// 需要核对分叉请求里的 agent_id：记录发出的帧，并答一个成功的分叉回包。
+HubFoldedSessions _recordingHost(
+  StreamController<PeerControlEvent> bus, {
+  required Object? folders,
+  required List<Map<String, dynamic>> sent,
+}) =>
+    HubFoldedSessions(
+      events: bus.stream,
+      send: (peerId, frame) async {
+        sent.add(Map<String, dynamic>.from(frame));
+        final id = frame['request_id'];
+        if (frame['type'] == 'agent_session_fork_req') {
+          bus.add(PeerControlEvent(peerId: peerId, data: {
+            'type': 'agent_session_fork_resp',
+            'request_id': id,
+            'ok': true,
+            'session_id': 'forked-r9',
+          }));
+          return true;
+        }
+        bus.add(PeerControlEvent(peerId: peerId, data: {
+          'type': 'agent_sessions_resp',
+          'request_id': id,
+          'agent_id': 'a1',
+          'sessions': [],
+          'folders': folders,
+        }));
+        return true;
+      },
+    );
 
-  final String peerId;
-  final String remoteAgentId;
-  final HubFoldedSessions client;
-  final Future<void> Function(String, String)? refresh;
-
-  @override
-  State<_WithExpandedState> createState() => _WithExpandedStateState();
+/// 数据源现在不画任何行：[builder] 把控制器交给用例，自己只画一行摘要文字。
+class _Source {
+  SessionFolderController? controller;
+  BuildContext? context;
 }
 
-class _WithExpandedStateState extends State<_WithExpandedState> {
-  SessionFolderSummary? _expanded;
+/// 记录 push 出来的页面。直接拿 `MaterialPageRoute.builder` 造 widget 断言，
+/// 不把 FlowRunScreen / 历史页真正跑起来（它们会各自再问一次主机）。
+class _RouteLog extends NavigatorObserver {
+  final List<MaterialPageRoute<void>> pushed = [];
 
   @override
-  Widget build(BuildContext context) {
-    return CustomScrollView(
-      slivers: [
-        SliverToBoxAdapter(
-          child: AgentSessionFolders(
-            peerId: widget.peerId,
-            remoteAgentId: widget.remoteAgentId,
-            client: widget.client,
-            refresh: widget.refresh,
-            expandedKind: _expanded?.kind,
-            onToggle: (summary) => setState(() {
-              _expanded = _expanded?.kind == summary.kind ? null : summary;
-            }),
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    // MaterialApp 的 home 路由也会 didPush；它没有 previousRoute，别算进去。
+    if (route is MaterialPageRoute<void> && previousRoute != null) {
+      pushed.add(route);
+    }
+    super.didPush(route, previousRoute);
+  }
+}
+
+Widget _sourcePage(
+  _Source source, {
+  required HubFoldedSessions client,
+  required _RouteLog routes,
+  Object? sourceKey,
+  List<Channel> flowTasks = const [],
+  String flowLatestTitle = '',
+  Widget Function(Channel)? flowTaskTile,
+  Future<void> Function(String, String)? refresh,
+  void Function(String)? onForked,
+  ValueNotifier<int>? refreshTick,
+}) {
+  return MaterialApp(
+    locale: const Locale('zh'),
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    navigatorObservers: [routes],
+    home: Scaffold(
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AgentSessionFolders(
+            key: sourceKey == null ? null : ValueKey<Object>(sourceKey),
+            peerId: 'p1',
+            remoteAgentId: 'a1',
+            client: client,
+            refreshTick: refreshTick,
+            refresh: refresh,
+            onForked: onForked,
+            flowTasks: flowTasks,
+            flowLatestTitle: flowLatestTitle,
+            flowTaskTile: flowTaskTile,
+            builder: (context, folders) {
+              source.controller = folders;
+              source.context = context;
+              final text = folders.folders
+                  .map((f) => '${f.kind.wire}:${f.count}')
+                  .join(',');
+              return Text('folders:$text');
+            },
           ),
-        ),
-      ],
-    );
+          const Text('私聊会话'),
+        ],
+      ),
+    ),
+  );
+}
+
+/// 主机摘要是异步回的：用有界 pump 等回包，别 pumpAndSettle（真页面上会
+/// 有转不完的 spinner）。
+Future<void> _pumpHost(WidgetTester tester) async {
+  for (var i = 0; i < 6; i++) {
+    await tester.pump(const Duration(milliseconds: 20));
   }
 }
 
 void main() {
   setUp(FoldedFolderMemory.debugClear);
 
-  testWidgets('tapping a folder expands it in place, no new page',
-      (tester) async {
+  testWidgets('builder 收到主机摘要，排除主机 flow 并合入本机 flow 组', (tester) async {
     final bus = StreamController<PeerControlEvent>.broadcast();
-    await tester.pumpWidget(MaterialApp(
-      locale: const Locale('zh'),
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(
-        body: _WithExpandedState(
-          peerId: 'p1',
-          remoteAgentId: 'a1',
-          client: _hostWithItems(bus),
-        ),
-      ),
-    ));
-    for (var i = 0; i < 4; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-    expect(find.text('群聊 · 6'), findsOneWidget);
-    // 收着的时候组里的会话不出现。
-    expect(find.text('周会'), findsNothing);
-
-    await tester.tap(find.text('群聊 · 6'));
-    await tester.pumpAndSettle();
-    expect(find.text('周会'), findsOneWidget);
-    // 就地展开：没有推新页面（新页面会带自己的 AppBar）。
-    expect(find.byType(AppBar), findsNothing);
-    // 展开后那一行折叠组固定在列表上方，会话行在它下面；列表里不再重复画
-    // 这一组。
-    expect(
-      tester.getRect(find.text('周会')).top,
-      greaterThan(tester.getRect(find.text('群聊 · 6')).top),
-    );
-
-    // 点固定那一行收起 —— 不用滑回最顶部。
-    await tester.tap(find.text('群聊 · 6'));
-    await tester.pumpAndSettle();
-    expect(find.text('周会'), findsNothing);
-    await bus.close();
-  });
-
-  testWidgets('non-empty folders show as rows with their counts',
-      (tester) async {
-    final bus = StreamController<PeerControlEvent>.broadcast();
-    await tester.pumpWidget(MaterialApp(
-      locale: const Locale('zh'),
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(
-        body: AgentSessionFolders(
-          peerId: 'p1',
-          remoteAgentId: 'a1',
-          client: _host(bus, [
-            {'kind': 'group', 'count': 6, 'latest_title': '周会'},
-            {'kind': 'flow', 'count': 2, 'latest_title': 'review'},
-          ]),
-        ),
-      ),
-    ));
-    for (var i = 0; i < 4; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-    expect(find.text('群聊 · 6'), findsOneWidget);
-    // 主机按运行汇总的「工作流」组不进这个抽屉，运行记录在工作流页面看。
-    expect(find.text('工作流 · 2'), findsNothing);
-    expect(find.text('review'), findsNothing);
-    expect(find.text('周会'), findsOneWidget);
-    await bus.close();
-  });
-
-  testWidgets('an old host without folders leaves the list untouched',
-      (tester) async {
-    final bus = StreamController<PeerControlEvent>.broadcast();
-    await tester.pumpWidget(MaterialApp(
-      locale: const Locale('zh'),
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(
-        body: AgentSessionFolders(
-          peerId: 'p1',
-          remoteAgentId: 'a1',
-          client: _host(bus, null),
-        ),
-      ),
-    ));
-    for (var i = 0; i < 4; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-    expect(find.byType(ListTile), findsNothing);
-    await bus.close();
-  });
-
-  testWidgets('forking a folded session refreshes the flat list right away',
-      (tester) async {
-    final bus = StreamController<PeerControlEvent>.broadcast();
-    var forkAsked = 0;
-    var summariesAsked = 0;
-    final client = HubFoldedSessions(
-      events: bus.stream,
-      send: (peerId, frame) async {
-        final id = frame['request_id'];
-        switch (frame['type']) {
-          case 'agent_session_fork_req':
-            forkAsked++;
-            bus.add(PeerControlEvent(peerId: peerId, data: {
-              'type': 'agent_session_fork_resp',
-              'request_id': id,
-              'ok': true,
-              'session_id': 'new-1',
-            }));
-          case 'agent_sessions_req':
-            if (frame['type'] == 'agent_group_view_req') {
-              bus.add(PeerControlEvent(peerId: peerId, data: {
-                'type': 'agent_group_view_resp',
-                'agent_id': 'a1',
-                'group_id': 'g1',
-                'session_id': 's1',
-                'read_only': true,
-                'total': 1,
-                'messages': [
-                  {
-                    'role': 'agent',
-                    'content': '我在群里说的话',
-                    'message_id': 'm1',
-                    'created_at': '2026-10-31T00:00:00.000Z',
-                  }
-                ],
-              }));
-              return true;
-            }
-            // 带 folder 的是组明细；不带的是摘要。
-            if (frame['folder'] == null) {
-              summariesAsked++;
-              bus.add(PeerControlEvent(peerId: peerId, data: {
-                'type': 'agent_sessions_resp',
-                'request_id': id,
-                'agent_id': 'a1',
-                'sessions': [],
-                'folders': [
-                  {'kind': 'group', 'count': 1, 'latest_title': '周会'},
-                ],
-              }));
-            } else {
-              bus.add(PeerControlEvent(peerId: peerId, data: {
-                'type': 'agent_sessions_resp',
-                'request_id': id,
-                'agent_id': 'a1',
-                'folder': frame['folder'],
-                'sessions': [
-                  {
-                    'session_id': 'part-group-g1-s1',
-                    'title': '群里的话',
-                    'updated_at': 1,
-                    'origin': {
-                      'kind': 'group',
-                      'group_id': 'g1',
-                      'session_id': 's1'
-                    },
-                  },
-                ],
-              }));
-            }
-        }
-        return true;
-      },
-    );
-    final refreshed = <String>[];
-    await tester.pumpWidget(MaterialApp(
-      locale: const Locale('zh'),
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(
-        body: _WithExpandedState(
-          peerId: 'p1',
-          remoteAgentId: 'a1',
-          client: client,
-          refresh: (peerId, remoteAgentId) async {
-            refreshed.add('$peerId|$remoteAgentId');
-          },
-        ),
-      ),
-    ));
-    for (var i = 0; i < 4; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-    expect(find.text('群聊 · 1'), findsOneWidget);
-    expect(summariesAsked, 1);
-
-    // 进组明细 → 打开群聊视角 → 分叉（标题栏的按钮一定点得到）。
-    await tester.tap(find.text('群聊 · 1'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('群里的话'));
-    // 等路由动画走完：转场途中按钮还在屏幕外面，点不到。
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('分叉到私聊'));
-    await tester.pumpAndSettle();
-
-    expect(forkAsked, 1);
-
-    // 分叉之后立刻对齐一次主机名单：新私聊不用等下一次同步才出现。
-    expect(refreshed, ['p1|a1']);
-    // 折叠组也顺手重刷了。
-    expect(summariesAsked, 2);
-    await tester.pumpWidget(const SizedBox());
-    await bus.close();
-  });
-
-  testWidgets('工作流折叠组展开的是这个 agent 的节点会话，不是运行名称', (tester) async {
-    final bus = StreamController<PeerControlEvent>.broadcast();
+    addTearDown(bus.close);
+    final source = _Source();
+    final routes = _RouteLog();
+    final client = _host(bus, [
+      {'kind': 'group', 'count': 6, 'latest_title': '周会'},
+      {'kind': 'flow', 'count': 2, 'latest_title': 'review'},
+      {'kind': 'ide', 'count': 1, 'latest_title': 'Cursor'},
+      {'kind': 'terminal', 'count': 3, 'latest_title': '跑测试'},
+    ]);
     final tasks = [
       Channel.withMemberIds(
         id: 'psess_flow_deadbe12_impl',
@@ -332,204 +199,353 @@ void main() {
         memberIds: const ['u', 'a'],
       ),
     ];
-    SessionFolderSummary? expanded;
-    await tester.pumpWidget(MaterialApp(
-      locale: const Locale('zh'),
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(
-        body: StatefulBuilder(
-          builder: (context, setState) => AgentSessionFolders(
-            peerId: 'p1',
-            remoteAgentId: 'a1',
-            client: _host(bus, [
-              {
-                'kind': 'flow',
-                'count': 1,
-                'latest_title': '工作流的每个组件之间能否支持拖拽',
-              },
-            ]),
-            expandedKind: expanded?.kind,
-            flowTasks: tasks,
-            flowLatestTitle: '【任务】工作流页面设计哪些地方不合理',
-            flowTaskTile: (session) => ListTile(title: Text(session.name)),
-            onToggle: (summary) => setState(() {
-              expanded = expanded?.kind == summary.kind ? null : summary;
-            }),
-          ),
-        ),
-      ),
+    await tester.pumpWidget(_sourcePage(
+      source,
+      client: client,
+      routes: routes,
+      flowTasks: tasks,
+      flowLatestTitle: '【任务】工作流页面设计',
+      flowTaskTile: (_) => const SizedBox(),
     ));
-    for (var i = 0; i < 4; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-    expect(find.text('工作流 · 1'), findsOneWidget);
-    expect(find.text('【任务】工作流页面设计哪些地方不合理'), findsOneWidget);
-    expect(find.text('工作流的每个组件之间能否支持拖拽'), findsNothing);
-    expect(find.text('工作流 · review-loop · impl'), findsNothing);
+    await _pumpHost(tester);
 
-    await tester.tap(find.text('工作流 · 1'));
-    await tester.pump();
-    expect(find.text('工作流 · review-loop · impl'), findsOneWidget);
-    await bus.close();
+    final controller = source.controller!;
+    // 主机按运行汇总的 flow 组不进抽屉，改由这个 Agent 的节点会话合成。
+    expect(
+      controller.folders.map((f) => f.kind),
+      [
+        SessionFolderKind.group,
+        SessionFolderKind.flow,
+        SessionFolderKind.ide,
+        SessionFolderKind.terminal,
+      ],
+    );
+    expect(controller.folders.map((f) => f.count), [6, 1, 1, 3]);
+    expect(controller.contains(SessionFolderKind.flow), isTrue);
+    expect(controller.contains(SessionFolderKind.delegated), isFalse);
+    expect(controller.peerId, 'p1');
+    expect(controller.remoteAgentId, 'a1');
+    expect(controller.client, same(client));
+    expect(
+        find.text('folders:group:6,flow:1,ide:1,terminal:3'), findsOneWidget);
+    // 手风琴已删：数据源自己一行 ListTile 都不画。
+    expect(find.byType(ListTile), findsNothing);
   });
 
-  testWidgets('A9-3: delegated 条目用抽屉 agent，而不是 from_agent 发起方', (tester) async {
+  testWidgets('旧主机没有 folders 时控制器给出空列表', (tester) async {
     final bus = StreamController<PeerControlEvent>.broadcast();
-    final sent = <Map<String, dynamic>>[];
-    final client = HubFoldedSessions(
-      events: bus.stream,
+    addTearDown(bus.close);
+    final source = _Source();
+    final routes = _RouteLog();
+
+    await tester.pumpWidget(_sourcePage(
+      source,
+      client: _host(bus, null),
+      routes: routes,
+    ));
+    await _pumpHost(tester);
+
+    expect(source.controller!.folders, isEmpty);
+    expect(find.text('folders:'), findsOneWidget);
+    expect(find.byType(ListTile), findsNothing);
+  });
+
+  testWidgets('缓存摘要首帧就画出，回包到达后列表不抖', (tester) async {
+    final folders = [
+      {'kind': 'ide', 'count': 1, 'latest_title': 'Cursor'},
+      {'kind': 'terminal', 'count': 3, 'latest_title': '跑测试'},
+    ];
+    final source = _Source();
+    final routes = _RouteLog();
+
+    final first = StreamController<PeerControlEvent>.broadcast();
+    addTearDown(first.close);
+    await tester.pumpWidget(_sourcePage(
+      source,
+      client: _host(first, folders),
+      routes: routes,
+      sourceKey: 'first-open',
+    ));
+    await _pumpHost(tester);
+    expect(find.text('folders:ide:1,terminal:3'), findsOneWidget);
+
+    // 第二次打开：换一个 key 强制新建 State（模拟抽屉收起后重建），主机先不回。
+    final hold = Completer<void>();
+    addTearDown(() {
+      if (!hold.isCompleted) hold.complete();
+    });
+    final second = StreamController<PeerControlEvent>.broadcast();
+    addTearDown(second.close);
+    var asked = 0;
+    final delayed = HubFoldedSessions(
+      events: second.stream,
       send: (peerId, frame) async {
-        sent.add(Map<String, dynamic>.from(frame));
-        if (frame['type'] == 'agent_session_fork_req') {
-          bus.add(PeerControlEvent(peerId: peerId, data: {
-            'type': 'agent_session_fork_resp',
-            'request_id': frame['request_id'],
-            'ok': true,
-            'session_id': 'forked-r9',
-          }));
-          return true;
-        }
-        if (frame['folder'] != null) {
-          bus.add(PeerControlEvent(peerId: peerId, data: {
+        asked++;
+        await hold.future;
+        if (!second.isClosed) {
+          second.add(PeerControlEvent(peerId: peerId, data: {
             'type': 'agent_sessions_resp',
             'request_id': frame['request_id'],
             'agent_id': 'a1',
-            'folder': frame['folder'],
-            'sessions': [
-              {
-                'session_id': 'session-r9-delegated',
-                'title': '别的 Agent 发起的会话',
-                'updated_at': 1,
-                'origin': {
-                  'kind': 'delegated',
-                  // 主机把发起方硬编码成惜宝 id；它不是这个会话的归属 agent。
-                  'from_agent': 'she-builtin-agent-001',
-                },
-              },
-            ],
+            'sessions': [],
+            'folders': folders,
           }));
-          return true;
         }
+        return true;
+      },
+    );
+    await tester.pumpWidget(_sourcePage(
+      source,
+      client: delayed,
+      routes: routes,
+      sourceKey: 'second-open',
+    ));
+    // 首帧就直接用缓存，不等主机。
+    expect(find.text('folders:ide:1,terminal:3'), findsOneWidget);
+    expect(asked, 1);
+    final sessionTop = tester.getRect(find.text('私聊会话')).top;
+
+    hold.complete();
+    await _pumpHost(tester);
+    // 摘要没变就不 setState，私聊行停在原处。
+    expect(tester.getRect(find.text('私聊会话')).top, sessionTop);
+    expect(find.text('folders:ide:1,terminal:3'), findsOneWidget);
+  });
+
+  testWidgets('refreshTick 刷新后胶囊计数跟着变', (tester) async {
+    final bus = StreamController<PeerControlEvent>.broadcast();
+    addTearDown(bus.close);
+    var count = 1;
+    final client = HubFoldedSessions(
+      events: bus.stream,
+      send: (peerId, frame) async {
         bus.add(PeerControlEvent(peerId: peerId, data: {
           'type': 'agent_sessions_resp',
           'request_id': frame['request_id'],
           'agent_id': 'a1',
           'sessions': [],
           'folders': [
-            {'kind': 'delegated', 'count': 1, 'latest_title': '转交给我的'},
+            {'kind': 'ide', 'count': count++, 'latest_title': 'Cursor'},
           ],
         }));
         return true;
       },
     );
+    final tick = ValueNotifier<int>(0);
+    addTearDown(tick.dispose);
+    final source = _Source();
+    final routes = _RouteLog();
 
-    await tester.pumpWidget(MaterialApp(
-      locale: const Locale('zh'),
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(
-        body: _WithExpandedState(
-          peerId: 'p1',
-          remoteAgentId: 'a1',
-          client: client,
-        ),
-      ),
+    await tester.pumpWidget(_sourcePage(
+      source,
+      client: client,
+      routes: routes,
+      refreshTick: tick,
     ));
-    for (var i = 0; i < 4; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-    await tester.tap(find.textContaining('转交'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('别的 Agent 发起的会话'));
-    // 历史页有加载中的 spinner，pumpAndSettle 不会收敛；用有界 pump。
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
+    await _pumpHost(tester);
+    expect(find.text('folders:ide:1'), findsOneWidget);
 
-    final history = tester.widget<SessionHistoryScreen>(
-      find.byType(SessionHistoryScreen),
-    );
-    // 会话历史 / 分叉请求里的 agent 就是打开历史页用的归属 agent。
-    await history.fork!();
-    final fork = sent.firstWhere(
-      (frame) => frame['type'] == 'agent_session_fork_req',
-    );
-    expect(fork['agent_id'], 'a1',
-        reason: 'delegated/history 条目必须用抽屉当前选中的 agent');
-    expect(fork['agent_id'], isNot('she-builtin-agent-001'));
-    // flow 分支仍用 fromAgent，由上面的 A7-9 用例钉住。
-    await tester.pumpWidget(const SizedBox());
-    await bus.close();
+    tick.value++;
+    await _pumpHost(tester);
+    expect(find.text('folders:ide:2'), findsOneWidget);
   });
 
-  testWidgets('再次打开先画出上次的引擎分组，私聊行不再下移', (tester) async {
-    final folders = [
-      {'kind': 'ide', 'count': 1, 'latest_title': 'Cursor'},
-      {'kind': 'terminal', 'count': 3, 'latest_title': '跑测试'},
-    ];
-    Widget page(HubFoldedSessions client) => MaterialApp(
-          locale: const Locale('zh'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: Scaffold(
-            body: Column(
-              children: [
-                AgentSessionFolders(
-                  peerId: 'p1',
-                  remoteAgentId: 'a1',
-                  client: client,
-                ),
-                const ListTile(title: Text('私聊会话')),
-              ],
-            ),
-          ),
-        );
+  testWidgets('openSession：群聊进 GroupViewScreen，且用抽屉的 agent', (tester) async {
+    final bus = StreamController<PeerControlEvent>.broadcast();
+    addTearDown(bus.close);
+    final source = _Source();
+    final routes = _RouteLog();
 
-    final first = StreamController<PeerControlEvent>.broadcast();
-    addTearDown(first.close);
-    await tester.pumpWidget(page(_host(first, folders)));
-    for (var i = 0; i < 4; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
+    await tester.pumpWidget(_sourcePage(
+      source,
+      client: _hostWithItems(bus),
+      routes: routes,
+    ));
+    await _pumpHost(tester);
+
+    source.controller!.openSession(
+      source.context!,
+      const FoldedSession(
+        sessionId: 'part-group-g1-s1',
+        title: '周会',
+        updatedAt: 1,
+        source: 'group',
+        originKind: 'group',
+        groupId: 'g1',
+        groupSessionId: 's1',
+      ),
+    );
+    expect(routes.pushed, hasLength(1));
+    final page = routes.pushed.single.builder(source.context!);
+    expect(page, isA<GroupViewScreen>());
+    expect((page as GroupViewScreen).agentId, 'a1');
+    expect(page.groupId, 'g1');
+    expect(page.peerId, 'p1');
+  });
+
+  testWidgets('openSession：delegated / terminal 走只读历史，不用 from_agent',
+      (tester) async {
+    final bus = StreamController<PeerControlEvent>.broadcast();
+    addTearDown(bus.close);
+    final sent = <Map<String, dynamic>>[];
+    final source = _Source();
+    final routes = _RouteLog();
+
+    await tester.pumpWidget(_sourcePage(
+      source,
+      client: _recordingHost(
+        bus,
+        folders: [
+          {'kind': 'delegated', 'count': 1, 'latest_title': '转交给我的'},
+          {'kind': 'terminal', 'count': 1, 'latest_title': '跑测试'},
+        ],
+        sent: sent,
+      ),
+      routes: routes,
+    ));
+    await _pumpHost(tester);
+
+    source.controller!.openSession(
+      source.context!,
+      const FoldedSession(
+        sessionId: 'session-r9-delegated',
+        title: '别的 Agent 发起的会话',
+        updatedAt: 1,
+        source: 'delegated',
+        originKind: 'delegated',
+        // 主机把发起方硬编码成惜宝 id；它不是这个会话的归属 agent。
+        fromAgent: 'she-builtin-agent-001',
+      ),
+    );
+    source.controller!.openSession(
+      source.context!,
+      const FoldedSession(
+        sessionId: 'part-terminal-1',
+        title: '在终端里跑测试',
+        updatedAt: 1,
+        source: 'terminal',
+        originKind: 'terminal',
+        fromAgent: 'agent-from-another-drawer',
+      ),
+    );
+
+    expect(routes.pushed, hasLength(2));
+    for (final route in routes.pushed) {
+      final page = route.builder(source.context!);
+      expect(page, isA<SessionHistoryScreen>());
+      // forFolderSession 的 fork 闭包带着归属 agent：直接调它核对请求帧。
+      await (page as SessionHistoryScreen).fork!();
     }
-    expect(find.text('引擎客户端 · 1'), findsOneWidget);
-    expect(find.text('引擎终端 · 3'), findsOneWidget);
+    final forks = sent
+        .where((frame) => frame['type'] == 'agent_session_fork_req')
+        .toList();
+    expect(forks, hasLength(2));
+    for (final fork in forks) {
+      expect(fork['agent_id'], 'a1',
+          reason: 'delegated/terminal 条目必须用抽屉当前选中的 agent');
+      expect(fork['agent_id'], isNot('she-builtin-agent-001'));
+    }
+  });
 
-    // 第二次打开：主机先不回。第一帧就要有分组，私聊行停在分组下面。
-    final hold = Completer<void>();
-    final second = StreamController<PeerControlEvent>.broadcast();
-    addTearDown(second.close);
-    addTearDown(() {
-      if (!hold.isCompleted) hold.complete();
-    });
-    final delayed = HubFoldedSessions(
-      events: second.stream,
+  testWidgets('afterFork 刷新平铺名单并重新问一次主机摘要', (tester) async {
+    final bus = StreamController<PeerControlEvent>.broadcast();
+    addTearDown(bus.close);
+    var count = 1;
+    var summariesAsked = 0;
+    final events = <String>[];
+    final client = HubFoldedSessions(
+      events: bus.stream,
       send: (peerId, frame) async {
-        await hold.future;
-        second.add(PeerControlEvent(peerId: peerId, data: {
+        summariesAsked++;
+        events.add('summary');
+        bus.add(PeerControlEvent(peerId: peerId, data: {
           'type': 'agent_sessions_resp',
           'request_id': frame['request_id'],
           'agent_id': 'a1',
           'sessions': [],
-          'folders': folders,
+          'folders': [
+            {'kind': 'group', 'count': count++, 'latest_title': '周会'},
+          ],
         }));
         return true;
       },
     );
-    await tester.pumpWidget(page(delayed));
-    expect(find.text('引擎客户端 · 1'), findsOneWidget);
-    expect(find.text('引擎终端 · 3'), findsOneWidget);
-    final sessionTop = tester.getRect(find.text('私聊会话')).top;
-    expect(
-      sessionTop,
-      greaterThanOrEqualTo(tester.getRect(find.text('引擎终端 · 3')).bottom - 1),
-    );
+    final refreshed = <String>[];
+    final forked = <String>[];
+    final source = _Source();
+    final routes = _RouteLog();
 
-    hold.complete();
-    for (var i = 0; i < 4; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-    expect(tester.getRect(find.text('私聊会话')).top, sessionTop);
-    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(_sourcePage(
+      source,
+      client: client,
+      routes: routes,
+      refresh: (peerId, remoteAgentId) async {
+        refreshed.add('$peerId|$remoteAgentId');
+        events.add('refresh');
+      },
+      onForked: (id) {
+        forked.add(id);
+        events.add('forked');
+      },
+    ));
+    await _pumpHost(tester);
+    expect(summariesAsked, 1);
+    expect(find.text('folders:group:1'), findsOneWidget);
+
+    await source.controller!.afterFork('new-1');
+    await tester.pump();
+
+    expect(forked, ['new-1']);
+    expect(refreshed, ['p1|a1']);
+    expect(summariesAsked, 2);
+    expect(find.text('folders:group:2'), findsOneWidget);
+    // 主机名单镜像进本地库、摘要刷新之后才通知调用方重拉平铺名单，
+    // 否则 ChatScreen 查到的仍是分叉前的旧列表。
+    expect(events, ['summary', 'refresh', 'summary', 'forked']);
+  });
+
+  testWidgets('viewRun 仍把 flow 条目送进运行视图', (tester) async {
+    final bus = StreamController<PeerControlEvent>.broadcast();
+    addTearDown(bus.close);
+    final source = _Source();
+    final routes = _RouteLog();
+
+    await tester.pumpWidget(_sourcePage(
+      source,
+      client: _host(bus, [
+        {'kind': 'group', 'count': 1, 'latest_title': '周会'},
+        {'kind': 'flow', 'count': 1, 'latest_title': 'review'},
+      ]),
+      routes: routes,
+    ));
+    await _pumpHost(tester);
+
+    const flow = FoldedSession(
+      sessionId: 'part-flow-deadbe12',
+      title: 'review-loop',
+      updatedAt: 1,
+      source: 'flow',
+      originKind: 'flow',
+      runId: 'deadbe12',
+    );
+    source.controller!.viewRun(source.context!, flow);
+    expect(routes.pushed, hasLength(1));
+    final page = routes.pushed.single.builder(source.context!);
+    expect(page, isA<FlowRunScreen>());
+    expect((page as FlowRunScreen).peerId, 'p1');
+    expect(page.runId, 'deadbe12');
+
+    // 没有 runId 的条目不该凭空开一个运行页。
+    source.controller!.viewRun(
+      source.context!,
+      const FoldedSession(
+        sessionId: 'part-flow-no-run',
+        title: '无运行记录',
+        updatedAt: 1,
+        source: 'flow',
+        originKind: 'flow',
+      ),
+    );
+    expect(routes.pushed, hasLength(1));
   });
 }

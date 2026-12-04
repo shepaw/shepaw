@@ -61,6 +61,9 @@ class FoldedSession {
     this.fromAgent = '',
     this.hostName = '',
     this.messageCount,
+    // 新版主机额外下发的展示名；旧主机没有这两个字段，App 会本地兜底解析。
+    this.fromAgentName = '',
+    this.groupName = '',
   });
 
   final String sessionId;
@@ -75,6 +78,12 @@ class FoldedSession {
   final String fromAgent;
   final String hostName;
   final int? messageCount;
+
+  /// 发起方 Agent 的可读名称（主机解析不到时为空，由 App 本地兜底）。
+  final String fromAgentName;
+
+  /// 群名称（主机读不到群资料时不下发，由 App 本地兜底）。
+  final String groupName;
 
   bool get isFlow => originKind == 'flow';
   bool get isGroup => originKind == 'group';
@@ -97,6 +106,8 @@ class FoldedSession {
       fromAgent: text(origin['from_agent']),
       hostName: text(origin['host_name']),
       messageCount: (json['message_count'] as num?)?.toInt(),
+      fromAgentName: text(json['from_agent_name']),
+      groupName: text(json['group_name']),
     );
   }
 }

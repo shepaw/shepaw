@@ -8,6 +8,7 @@ import 'package:shepaw/peer/models/folded_sessions.dart';
 import 'package:shepaw/peer/services/hub_folded_sessions.dart';
 import 'package:shepaw/peer/services/peer_connection_manager.dart';
 import 'package:shepaw/widgets/chat/folded_session_items.dart';
+import 'package:shepaw/widgets/session_folders.dart';
 
 void main() {
   test('the search frame carries the query and the agent', () {
@@ -143,7 +144,8 @@ void main() {
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
-        body: SingleChildScrollView(
+        body: SizedBox(
+          height: 600,
           child: SessionFolderItems(
             peerId: 'p1',
             agentId: 'a1',
@@ -162,7 +164,10 @@ void main() {
     expect(find.textContaining('local-command-caveat'), findsNothing);
     // 只剩标记的那条退回时间标签（不是会话 id / UUID），带正文的那条只留正文。
     expect(find.text('term-1'), findsNothing);
-    expect(find.text('1970/1/1 08:00'), findsOneWidget);
+    // 标题清洗为空时退回通用文案，不再拿时间当标题；两条记录右端的时间
+    // 格式相同，所以会出现多次。
+    expect(find.text(sessionFolderShortTime(1)), findsWidgets);
+    expect(find.text('会话记录'), findsOneWidget);
     expect(find.text('跑一下测试'), findsOneWidget);
     await bus.close();
   });
@@ -217,7 +222,8 @@ void main() {
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
-        body: SingleChildScrollView(
+        body: SizedBox(
+          height: 600,
           child: SessionFolderItems(
             peerId: 'p1',
             agentId: 'a1',
@@ -234,9 +240,10 @@ void main() {
     // 提示块不出现在行上；有正文的那条只留正文，只剩提示块的那条退回会话 id。
     expect(find.textContaining('[implicit]'), findsNothing);
     expect(find.text('帮我看看这张图'), findsOneWidget);
-    // 只剩提示块的那条退回时间标签，不是会话 id。
+    // 只剩提示块的那条退回通用文案，不是会话 id / UUID。
     expect(find.text('term-2'), findsNothing);
-    expect(find.text('1970/1/1 08:00'), findsOneWidget);
+    expect(find.text(sessionFolderShortTime(2)), findsWidgets);
+    expect(find.text('会话记录'), findsOneWidget);
     await bus.close();
   });
 
@@ -309,7 +316,8 @@ void main() {
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
-        body: SingleChildScrollView(
+        body: SizedBox(
+          height: 600,
           child: SessionFolderItems(
             peerId: 'p1',
             agentId: 'a1',
@@ -329,7 +337,8 @@ void main() {
     expect(find.text('运行 r1'), findsNothing);
     expect(find.text('review'), findsNothing);
     expect(find.text('impl'), findsNothing);
-    expect(find.textContaining('节点'), findsNothing);
+    // 重构后节点名是第二行的结构化 Pill，不再藏在副标题里。
+    expect(find.textContaining('节点'), findsWidgets);
 
     await tester.tap(find.text('加载更多'));
     await tester.pumpAndSettle();

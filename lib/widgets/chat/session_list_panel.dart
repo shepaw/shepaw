@@ -20,6 +20,7 @@ import '../discard_changes_scope.dart';
 import 'chat_panel_scope.dart';
 import '../session_folders.dart';
 import 'agent_session_folders.dart';
+import 'folded_session_items.dart';
 
 Widget _selectionCheckbox(
   BuildContext context, {
@@ -47,14 +48,13 @@ Widget _selectionCheckbox(
 /// - Switching between sessions
 /// - Batch selection & deletion
 ///
-/// 标题栏已并入抽屉搜索栏，本组件只负责列表本身与批量选择 UI。
-/// 「更多」按钮（[SessionListHeaderMoreButton]）由调用方传入，渲染在
-/// 「新建会话」行右侧。
+/// 标题栏、搜索框与「新建会话 / 列表管理」已并入抽屉工具条，本组件只负责
+/// 胶囊筛选栏、列表本身与批量选择 UI。
 class SessionListPanel extends StatelessWidget {
   final List<Channel> sessions;
   final String? currentChannelId;
   final ChatController controller;
-  final VoidCallback onNewSession;
+
   final ValueChanged<String> onSwitchSession;
   final ValueChanged<List<String>> onBatchDelete;
   final String? agentName;
@@ -67,9 +67,12 @@ class SessionListPanel extends StatelessWidget {
   /// 外部驱动的批量选择进入（「更多」菜单点编辑后自增）。
   final ValueListenable<int> selectionModeRequest;
 
-  /// 会话列表「更多」按钮（[SessionListHeaderMoreButton]），渲染在
-  /// 「新建会话」行右侧；为空则整行保持纯新建入口。
-  final Widget? moreButton;
+
+  /// 折叠组里分叉成功后通知宿主重拉平铺名单，切回「私聊」时能看到新会话。
+  final void Function(String sessionId)? onForked;
+
+  /// 批量选择状态：由列表层写入，抽屉据此隐藏搜索 / 新建工具条。
+  final ValueNotifier<bool>? selectionMode;
 
   /// 每会话底部菜单「查看 Trace」回调（按该会话过滤）。
   final void Function(String channelId, String channelName)? onViewTrace;
@@ -98,7 +101,6 @@ class SessionListPanel extends StatelessWidget {
     required this.sessions,
     this.currentChannelId,
     required this.controller,
-    required this.onNewSession,
     required this.onSwitchSession,
     required this.onBatchDelete,
     this.agentName,
@@ -106,7 +108,8 @@ class SessionListPanel extends StatelessWidget {
     this.agentId,
     required this.listRefreshTick,
     required this.selectionModeRequest,
-    this.moreButton,
+    this.selectionMode,
+    this.onForked,
     this.onViewTrace,
     this.onForkSession,
     this.onCopyToAgent,
@@ -122,12 +125,10 @@ class SessionListPanel extends StatelessWidget {
       sessions: sessions,
       currentChannelId: currentChannelId,
       controller: controller,
-      onNewSession: onNewSession,
       onSwitchSession: onSwitchSession,
       onBatchDelete: onBatchDelete,
       listRefreshTick: listRefreshTick,
       selectionModeRequest: selectionModeRequest,
-      moreButton: moreButton,
       onViewTrace: onViewTrace,
       onForkSession: onForkSession,
       onCopyToAgent: onCopyToAgent,
@@ -135,6 +136,9 @@ class SessionListPanel extends StatelessWidget {
       previewCache: previewCache,
       foldersClient: foldersClient,
       foldersTarget: foldersTarget,
+      selectionMode: selectionMode,
+      onForked: onForked,
+      agentId: agentId,
     );
   }
 }
@@ -146,14 +150,15 @@ class _SessionListContent extends StatefulWidget {
   /// 用于读取 [ChatService.typingChannelIds] 以显示会话的「输入中」状态。
   final ChatController controller;
 
-  final VoidCallback onNewSession;
   final ValueChanged<String> onSwitchSession;
   final ValueChanged<List<String>> onBatchDelete;
   final ValueListenable<int> listRefreshTick;
   final ValueListenable<int> selectionModeRequest;
+  final ValueNotifier<bool>? selectionMode;
 
-  /// 会话列表「更多」按钮，渲染在「新建会话」行右侧。
-  final Widget? moreButton;
+  /// 当前聊天对象：切换时重置胶囊选中态（桌面固定面板）。
+  final String? agentId;
+
 
   /// 每会话底部菜单「查看 Trace」回调（按该会话过滤）。
   final void Function(String channelId, String channelName)? onViewTrace;
@@ -176,16 +181,20 @@ class _SessionListContent extends StatefulWidget {
   /// 折叠组要问的主机；为空时按 agentId 查库解析。
   final ({String peerId, String remoteAgentId})? foldersTarget;
 
+  /// 分叉成功后通知宿主重拉平铺名单。
+  final void Function(String sessionId)? onForked;
+
   const _SessionListContent({
     required this.sessions,
     this.currentChannelId,
     required this.controller,
-    required this.onNewSession,
     required this.onSwitchSession,
     required this.onBatchDelete,
     required this.listRefreshTick,
     required this.selectionModeRequest,
-    this.moreButton,
+    this.selectionMode,
+    this.agentId,
+    this.onForked,
     this.onViewTrace,
     this.onForkSession,
     this.onCopyToAgent,
@@ -207,24 +216,10 @@ class _SessionListContentState extends State<_SessionListContent> {
   /// 查库解析出来的折叠组目标；调用方直接给（[widget.foldersTarget]）时不用它。
   ({String peerId, String remoteAgentId})? _resolvedFoldersTarget;
 
-  /// 当前展开的那一组。放在这一层是为了让上方那一行能收起它。
-  SessionFolderSummary? _expanded;
+  /// 当前选中的来源胶囊；null = 私聊。切来源只换主体，不重新问主机摘要。
+  SessionFolderKind? _selectedFolder;
 
-  /// 列表的滚动位置。收起折叠组时要跳回 [_offsetBeforeExpand]。
-  final ScrollController _scrollController = ScrollController();
-  double _offsetBeforeExpand = 0;
-
-  /// 展开着的那一行折叠组（量它有没有滑出可视区）和整个列表区域。
-  final GlobalKey _expandedTileKey = GlobalKey();
-  final GlobalKey _listAreaKey = GlobalKey();
-
-  /// 上面那一行现在盖着没有（展开的那一行已滑出可视区）。
-  bool _showSticky = false;
-
-  /// 展开那一行在滚动内容里的底边位置；滑过它就盖上那一行。
-  double _expandedTileBottomInContent = double.infinity;
-
-  /// 折叠组要问的主机与主机上的 Agent；本机 Agent、群或查不到时为空（不画折叠组）。
+  /// 折叠组要问的主机与主机上的 Agent；本机 Agent、群或查不到时为空（不画胶囊栏）。
   ({String peerId, String remoteAgentId})? get _foldersTarget =>
       widget.foldersTarget ?? _resolvedFoldersTarget;
 
@@ -237,7 +232,12 @@ class _SessionListContentState extends State<_SessionListContent> {
       database: _databaseService,
     );
     if (!mounted || target == null) return;
-    setState(() => _resolvedFoldersTarget = target);
+    final changed = _resolvedFoldersTarget?.peerId != target.peerId ||
+        _resolvedFoldersTarget?.remoteAgentId != target.remoteAgentId;
+    setState(() {
+      _resolvedFoldersTarget = target;
+      if (changed) _selectedFolder = null;
+    });
   }
 
   /// 组件自建的回退缓存（未传入 [previewCache] 时使用，例如测试）。
@@ -347,12 +347,31 @@ class _SessionListContentState extends State<_SessionListContent> {
       oldWidget.listRefreshTick.removeListener(_onExternalListRefresh);
       widget.listRefreshTick.addListener(_onExternalListRefresh);
     }
+    if (widget.selectionModeRequest != oldWidget.selectionModeRequest) {
+      oldWidget.selectionModeRequest.removeListener(_onSelectionModeRequested);
+      widget.selectionModeRequest.addListener(_onSelectionModeRequested);
+    }
     if (widget.currentChannelId != oldWidget.currentChannelId) {
       markSwitchedSessionPreviewsStale(
         _previews,
         fromChannelId: oldWidget.currentChannelId,
         toChannelId: widget.currentChannelId,
       );
+    }
+    // 桌面固定面板切换聊天对象 / 主机时，胶囊回到「私聊」，别把上一个
+    // Agent 的来源列表带过来。
+    if (oldWidget.agentId != widget.agentId ||
+        oldWidget.foldersTarget?.peerId != widget.foldersTarget?.peerId ||
+        oldWidget.foldersTarget?.remoteAgentId !=
+            widget.foldersTarget?.remoteAgentId) {
+      _selectedFolder = null;
+      // 勾选集合属于上一个名单：不清的话底部「删除所选 (N)」会按旧 id
+      // 删掉另一个 Agent 的会话，而用户眼前是新 Agent 的面板。
+      _isSelectionMode = false;
+      _selectedIds.clear();
+      if (widget.selectionMode?.value == true) {
+        widget.selectionMode!.value = false;
+      }
     }
     // 会话被删后缓存条目随手清理
     _previews.removeWhere((k, _) => !widget.sessions.any((s) => s.id == k));
@@ -364,12 +383,16 @@ class _SessionListContentState extends State<_SessionListContent> {
   void dispose() {
     widget.listRefreshTick.removeListener(_onExternalListRefresh);
     widget.selectionModeRequest.removeListener(_onSelectionModeRequested);
-    _scrollController.dispose();
+    // 固定面板被卸载（取消固定 / 窗口缩到非桌面 / 换聊天对象）后，页面级
+    // 的 selectionMode notifier 会活下来；不复位，下次重建面板时工具条会
+    // 一直被当成「批量选择中」隐藏，连退出的入口也一起没了。
+    widget.selectionMode?.value = false;
     super.dispose();
   }
 
   void _onSelectionModeRequested() {
     if (!mounted) return;
+    widget.selectionMode?.value = true;
     setState(() {
       _isSelectionMode = true;
       _selectedIds.clear();
@@ -412,75 +435,154 @@ class _SessionListContentState extends State<_SessionListContent> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-
     return Column(
       children: [
         if (_isSelectionMode) _buildSelectionHeader(l10n),
-        // 「新建会话」行不参与滚动：它比会话行矮（无副标题），留在滚动区里
-        // 会破坏等高前提（见 [_buildList]）。
-        if (!_isSelectionMode) _buildNewSessionItem(context, l10n),
-        // 展开那一组「已经滑出可视区」时，才在列表上方盖一行同名的折叠组：
-        // 滑多远都够得着，点一下收起。没滑出去时不显示 —— 组还在列表里原位，
-        // 顺序不动。
-        if (_expanded != null && _showSticky)
-          _buildStickyFolderRow(context, _expanded!),
-        Expanded(child: _buildList()),
+        Expanded(child: _buildBody(context)),
         if (_isSelectionMode) _buildBottomBar(l10n),
       ],
     );
   }
 
-  /// 展开着的那一行折叠组：钉在列表上方，点它收起。
-  Widget _buildStickyFolderRow(
-    BuildContext context,
-    SessionFolderSummary summary,
-  ) {
-    final theme = Theme.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: theme.scaffoldBackgroundColor,
-        border: Border(bottom: BorderSide(color: theme.dividerColor)),
-      ),
-      child: SessionFolderTile(
-        summary: summary,
-        expanded: true,
-        onTap: _collapseExpanded,
+  /// 列表主体：有来源组时上方一条横向胶囊栏，胶囊选中谁就画谁的独立列表；
+  /// 默认（或没有来源组 / 批量选择）直接是原来的等高私聊列表。
+  Widget _buildBody(BuildContext context) {
+    // 工作流派给这个 Agent 的节点会话收进「工作流」来源。没有来源组
+    // （本机 Agent、群）或正在批量选择时，仍留在平铺列表里。
+    final nestFlowTasks = !_isSelectionMode && _foldersTarget != null;
+    final flowTasks = nestFlowTasks
+        ? [
+            for (final session in widget.sessions)
+              if (session.isFlowTaskSession) session,
+          ]
+        : const <Channel>[];
+    final listed = nestFlowTasks
+        ? [
+            for (final session in widget.sessions)
+              if (!session.isFlowTaskSession) session,
+          ]
+        : widget.sessions;
+    final target = _foldersTarget;
+    if (_isSelectionMode || target == null) {
+      return _buildPrivateList(listed);
+    }
+    return AgentSessionFolders(
+      peerId: target.peerId,
+      remoteAgentId: target.remoteAgentId,
+      refreshTick: widget.listRefreshTick,
+      client: widget.foldersClient,
+      onForked: widget.onForked,
+      flowTasks: flowTasks,
+      flowLatestTitle:
+          flowTasks.isEmpty ? '' : _sessionListTitle(flowTasks.first),
+      flowTaskTile: (session) => _sessionTile(context, session),
+      builder: (context, folders) => _buildFolderView(
+        context,
+        folders,
+        listed,
+        flowTasks,
       ),
     );
   }
 
-  /// 展开某一组：记下此刻的滚动位置，收起时要回到这里。
-  void _toggleExpanded(SessionFolderSummary summary) {
-    final opening = _expanded?.kind != summary.kind;
-    if (opening) {
-      _offsetBeforeExpand =
-          _scrollController.hasClients ? _scrollController.offset : 0;
+  Widget _buildFolderView(
+    BuildContext context,
+    SessionFolderController folders,
+    List<Channel> listed,
+    List<Channel> flowTasks,
+  ) {
+    // 只算「当前有效」的选中项，不急于把 _selectedFolder 清空：主机刷新
+    // 偶尔会短暂漏掉某个组，等它回来时用户原本选的来源应当自动恢复，
+    // 而不是被一帧后的 setState 硬切回私聊。真正被删光的组则一直回落私聊。
+    final wanted = _selectedFolder;
+    final selected = wanted != null && folders.contains(wanted) ? wanted : null;
+    if (selected == null && folders.folders.isEmpty) {
+      return _buildPrivateList(listed);
     }
-    setState(() => _expanded = opening ? summary : null);
-    if (!opening) _restoreScrollOffset();
-    _scheduleStickySync();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SessionFolderChipBar(
+          folders: folders.folders,
+          selected: selected,
+          onSelected: (kind) => setState(() => _selectedFolder = kind),
+          hasUnreadPrivate: _hasUnreadPrivate(listed),
+        ),
+        Expanded(
+          child: KeyedSubtree(
+            key: ValueKey<SessionFolderKind?>(selected),
+            child: _buildSelectedList(
+              context,
+              folders,
+              selected,
+              listed,
+              flowTasks,
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
-  /// 收起：展开时列表内容长了一截（组里的会话行），收起后同样的偏移量会落到
-  /// 列表更深的地方 —— 用户会觉得莫名其妙。所以回到展开前那个位置。
-  void _collapseExpanded() {
-    if (_expanded == null) return;
-    setState(() => _expanded = null);
-    _restoreScrollOffset();
-    _scheduleStickySync();
+  Widget _buildSelectedList(
+    BuildContext context,
+    SessionFolderController folders,
+    SessionFolderKind? selected,
+    List<Channel> listed,
+    List<Channel> flowTasks,
+  ) {
+    if (selected == null) return _buildPrivateList(listed);
+    // 本机工作流节点会话能继续聊，沿用私聊行（预览 / 未读 / 当前行高亮）。
+    if (selected == SessionFolderKind.flow && flowTasks.isNotEmpty) {
+      return ListView.builder(
+        key: const PageStorageKey<String>('flow-task-list'),
+        prototypeItem: const _SessionTilePrototype(),
+        padding: EdgeInsets.zero,
+        itemCount: flowTasks.length,
+        itemBuilder: (context, index) => RepaintBoundary(
+          child: _sessionTile(context, flowTasks[index]),
+        ),
+      );
+    }
+    return SessionFolderItems(
+      key: ValueKey<SessionFolderKind>(selected),
+      peerId: folders.peerId,
+      agentId: folders.remoteAgentId,
+      folder: selected,
+      client: folders.client,
+      showReadOnlyHint: selected != SessionFolderKind.flow,
+      onOpen: (session) => folders.openSession(context, session),
+      onViewRun: (session) => folders.viewRun(context, session),
+      onForked: (id) => unawaited(folders.afterFork(id)),
+    );
   }
 
-  void _restoreScrollOffset() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
-      final position = _scrollController.position;
-      final target = _offsetBeforeExpand
-          .clamp(position.minScrollExtent, position.maxScrollExtent)
-          .toDouble();
-      if (_scrollController.offset != target) {
-        _scrollController.jumpTo(target);
-      }
-    });
+  /// 私聊列表仍是等高 sliver：抽屉收起即销毁整棵路由，重开时新的 viewport
+  /// 要从上次的滚动偏移恢复。给了原型后 Sliver 能由偏移 O(1) 算出首个可见行。
+  /// [PageStorageKey] 保证切到别的来源再切回来时滚动位还在。
+  Widget _buildPrivateList(List<Channel> listed) {
+    return CustomScrollView(
+      key: const PageStorageKey<String>('dm-session-list'),
+      slivers: [
+        SliverPrototypeExtentList.builder(
+          prototypeItem: const _SessionTilePrototype(),
+          itemCount: listed.length,
+          itemBuilder: (context, index) => RepaintBoundary(
+            child: _sessionTile(context, listed[index]),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 除当前会话外是否存在未读私聊（驱动「私聊」胶囊旁的小橙点）。
+  bool _hasUnreadPrivate(List<Channel> listed) {
+    for (final session in listed) {
+      if (session.id == widget.currentChannelId) continue;
+      final count = _previews[session.id]?.data?.$3 ?? 0;
+      if (count > 0) return true;
+    }
+    return false;
   }
 
   Widget _buildSelectionHeader(AppLocalizations l10n) {
@@ -492,10 +594,13 @@ class _SessionListContentState extends State<_SessionListContent> {
             children: [
               IconButton(
                 icon: const Icon(Icons.close),
-                onPressed: () => setState(() {
-                  _isSelectionMode = false;
-                  _selectedIds.clear();
-                }),
+                onPressed: () {
+                  widget.selectionMode?.value = false;
+                  setState(() {
+                    _isSelectionMode = false;
+                    _selectedIds.clear();
+                  });
+                },
               ),
               Text(
                 l10n.chat_selectSessions,
@@ -542,18 +647,9 @@ class _SessionListContentState extends State<_SessionListContent> {
     );
   }
 
-  /// 列表本体：折叠组 + 会话行一起滚。
-  ///
-  /// 折叠组最多六行（群聊 / 其他 Agent 发起 / 工作流 / 引擎客户端 / 引擎终端），
-  /// 早先它和「新建会话」一起钉在滚动区上方，列表再长它也不让位，一直占着抽屉
-  /// 顶上一截。这里把它做成第一个 sliver：往上滑就跟着走，滑到底就是纯会话。
-  ///
-  /// 会话行仍走等高 sliver（[SliverPrototypeExtentList]）：抽屉收起即销毁整棵
-  /// 路由，重开时新的 viewport 要从上次的滚动偏移恢复。变高列表只能从 index 0
-  /// 逐行「建 + 排版」到该偏移（sliver_list.dart 的
-  /// `while (endScrollOffset < scrollOffset)`），滑得越深首帧越重，正好砸在
-  /// 250ms 划入动画上。给了等高原型后 Sliver 能由偏移 O(1) 算出首个可见行，
-  /// 只建可视行。
+  /// 私聊行仍走等高 sliver（[SliverPrototypeExtentList]）：抽屉收起即销毁整棵
+  /// 路由，重开时新的 viewport 要从上次的滚动偏移恢复；原型让它能由偏移 O(1)
+  /// 算出首个可见行，只建可视行。来源组不再铺在列表里，改由胶囊栏切换。
 
   /// 列表上这一行的标题：首条消息的第一句，没有就用会话名。
   String _sessionListTitle(Channel session) {
@@ -564,153 +660,6 @@ class _SessionListContentState extends State<_SessionListContent> {
         : SessionUtils.splitFirstSentence(firstContent).first;
     return SessionUtils.cleanClaudeSessionTitle(firstTitle ?? session.name) ??
         session.name;
-  }
-
-  Widget _buildList() {
-    // 工作流派给这个 Agent 的节点会话收进「工作流」折叠组。没有折叠组
-    // （本机 Agent、群）或正在批量选择时，仍留在平铺列表里。
-    final nestFlowTasks = !_isSelectionMode && _foldersTarget != null;
-    final flowTasks = nestFlowTasks
-        ? [for (final session in widget.sessions) if (session.isFlowTaskSession) session]
-        : const <Channel>[];
-    final listed = nestFlowTasks
-        ? [
-            for (final session in widget.sessions)
-              if (!session.isFlowTaskSession) session,
-          ]
-        : widget.sessions;
-    // 群聊 / 工作流 / 引擎客户端等来源的会话收进折叠组（折叠方案 §2.1）。
-    // 展开态放在这一层：上方固定的那一行折叠组要能收起它。
-    final folders = !_isSelectionMode && _foldersTarget != null
-        ? AgentSessionFolders(
-            peerId: _foldersTarget!.peerId,
-            remoteAgentId: _foldersTarget!.remoteAgentId,
-            refreshTick: widget.listRefreshTick,
-            client: widget.foldersClient,
-            expandedKind: _expanded?.kind,
-            expandedTileKey: _expandedTileKey,
-            flowTasks: flowTasks,
-            flowLatestTitle:
-                flowTasks.isEmpty ? '' : _sessionListTitle(flowTasks.first),
-            flowTaskTile: (session) => _sessionTile(context, session),
-            onToggle: _toggleExpanded,
-            onExpandedChanged: (summary) {
-              if (summary == null) {
-                // 主机那边这一组没了（会话被删等），顺手收起。
-                // 工作流组是本机节点会话，主机没有这一组也不收起。
-                if (_expanded?.kind == SessionFolderKind.flow &&
-                    flowTasks.isNotEmpty) {
-                  return;
-                }
-                _collapseExpanded();
-                return;
-              }
-              if (_expanded?.kind != summary.kind) return;
-              if (!mounted) return;
-              setState(() => _expanded = summary);
-            },
-          )
-        : null;
-    return Stack(
-      key: _listAreaKey,
-      children: [
-        NotificationListener<ScrollNotification>(
-          // 滚动时量一次：展开那一行滑出可视区之后，上面那一行才盖上来。
-          onNotification: (_) {
-            _syncSticky();
-            return false;
-          },
-          child: CustomScrollView(
-            controller: _scrollController,
-            key: const PageStorageKey<String>('dm-session-list'),
-            slivers: [
-              if (folders != null) SliverToBoxAdapter(child: folders),
-              SliverPrototypeExtentList.builder(
-                prototypeItem: const _SessionTilePrototype(),
-                itemCount: listed.length,
-                itemBuilder: (context, index) {
-                  return RepaintBoundary(
-                    child: _sessionTile(context, listed[index]),
-                  );
-                },
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  /// 展开态变了：等这一帧画完量一次那一行的位置，再决定上方那一行盖不盖。
-  void _scheduleStickySync() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _measureExpandedTile();
-      _syncSticky();
-    });
-  }
-
-  /// 记下展开那一行「在滚动内容里的底边位置」。
-  ///
-  /// 不能每次滚动都现场量：滑出可视区之后那个 render box 不再更新，量出来的
-  /// 是旧坐标。所以只在它肯定可见的时候（刚展开、还没滚走）换算一次，之后用
-  /// 滚动偏移跟这个阈值比。会话行都铺在它下面，阈值不会因为展开而变。
-  void _measureExpandedTile() {
-    if (_expanded == null) return;
-    final ctx = _expandedTileKey.currentContext;
-    final tile = ctx?.findRenderObject() as RenderBox?;
-    final list = _listAreaKey.currentContext?.findRenderObject() as RenderBox?;
-    if (tile == null || list == null || !tile.hasSize || !list.hasSize) return;
-    final offset =
-        _scrollController.hasClients ? _scrollController.offset : 0.0;
-    final bottom = tile.localToGlobal(Offset(0, tile.size.height)).dy -
-        list.localToGlobal(Offset.zero).dy +
-        offset;
-    _expandedTileBottomInContent = bottom;
-  }
-
-  /// 展开那一行滑过列表顶部之后，上面盖一行同名的折叠组；滑回去就撤掉。
-  ///
-  /// 只在「要不要盖」翻转时 setState，滚动过程中不重建。
-  void _syncSticky() {
-    if (!mounted) return;
-    final want = _expanded != null &&
-        _scrollController.hasClients &&
-        _scrollController.offset >= _expandedTileBottomInContent;
-    if (want == _showSticky) return;
-    setState(() => _showSticky = want);
-  }
-
-  Widget _buildNewSessionItem(BuildContext context, AppLocalizations l10n) {
-    return ListTile(
-      leading: Container(
-        width: 40,
-        height: 40,
-        decoration: BoxDecoration(
-          color: Theme.of(context).primaryColor.withOpacity(0.1),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        alignment: Alignment.center,
-        child: Icon(
-          Icons.add,
-          color: Theme.of(context).primaryColor,
-          size: 24,
-        ),
-      ),
-      title: Text(
-        l10n.chat_newSession,
-        style: TextStyle(
-          color: Theme.of(context).primaryColor,
-          fontWeight: FontWeight.w500,
-        ),
-      ),
-      // 「更多」按钮放新建会话行的右侧：搜索栏只留输入，按钮与「新建会话」
-      // 同属列表一级操作，视觉上成组。
-      trailing: widget.moreButton,
-      onTap: () {
-        closePanelRoute(context);
-        widget.onNewSession();
-      },
-    );
   }
 
   Future<(Map<String, dynamic>?, Map<String, dynamic>?, int)>

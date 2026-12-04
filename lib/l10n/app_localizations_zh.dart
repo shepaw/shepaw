@@ -2143,6 +2143,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chat_unpinPanel => '取消固定';
 
   @override
+  String get chat_discussionTools => '当前讨论转化';
+
+  @override
   String get chat_clearSessionTitle => '清除会话历史';
 
   @override
@@ -3458,7 +3461,10 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String chat_copySessionInfoPayload(
-      String title, String sessionId, String channelId) {
+    String title,
+    String sessionId,
+    String channelId,
+  ) {
     return '标题：$title\n会话 ID：$sessionId\nchannel ID：$channelId';
   }
 
@@ -5011,7 +5017,11 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String engineManagement_perEngine(
-      int instances, int connections, int active, int queued) {
+    int instances,
+    int connections,
+    int active,
+    int queued,
+  ) {
     return '$instances 个实例 · $connections 个连接 · $active 个对话 · $queued 排队';
   }
 
@@ -5020,7 +5030,10 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String engineManagement_instanceUsage(
-      int connections, int active, int queued) {
+    int connections,
+    int active,
+    int queued,
+  ) {
     return '$connections 个连接 · $active 个对话中 · $queued 排队';
   }
 
@@ -9022,6 +9035,36 @@ class AppLocalizationsZh extends AppLocalizations {
   String get folder_historyEmpty => '主机上没有这个会话可显示的记录';
 
   @override
+  String get folder_chipPrivate => '私聊';
+
+  @override
+  String get folder_chipGroup => '群聊';
+
+  @override
+  String get folder_chipDelegated => 'Agent 发起';
+
+  @override
+  String get folder_chipFlow => '工作流';
+
+  @override
+  String get folder_chipIde => 'IDE';
+
+  @override
+  String get folder_chipTerminal => '终端';
+
+  @override
+  String get folder_readOnlyHintDesktop => '只读记录 · 悬停点击 ⋮ 可分叉到私聊';
+
+  @override
+  String get folder_readOnlyHintMobile => '只读记录 · 长按可分叉到私聊';
+
+  @override
+  String get folder_unknownAgent => '其他 Agent';
+
+  @override
+  String get folder_unknownSession => '会话记录';
+
+  @override
   String flow_designTitle(String name) {
     return '设计：$name';
   }
@@ -11259,7 +11302,11 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String jadeSlip_contractSummary(
-      int version, int decisions, int handoffs, int deliverables) {
+    int version,
+    int decisions,
+    int handoffs,
+    int deliverables,
+  ) {
     return '契约 v$version · $decisions 条决定 · $handoffs 次交接 · $deliverables 份产物';
   }
 

@@ -2228,6 +2228,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chat_unpinPanel => 'Unpin Panel';
 
   @override
+  String get chat_discussionTools => 'Discussion actions';
+
+  @override
   String get chat_clearSessionTitle => 'Clear Session History';
 
   @override
@@ -3610,7 +3613,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String chat_copySessionInfoPayload(
-      String title, String sessionId, String channelId) {
+    String title,
+    String sessionId,
+    String channelId,
+  ) {
     return 'Title: $title\nSession ID: $sessionId\nchannel ID: $channelId';
   }
 
@@ -5222,7 +5228,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String engineManagement_perEngine(
-      int instances, int connections, int active, int queued) {
+    int instances,
+    int connections,
+    int active,
+    int queued,
+  ) {
     return '$instances instances · $connections connections · $active active conversations · $queued queued';
   }
 
@@ -5231,7 +5241,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String engineManagement_instanceUsage(
-      int connections, int active, int queued) {
+    int connections,
+    int active,
+    int queued,
+  ) {
     return '$connections connections · $active active conversations · $queued queued';
   }
 
@@ -9388,6 +9401,38 @@ class AppLocalizationsEn extends AppLocalizations {
       'The host has no record to show for this session';
 
   @override
+  String get folder_chipPrivate => 'Private';
+
+  @override
+  String get folder_chipGroup => 'Groups';
+
+  @override
+  String get folder_chipDelegated => 'Agent started';
+
+  @override
+  String get folder_chipFlow => 'Workflows';
+
+  @override
+  String get folder_chipIde => 'IDE';
+
+  @override
+  String get folder_chipTerminal => 'Terminal';
+
+  @override
+  String get folder_readOnlyHintDesktop =>
+      'Read-only · hover and tap ⋮ to fork into a private chat';
+
+  @override
+  String get folder_readOnlyHintMobile =>
+      'Read-only · long-press to fork into a private chat';
+
+  @override
+  String get folder_unknownAgent => 'Other agent';
+
+  @override
+  String get folder_unknownSession => 'Session record';
+
+  @override
   String flow_designTitle(String name) {
     return 'Design: $name';
   }
@@ -11713,7 +11758,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String jadeSlip_contractSummary(
-      int version, int decisions, int handoffs, int deliverables) {
+    int version,
+    int decisions,
+    int handoffs,
+    int deliverables,
+  ) {
     return 'Contract v$version · $decisions decisions · $handoffs handoffs · $deliverables deliverables';
   }
 

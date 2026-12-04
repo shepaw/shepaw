@@ -63,7 +63,7 @@ import 'app_localizations_zh.dart';
 /// property.
 abstract class AppLocalizations {
   AppLocalizations(String locale)
-      : localeName = intl.Intl.canonicalizedLocale(locale.toString());
+    : localeName = intl.Intl.canonicalizedLocale(locale.toString());
 
   final String localeName;
 
@@ -86,16 +86,16 @@ abstract class AppLocalizations {
   /// of delegates is preferred or required.
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
-    delegate,
-    GlobalMaterialLocalizations.delegate,
-    GlobalCupertinoLocalizations.delegate,
-    GlobalWidgetsLocalizations.delegate,
-  ];
+        delegate,
+        GlobalMaterialLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+      ];
 
   /// A list of this localizations delegate's supported locales.
   static const List<Locale> supportedLocales = <Locale>[
     Locale('en'),
-    Locale('zh')
+    Locale('zh'),
   ];
 
   /// No description provided for @appTitle.
@@ -4046,6 +4046,12 @@ abstract class AppLocalizations {
   /// **'取消固定'**
   String get chat_unpinPanel;
 
+  /// No description provided for @chat_discussionTools.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前讨论转化'**
+  String get chat_discussionTools;
+
   /// No description provided for @chat_clearSessionTitle.
   ///
   /// In zh, this message translates to:
@@ -6379,7 +6385,10 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'标题：{title}\n会话 ID：{sessionId}\nchannel ID：{channelId}'**
   String chat_copySessionInfoPayload(
-      String title, String sessionId, String channelId);
+    String title,
+    String sessionId,
+    String channelId,
+  );
 
   /// No description provided for @chat_listeningEventsTitle.
   ///
@@ -9260,7 +9269,11 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'{instances} 个实例 · {connections} 个连接 · {active} 个对话 · {queued} 排队'**
   String engineManagement_perEngine(
-      int instances, int connections, int active, int queued);
+    int instances,
+    int connections,
+    int active,
+    int queued,
+  );
 
   /// No description provided for @engineManagement_instances.
   ///
@@ -9273,7 +9286,10 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'{connections} 个连接 · {active} 个对话中 · {queued} 排队'**
   String engineManagement_instanceUsage(
-      int connections, int active, int queued);
+    int connections,
+    int active,
+    int queued,
+  );
 
   /// No description provided for @engineManagement_sessions.
   ///
@@ -16367,6 +16383,66 @@ abstract class AppLocalizations {
   /// **'主机上没有这个会话可显示的记录'**
   String get folder_historyEmpty;
 
+  /// No description provided for @folder_chipPrivate.
+  ///
+  /// In zh, this message translates to:
+  /// **'私聊'**
+  String get folder_chipPrivate;
+
+  /// No description provided for @folder_chipGroup.
+  ///
+  /// In zh, this message translates to:
+  /// **'群聊'**
+  String get folder_chipGroup;
+
+  /// No description provided for @folder_chipDelegated.
+  ///
+  /// In zh, this message translates to:
+  /// **'Agent 发起'**
+  String get folder_chipDelegated;
+
+  /// No description provided for @folder_chipFlow.
+  ///
+  /// In zh, this message translates to:
+  /// **'工作流'**
+  String get folder_chipFlow;
+
+  /// No description provided for @folder_chipIde.
+  ///
+  /// In zh, this message translates to:
+  /// **'IDE'**
+  String get folder_chipIde;
+
+  /// No description provided for @folder_chipTerminal.
+  ///
+  /// In zh, this message translates to:
+  /// **'终端'**
+  String get folder_chipTerminal;
+
+  /// No description provided for @folder_readOnlyHintDesktop.
+  ///
+  /// In zh, this message translates to:
+  /// **'只读记录 · 悬停点击 ⋮ 可分叉到私聊'**
+  String get folder_readOnlyHintDesktop;
+
+  /// No description provided for @folder_readOnlyHintMobile.
+  ///
+  /// In zh, this message translates to:
+  /// **'只读记录 · 长按可分叉到私聊'**
+  String get folder_readOnlyHintMobile;
+
+  /// No description provided for @folder_unknownAgent.
+  ///
+  /// In zh, this message translates to:
+  /// **'其他 Agent'**
+  String get folder_unknownAgent;
+
+  /// No description provided for @folder_unknownSession.
+  ///
+  /// In zh, this message translates to:
+  /// **'会话记录'**
+  String get folder_unknownSession;
+
   /// No description provided for @flow_designTitle.
   ///
   /// In zh, this message translates to:
@@ -20458,7 +20534,11 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'契约 v{version} · {decisions} 条决定 · {handoffs} 次交接 · {deliverables} 份产物'**
   String jadeSlip_contractSummary(
-      int version, int decisions, int handoffs, int deliverables);
+    int version,
+    int decisions,
+    int handoffs,
+    int deliverables,
+  );
 
   /// No description provided for @jadeSlip_contractDetails.
   ///
@@ -21184,8 +21264,9 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
   }
 
   throw FlutterError(
-      'AppLocalizations.delegate failed to load unsupported locale "$locale". This is likely '
-      'an issue with the localizations generation tool. Please file an issue '
-      'on GitHub with a reproducible sample app and the gen-l10n configuration '
-      'that was used.');
+    'AppLocalizations.delegate failed to load unsupported locale "$locale". This is likely '
+    'an issue with the localizations generation tool. Please file an issue '
+    'on GitHub with a reproducible sample app and the gen-l10n configuration '
+    'that was used.',
+  );
 }
