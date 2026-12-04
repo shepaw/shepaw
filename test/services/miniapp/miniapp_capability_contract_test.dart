@@ -96,6 +96,24 @@ void main() {
       expect(isValueEffect('storage.get'), isFalse);
     });
 
+    test('免声明与 capability 映射是两个独立函数（主机同源）', () {
+      // 现役扩展：映射存在且必须声明。
+      expect(requiredCapability('slips.create'), 'slips.write');
+      expect(requiredCapability('slips.list'), 'slips.read');
+      expect(requiresCapabilityDeclaration('slips.create'), isTrue);
+      expect(requiresCapabilityDeclaration('slips.list'), isTrue);
+      // 映射为空但仍须声明（由运行期闸门按 capability 复算），不能因
+      // requiredCapability 返回 null 就被当成免声明。
+      expect(requiredCapability('storage.unknown'), isNull);
+      expect(requiresCapabilityDeclaration('storage.unknown'), isTrue);
+      expect(requiredCapability('ui.openSlip'), isNull);
+      expect(requiresCapabilityDeclaration('ui.openSlip'), isFalse);
+      expect(requiresCapabilityDeclaration('state.set'), isFalse);
+      // 表内 ui.* 即使有映射也免声明。
+      expect(requiredCapability('ui.share'), 'ui.share');
+      expect(requiresCapabilityDeclaration('ui.share'), isFalse);
+    });
+
     test('systemEvents 与 protocol.md §3 / constraints 修订版一致', () {
       expect(systemEvents.length, 19);
       for (final name in const <String>[

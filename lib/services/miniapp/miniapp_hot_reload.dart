@@ -130,6 +130,17 @@ MiniAppHotReloadEvent? parseMiniAppHotReloadEvent(
       frameDraftId != draftId) {
     return null;
   }
+  // 主机每条 draft_changed / diagnostics 都带 draft_revision；P15-1 工作区
+  // 校验失败的 diagnostics 例外，只带 workspace_revision（单调计数器）。
+  // 缺字段 / 浮点 / 类型不对的帧一律不认：否则一条迟到的旧树帧可以绕过
+  // 单调递增校验，把已经显示的新树悄悄换回旧版本。
+  final rawRevision = event == kAppEventDiagnostics &&
+          body['draft_revision'] == null &&
+          body['workspace_revision'] is int
+      ? body['workspace_revision']
+      : body['draft_revision'];
+  final draftRevision = rawRevision is int ? rawRevision : null;
+  if (draftRevision == null || draftRevision < 0) return null;
   // receivedAtMs 只是帧解析时刻；paint 完成时刻要等应用新树后的
   // addPostFrameCallback，由预览页补进事件副本（见 MiniAppHostScreen）。
   final now = DateTime.now().millisecondsSinceEpoch;
@@ -141,7 +152,7 @@ MiniAppHotReloadEvent? parseMiniAppHotReloadEvent(
     draftId: frameDraftId,
     payload: body,
     receivedAtMs: now,
-    draftRevision: asInt(body['draft_revision']),
+    draftRevision: draftRevision,
     lastGoodRevision: asInt(body['last_good_revision']),
     snapshotId:
         body['snapshot_id'] is String ? body['snapshot_id']! as String : null,

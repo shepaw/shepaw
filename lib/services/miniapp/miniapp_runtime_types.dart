@@ -738,8 +738,12 @@ class MiniAppRequestRecord {
 }
 
 /// 对象键无关、数字按 IEEE-754 double 比较的 JSON 深比较（设计 §11.2）。
+/// 但两个都是 int 时必须精确比较：Rust `jsonutil::numbers_eq` 先走
+/// as_i64 / as_u64，`2^53` 以上的相邻整数一律视为不同；一律转 double
+/// 会把它们压成同一个数，导致本该 +1 的 revision 被吞掉。
 bool miniAppJsonEquals(Object? left, Object? right) {
   if (left is num && right is num) {
+    if (left is int && right is int) return left == right;
     return left.toDouble() == right.toDouble();
   }
   if (left is List && right is List) {

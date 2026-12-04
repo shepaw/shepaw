@@ -70,8 +70,8 @@ class MiniAppEffectExecutor {
   final String sessionToken;
   final AppSessionTokenKind tokenKind;
 
-  /// request_id → **首次成功响应**（`app_result`），10 分钟幂等窗口、有上限。
-  /// 校验失败 / 能力不支持 / 发送失败一律不缓存，避免伪造帧毒化幂等窗口。
+  /// request_id → **首次终态响应**（`app_result` / `app_error`），10 分钟幂等
+  /// 窗口、有上限。入站形状 / 会话校验失败一律不缓存，避免伪造帧毒化幂等窗口。
   final Map<String, _CachedEffect> _cache = <String, _CachedEffect>{};
   final Map<String, Future<Map<String, dynamic>>> _inFlight =
       <String, Future<Map<String, dynamic>>>{};
@@ -107,10 +107,12 @@ class MiniAppEffectExecutor {
     if (_disposed || generation != _generation) return true;
     final sent = await _send(reply);
     if (!sent && !_disposed && generation == _generation) {
-      _cache.remove(requestId);
+      // 回复丢了也不能删缓存：主机仍把这条 effect 记为 Awaiting，
+      // 重连 / 重放会用同一个 request_id 再发一帧。删掉缓存会让
+      // `ui.modal` / `ui.share` 这类设备副作用执行第二次。
       _diagnose(
         kAppErrorOffline,
-        'effect reply send failed; invalidated cache for $requestId',
+        'effect reply send failed; cached reply retained for $requestId',
       );
     }
     return true;
@@ -138,6 +140,15 @@ class MiniAppEffectExecutor {
         return _error(requestId, kAppErrorInputInvalid, 'missing effect body');
       }
       return null;
+    } on AppFrameException catch (error) {
+      // 帧层的 E_CLIENT_UNSUPPORTED 不在主机 effect 错误白名单
+      // （pending::ALLOWED_EFFECT_ERROR_CODES）里：直接回它会被主机丢掉，
+      // 该 effect 永远停在 Awaiting 并被反复重发。归一化成协议允许的
+      // E_INPUT_INVALID，帧仍然被拒绝且不执行任何副作用。
+      final code = error.code == kAppErrorClientUnsupported
+          ? kAppErrorInputInvalid
+          : error.code;
+      return _error(requestId, code, error.message);
     } on Object catch (error) {
       return _error(
         requestId,
@@ -207,11 +218,13 @@ class MiniAppEffectExecutor {
     _inFlight[requestId] = future;
     try {
       final reply = await future;
-      // 只缓存成功结果；错误帧（含参数/能力错误）每次重新判定，
-      // 且 dispose / 换 owner 之后绝不回填缓存。
-      if (!_disposed &&
-          generation == _generation &&
-          reply['type'] == AppFrameType.appResult.wireName) {
+      // 终态回复（成功或能力/参数错误）都缓存：主机 pending 表在收到
+      // 回复前会一直用同一 request_id 重发 effect 帧，若错误帧不缓存，
+      // 已执行过的 handler 会被再跑一次。入站形状/会话校验失败不进这里，
+      // 不会毒化幂等窗口；dispose / 换 owner 之后也绝不回填。
+      final terminal = reply['type'] == AppFrameType.appResult.wireName ||
+          reply['type'] == AppFrameType.appError.wireName;
+      if (!_disposed && generation == _generation && terminal) {
         _cache[requestId] = _CachedEffect(reply, _now());
         gcRequests();
       }

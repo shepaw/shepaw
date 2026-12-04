@@ -41,10 +41,12 @@ String? validateEvent(String event, Object? payload) =>
 /// `ui.*` / `events.emit` / `state.*` 的 steps 不必写进 permissions。
 String? requiredCapability(String call) => _capabilities[call];
 
-/// D24 第 16 条：`steps[].call` 只有映射到 capability 且不属于 UI /
-/// 事件 / 本地 state 系列时，才必须在 manifest.permissions 里声明。
+/// D24 第 16 条：与主机 `requires_capability_declaration` 同一口径，
+/// `ui.*` / `events.emit` / `state.*` 免声明，其余一律要求声明；是否真的过
+/// capability_gate 再由 `requiredCapability(call)` 的映射决定。这里**不能**
+/// 以「映射非空」为前提，否则 `slips.*` 等没有落在 §6.5 表里的现役扩展
+/// 会在镜像侧被误判为免声明。
 bool requiresCapabilityDeclaration(String call) =>
-    requiredCapability(call) != null &&
     !call.startsWith('ui.') &&
     call != 'events.emit' &&
     !isMiniAppStateCall(call);
@@ -74,6 +76,13 @@ const Map<String, String> _capabilities = <String, String>{
   'speech.tts': 'speech.tts',
   'speech.asr': 'speech.asr',
   'background.sync.register': 'background.sync',
+  // 现役 slips 能力网关（主机 contract.rs 同源）；不在 §6.5 表里，但
+  // 运行期闸门按这些映射取 capability，镜像不能缺。
+  'slips.list': 'slips.read',
+  'slips.get': 'slips.read',
+  'slips.create': 'slips.write',
+  'slips.comment': 'slips.write',
+  'slips.addItem': 'slips.write',
 };
 
 /// §6.5 全表（含 10 个 Wave 1 设备 call）。

@@ -451,6 +451,7 @@ void main() {
         payload: <String, Object?>{
           'draft_id': 'd1',
           'snapshot_id': 's1',
+          'draft_revision': 1,
         },
       );
       expect(

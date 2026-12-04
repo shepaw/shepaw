@@ -562,10 +562,15 @@ class MiniAppSession extends ChangeNotifier {
     final actions = payload.containsKey('actions')
         ? parseHotReloadActions(payload['actions'])
         : null;
-    // 和 MiniAppSessionFactory 用同一个「network.allow ∩ net.request:*」
-    // 交集，热更新不能把未授权的域名放进图片白名单。
-    final hosts =
-        (payload.containsKey('network') || payload.containsKey('permissions'))
+    // 已装应用：用「network.allow ∩ 用户授予的 net.request:*」交集，热更新
+    // 不能把未授权的域名放进图片白名单。草稿预览的 network / permissions
+    // 只是作者声明（D14 第 6 条预览权限收窄），一律钉成空白名单，
+    // 否则作者改一句草稿就能让手机直接访问任意域名。
+    final isPreview = launch.isPreview;
+    final hosts = isPreview
+        ? const <String>[]
+        : (payload.containsKey('network') ||
+                payload.containsKey('permissions'))
             ? miniAppEffectiveNetworkHosts(
                 payload['network'], payload['permissions'])
             : null;
@@ -589,7 +594,8 @@ class MiniAppSession extends ChangeNotifier {
           actions: actions,
           fullSnapshot: fullSnapshot,
           allowedImageHosts: hosts,
-          networkImagesAllowed: hosts?.isNotEmpty,
+          networkImagesAllowed:
+              isPreview ? false : hosts?.isNotEmpty,
         );
         if (!ok) {
           reportIssue(MiniAppIssue(

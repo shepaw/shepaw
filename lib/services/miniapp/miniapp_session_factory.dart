@@ -47,10 +47,11 @@ class MiniAppSessionFactory {
         list: rootDef.list,
         lists: rootDef.lists,
       );
-      final networkHosts = miniAppEffectiveNetworkHosts(
-        rendered['network'],
-        rendered['permissions'],
-      );
+      // D14 第 6 条：草稿预览是不受信的未签名草稿，权限收窄到
+      // storage.* / ui.*（主机 preview.rs 回传的 network / permissions 只是
+      // 作者声明，不是用户授权）。图片域名白名单必须硬钉为空，否则草稿里
+      // 一条 <image src="https://…"> 就能让手机直接访问作者指定的域名，
+      // 绕过主机能力网关，也不需要安装或授权。
       final config = MiniAppRuntimeConfig(
         appId: launch.appId,
         appSessionId: launch.sessionId ?? bridge.previewSessionToken,
@@ -79,8 +80,8 @@ class MiniAppSessionFactory {
           locale: 'zh-CN',
           theme: 'light',
         ),
-        allowedImageHosts: networkHosts,
-        networkImagesAllowed: networkHosts.isNotEmpty,
+        allowedImageHosts: const <String>[],
+        networkImagesAllowed: false,
       );
       final runtime = MiniAppRuntime(config: config, executor: bridge);
       final session = MiniAppSession(

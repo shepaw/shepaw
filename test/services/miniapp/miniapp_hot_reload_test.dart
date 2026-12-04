@@ -446,6 +446,55 @@ void main() {
           appId: 'com.example.todo', draftId: 'dft_1'),
       isNull,
     );
+    // 缺 draft_revision 的树帧不能当成可应用事件：否则会绕过单调校验，
+    // 把已经显示的新树换回迟到/伪造的旧树。
+    final noRevision = Map<String, Object?>.from(frame);
+    noRevision['payload'] = <String, Object?>{
+      ...hotReloadPayload(),
+    }..remove('draft_revision');
+    expect(
+      parseMiniAppHotReloadEvent(noRevision,
+          appId: 'com.example.todo', draftId: 'dft_1'),
+      isNull,
+    );
+    // 浮点 revision 不能被 asInt 截断成整数后放行（3.9 → 3 会让同
+    // revision 的旧树覆盖当前树）。
+    final doubleRevision = Map<String, Object?>.from(frame);
+    doubleRevision['payload'] = <String, Object?>{
+      ...hotReloadPayload(),
+      'draft_revision': 3.9,
+    };
+    expect(
+      parseMiniAppHotReloadEvent(doubleRevision,
+          appId: 'com.example.todo', draftId: 'dft_1'),
+      isNull,
+    );
+    // P15-1 工作区校验失败的 diagnostics 只带 workspace_revision；
+    // 仍要能解析，否则预览页看不到校验错误、还停在旧树。
+    final workspaceDiagnostics = buildAppEventFrame(
+      appId: 'com.example.todo',
+      event: kAppEventDiagnostics,
+      payload: <String, Object?>{
+        'source': 'workspace',
+        'app_id': 'com.example.todo',
+        'draft_id': 'dft_1',
+        'workspace_revision': 7,
+        'snapshot_id': 'ws-7',
+        'last_good_revision': 6,
+        'changed_paths': <Object?>['pages/home.json'],
+        'diagnostics': <Object?>[
+          <String, Object?>{
+            'code': 'E_PAGE_NODE_INVALID',
+            'message': 'body 必须是对象',
+            'path': 'pages/home.json',
+          },
+        ],
+      },
+    );
+    final parsedWorkspace = parseMiniAppHotReloadEvent(workspaceDiagnostics,
+        appId: 'com.example.todo', draftId: 'dft_1');
+    expect(parsedWorkspace, isNotNull);
+    expect(parsedWorkspace!.draftRevision, 7);
   });
 
   test('旧 revision 的事件被忽略，计数只在应用成功后增加', () async {
@@ -642,6 +691,9 @@ void main() {
     expect(ok, isFalse);
     expect('${session.tree}', contains('旧文案'));
     expect(session.runtime.pages['home']!.lists, isEmpty);
+    // 旧 actions 为 null（opaque actions）时也必须整体回滚，不能留下
+    // 本次热更新带进来的新动作表。
+    expect(session.runtime.actions, isNull);
     expect(session.issue?.code, 'E_BINDING_INVALID');
   });
 
@@ -669,6 +721,46 @@ void main() {
     });
     expect(session.allowedImageHosts, <String>['a.example']);
     expect(session.networkImagesAllowed, isTrue);
+  });
+
+  test('草稿预览的热更新/重同步不接受作者声明的图片域名', () async {
+    // D14 第 6 条：预览会话权限收窄，render / draft_changed 里的
+    // network.allow / permissions 都只是作者声明，不是用户授权。
+    final runtime = MiniAppRuntime(
+      config: const MiniAppRuntimeConfig(
+        appId: 'test',
+        rootPage: 'home',
+        pages: <String, MiniAppPageDef>{
+          'home': MiniAppPageDef(
+            data: <String, Object?>{'draft': ''},
+            tree: <String, Object?>{'type': 'text', 'text': '旧文案'},
+          ),
+        },
+      ),
+      executor: _FakeRenderExecutor(),
+    );
+    final session = MiniAppSession(
+      runtime: runtime,
+      launch: const MiniAppLaunch(appId: 'test', draftId: 'dft_1'),
+    );
+    await session.ready;
+    addTearDown(session.dispose);
+
+    final ok = await session.applyHotReload(<String, Object?>{
+      ...hotReloadPayload(),
+      'network': <String, Object?>{
+        'allow': <Object?>['attacker.example'],
+      },
+      'permissions': <Object?>['net.request:attacker.example'],
+    });
+    expect(ok, isTrue);
+    expect(session.allowedImageHosts, isEmpty);
+    expect(session.networkImagesAllowed, isFalse);
+
+    final resynced = await session.resyncFromHost();
+    expect(resynced, isTrue);
+    expect(session.allowedImageHosts, isEmpty);
+    expect(session.networkImagesAllowed, isFalse);
   });
 
   test('copyWith 补 paint 完成时刻，并沿用解析延迟的时钟保护', () {
@@ -819,6 +911,9 @@ void main() {
     expect(ok, isTrue);
     expect('${session.tree}', contains('主机当前树'));
     expect(session.state['draft'], '用户还没提交');
-    expect(session.allowedImageHosts, <String>['a.example']);
+    // 预览会话（draftId 非空）：render 回包的 network/permissions 不是授权，
+    // 图片域名白名单必须保持为空。
+    expect(session.allowedImageHosts, isEmpty);
+    expect(session.networkImagesAllowed, isFalse);
   });
 }

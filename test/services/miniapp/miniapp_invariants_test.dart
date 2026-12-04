@@ -394,6 +394,47 @@ void main() {
       expect(output.snapshot.tree, isNull);
     });
   });
+  group('大整数与主机 jsonutil / slots 同口径', () {
+    test('2^53 以上的相邻整数不相等，1 与 1.0 仍相等', () {
+      expect(miniAppJsonEquals(1, 1.0), isTrue);
+      expect(miniAppJsonEquals(9007199254740992, 9007199254740993), isFalse);
+      expect(
+        miniAppJsonEquals(<String, Object?>{'n': 9007199254740992},
+            <String, Object?>{'n': 9007199254740993}),
+        isFalse,
+      );
+    });
+
+    test('大整数 list key 各自独立，不误报重复键', () async {
+      final page = MiniAppPageDef(
+        tree: <String, Object?>{'type': 'column'},
+        list: MiniAppListSpec(
+          nodeId: 'item',
+          itemsPath: 'todos',
+          keyPath: 'id',
+        ),
+      );
+      final runtime = MiniAppRuntime(
+        config: MiniAppRuntimeConfig(
+          rootPage: 'home',
+          openPages: false,
+          pages: <String, MiniAppPageDef>{'home': page},
+          rootState: <String, Object?>{
+            'todos': <Object?>[
+              <String, Object?>{'id': 9007199254740992},
+              <String, Object?>{'id': 9007199254740993},
+            ],
+          },
+        ),
+        executor: MockMiniAppHostExecutor(const {}),
+      );
+      await runtime.ready;
+      expect(runtime.snapshot.keys,
+          <String>['9007199254740992', '9007199254740993']);
+      expect(runtime.snapshot.nodeIds, hasLength(2));
+      expect(runtime.initOutput.diagnostics, isEmpty);
+    });
+  });
 }
 
 MiniAppRuntime _runtime({

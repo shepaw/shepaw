@@ -264,14 +264,13 @@ class MiniAppDevTools extends ChangeNotifier {
   void _acceptHotReload(MiniAppHotReloadEvent event) {
     if (_disposed) return;
     final revision = event.draftRevision;
-    // 单调递增：迟到 / 乱序的旧事件不能把树拉回旧 revision。
+    // 单调递增：迟到 / 乱序 / 缺 revision 的旧事件不能把树拉回旧 revision。
     // 只拒绝「严格更旧」的事件；同一 revision 的 diagnostics 仍要能显示。
-    if (revision != null &&
-        _lastSeenRevision != null &&
-        revision < _lastSeenRevision!) {
+    if (revision == null ||
+        (_lastSeenRevision != null && revision < _lastSeenRevision!)) {
       _logFrame('in', 'app_event',
           event.isDraftChanged ? 'draft_changed' : 'diagnostics',
-          detail: '已忽略（revision 不比当前新）');
+          detail: '已忽略（缺少 draft_revision 或 revision 不比当前新）');
       return;
     }
     final requiresRender = event.payload['requires_render'] == true;
@@ -286,7 +285,8 @@ class MiniAppDevTools extends ChangeNotifier {
           detail: '已忽略（diagnostics 为空）');
       return;
     }
-    _lastSeenRevision = revision ?? _lastSeenRevision;
+    // revision 在上面的守卫里已保证非空。
+    _lastSeenRevision = revision;
     _lastGoodRevision =
         (event.isDraftChanged ? event.draftRevision : event.lastGoodRevision) ??
             _lastGoodRevision;

@@ -205,14 +205,22 @@ AppFrame? parseAppFrame(Map<String, dynamic> raw) {
   if (type == null) return null;
   switch (type) {
     case AppFrameType.app:
-      // 请求帧：op / request_id 非空，protocolVersion 必须是 int（值是否受支持
-      // 由主机回 E_CLIENT_UNSUPPORTED，这里只管形状）。
+      // 请求帧：op / request_id 非空，protocolVersion 必须是受支持的 int。
+      // 值不匹配时主机侧也会回 E_CLIENT_UNSUPPORTED；App 不能把 v2 帧
+      // 当成 v1 语义执行（例如按 v1 读取剪贴板并回包）。
       _requireString(raw, 'op');
       _requireString(raw, 'request_id');
-      if (raw['protocolVersion'] is! int) {
+      final version = raw['protocolVersion'];
+      if (version is! int) {
         throw const AppFrameException(
           kAppErrorInputInvalid,
           'protocolVersion must be an int',
+        );
+      }
+      if (version != kAppProtocolVersion) {
+        throw AppFrameException(
+          kAppErrorClientUnsupported,
+          'unsupported protocolVersion: $version',
         );
       }
       if (raw['op'] == kAppEffectOp) {
@@ -365,7 +373,12 @@ const Set<String> _kAppCredentialExactKeys = <String>{
 /// 凭据类键名。`operator_session_id` 是不透明会话 id，不在拒绝范围。
 bool isAppCredentialKey(String key) {
   final lower = key.toLowerCase();
+  if (lower == 'operator_session_id') return false;
   if (_kAppCredentialExactKeys.contains(lower)) return true;
+  // 与主机 `contract::credential_like_key` 同源：去掉 - / _ 后
+  // `privateKey` / `private-key` 也要命中，不能只看 `private_key`。
+  final compact = lower.replaceAll(RegExp(r'[-_]'), '');
+  if (compact == 'privatekey') return true;
   return lower.contains('token') ||
       lower.contains('secret') ||
       lower.contains('password') ||

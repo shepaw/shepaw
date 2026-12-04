@@ -328,6 +328,26 @@ void main() {
     });
   });
 
+  group('凭据键 denylist 与主机同源', () {
+    test('privateKey / private-key 等紧凑写法也要拒绝', () {
+      for (final key in <String>[
+        'private_key',
+        'privateKey',
+        'private-key',
+        'PRIVATE-KEY',
+        'INSTALL_SESSION_TOKEN',
+      ]) {
+        expect(isAppCredentialKey(key), isTrue, reason: key);
+      }
+      expect(isAppCredentialKey('operator_session_id'), isFalse);
+      expect(isAppCredentialKey('page_id'), isFalse);
+      expect(
+        validateAppEventPayload(<String, Object?>{'privateKey': 'x'}),
+        kAppErrorInputInvalid,
+      );
+    });
+  });
+
   group('帧大小按 UTF-8 字节算', () {
     test('多字节字符不被当成一个字节', () {
       final ascii = buildAppEchoRequest(requestId: 'r', payload: 'x' * 100);

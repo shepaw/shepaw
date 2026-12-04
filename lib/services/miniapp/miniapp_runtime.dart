@@ -219,7 +219,9 @@ class MiniAppRuntime {
       this.pages
         ..clear()
         ..addAll(oldPages);
-      if (oldActions != null) this.actions = oldActions;
+      // oldActions 允许为 null（opaque actions 会话）；必须无条件写回，
+      // 否则「已保留上一棵树」时动作表会残留本次热更新的新注册表。
+      this.actions = oldActions;
       this.allowedImageHosts = oldHosts;
       this.networkImagesAllowed = oldNetworkAllowed;
       for (var i = 0; i < _stack.length; i++) {
@@ -1345,10 +1347,13 @@ List<MiniAppListSpec> _pageLists(MiniAppPageDef page) {
 
 String? _stringifyKey(Object? value) {
   if (value is String) return value;
-  if (value is num) {
-    final number = value.toDouble();
-    if (!number.isFinite) return null;
-    if (number == number.truncateToDouble()) return number.toInt().toString();
+  // JSON 整数先按整数原样字符串化：和 Rust `slots::stringify_key` 的
+  // as_i64 / as_u64 分支一致。先 toDouble() 会让 2^53 以上的相邻 id
+  // 变成同一个键，误报重复键并丢掉整张列表。
+  if (value is int) return value.toString();
+  if (value is double) {
+    if (!value.isFinite) return null;
+    if (value == value.truncateToDouble()) return value.toInt().toString();
     return null;
   }
   return null;

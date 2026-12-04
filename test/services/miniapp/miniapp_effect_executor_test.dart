@@ -357,20 +357,43 @@ void main() {
       );
       expect((h.sent.single['error'] as Map)['code'],
           kAppErrorCapabilityUnsupported);
+      expect(h.executor.cachedRequestIds, <String>['eff_1'],
+          reason: '终态错误帧也要缓存，主机重发同一 effect 时不能二次执行');
+    });
+
+    test('不支持的 protocolVersion 帧不执行 effect', () async {
+      final h = _Harness();
+      final forged = Map<String, dynamic>.from(h.frame('clipboard.read',
+          const <String, Object?>{}))
+        ..['protocolVersion'] = 2;
+      final handled = await h.executor.handleControlFrame(forged);
+      expect(handled, isTrue);
+      expect(h.clipboardCalls, 0);
+      expect(h.sent.single['type'], AppFrameType.appError.wireName);
+      // 主机 effect 错误白名单不含 E_CLIENT_UNSUPPORTED；必须归一化成
+      // E_INPUT_INVALID，否则主机拒收回复、effect 永久停在 Awaiting。
+      expect((h.sent.single['error'] as Map)['code'],
+          kAppErrorInputInvalid);
+      expect(
+        (h.sent.single['error'] as Map)['message'],
+        contains('protocolVersion'),
+      );
       expect(h.executor.cachedRequestIds, isEmpty);
     });
 
-    test('复审7 sendControl 返回 false：缓存失效 + 诊断 + 可重试', () async {
+    test('复审7 sendControl 返回 false：保留缓存，重放不二次弹窗', () async {
       final h = _Harness(sendFailsFirst: true);
       await h.executor.handleControlFrame(h.frame('ui.modal', modalArgs));
       expect(h.sendFailures, 1);
       expect(h.sent, isEmpty);
-      expect(h.executor.cachedRequestIds, isEmpty);
-      expect(h.diagnostics.any((line) => line.contains('invalidated cache')),
+      expect(h.executor.cachedRequestIds, <String>['eff_1']);
+      expect(h.diagnostics.any((line) => line.contains('cached reply retained')),
           isTrue);
 
+      // 主机仍把这条 effect 记为 Awaiting，会用同一 request_id 重发；
+      // App 直接重发缓存的首次回复，绝不再次弹窗 / 读剪贴板 / 分享。
       await h.executor.handleControlFrame(h.frame('ui.modal', modalArgs));
-      expect(h.modalCalls, 2, reason: '缓存失效后同 request_id 可以重试');
+      expect(h.modalCalls, 1, reason: '发送失败不能让副作用执行第二次');
       expect(h.sent.single['type'], AppFrameType.appResult.wireName);
       expect(h.executor.cachedRequestIds, <String>['eff_1']);
     });
