@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show SelectedContent;
@@ -26,6 +27,12 @@ class MessageMenuAction {
   });
 }
 
+/// 整个浮层（一级横排或「更多」二级面板）的根 widget 锚点。
+/// 供 widget test 判断菜单是否存在 / 取定位矩形，避免依赖具体文案或 locale。
+@visibleForTesting
+const ValueKey<String> messageContextMenuPanelKey =
+    ValueKey<String>('message_context_menu_panel');
+
 /// Resolves what the Copy action should write to the clipboard: the user's
 /// current range selection when one exists, otherwise the full message.
 @visibleForTesting
@@ -41,6 +48,10 @@ String resolveMessageCopyText(
 
 /// Shows a WeChat-style floating context menu anchored to [anchorRect].
 ///
+/// 一级横排只放高频操作；排障与单条存指令收在「更多」二级面板里，切换时
+/// 浮层不销毁，选区不会丢失。[anchorTapPosition] 是长按/右键的触点，气泡
+/// 过大时改用它就近锚定，避免菜单被 clamp 到屏幕最顶/最底。
+///
 /// Returns the [OverlayEntry] so the caller can dismiss it.
 OverlayEntry showMessageContextMenu(
   BuildContext context, {
@@ -48,6 +59,7 @@ OverlayEntry showMessageContextMenu(
   required Rect anchorRect,
   required bool isGroupMode,
   String? channelId,
+  Offset? anchorTapPosition,
   required void Function(String? selectedText) onReply,
   VoidCallback? onViewTrace,
   void Function(String content)? onDistillInstruction,
@@ -55,16 +67,26 @@ OverlayEntry showMessageContextMenu(
   void Function(Rect panelRect)? onPanelBoundsChanged,
   SelectedContent? Function()? getSelectedContent,
   JadeSlipConvertRequest? onConvertToJadeSlip,
+  // 流式 chunk 会不断用新 Message 重建气泡；动作闭包按「点击时」取值，
+  // 不用长按那一刻的半截文本 / 缺失 trace_id。
+  Message Function()? getMessage,
 }) {
   final menuL10n = AppLocalizations.of(context);
   final distillInstruction = onDistillInstruction;
 
+  Message currentMessage() => getMessage?.call() ?? message;
+
   OverlayEntry? menuEntry;
 
   void closeMenu({VoidCallback? afterClose}) {
-    afterClose?.call();
-    menuEntry?.remove();
+    // 先摘浮层再执行回调：afterClose 若同步销毁宿主（pushReplacement、
+    // 切会话），宿主 dispose 已经 remove 过一次，这里不能重复 remove，
+    // 也不能在已卸载的 State 上再 setState。
+    if (menuEntry?.mounted ?? false) {
+      menuEntry!.remove();
+    }
     menuEntry = null;
+    afterClose?.call();
     onDismiss?.call();
   }
 
@@ -79,7 +101,7 @@ OverlayEntry showMessageContextMenu(
     Clipboard.setData(
       ClipboardData(
         text: resolveMessageCopyText(
-          message.content,
+          currentMessage().content,
           getSelectedContent?.call(),
         ),
       ),
@@ -94,7 +116,7 @@ OverlayEntry showMessageContextMenu(
 
   void copyDiagnostics() {
     // 只带 ID 与构建号，不带聊天正文：用户把这段贴给 Agent 即可定位回合。
-    final text = DiagnosticContext.fromMessage(message, channelId: channelId)
+    final text = DiagnosticContext.fromMessage(currentMessage(), channelId: channelId)
         .toCopyText(DiagnosticLogService.instance.identity);
     Clipboard.setData(ClipboardData(text: text));
     showTopToast(
@@ -108,7 +130,7 @@ OverlayEntry showMessageContextMenu(
   Future<void> packageDiagnostics() async {
     // 直接从有问题的那条消息出包，context.json 自动带上会话与消息 ID，
     // 用户不必再描述「是哪个对话」。
-    final ctx = DiagnosticContext.fromMessage(message, channelId: channelId);
+    final ctx = DiagnosticContext.fromMessage(currentMessage(), channelId: channelId);
     showTopToast(
       context,
       menuL10n.diag_bundleWorking,
@@ -129,41 +151,11 @@ OverlayEntry showMessageContextMenu(
     }
   }
 
-  final actions = <MessageMenuAction>[
-    if (onViewTrace != null)
-      MessageMenuAction(
-        label: menuL10n.chat_viewTrace,
-        onTap: () => closeMenu(afterClose: onViewTrace),
-      ),
+  // ── 一级：始终高频、移动端稳定单行横排 ──
+  final primaryActions = <MessageMenuAction>[
     MessageMenuAction(
       label: menuL10n.common_copy,
       onTap: () => closeMenu(afterClose: copyText),
-    ),
-    MessageMenuAction(
-      label: menuL10n.chat_copyDiagnostics,
-      onTap: () => closeMenu(afterClose: copyDiagnostics),
-    ),
-    MessageMenuAction(
-      label: menuL10n.settings_diagBundle,
-      onTap: () => closeMenu(afterClose: () {
-        unawaited(packageDiagnostics());
-      }),
-    ),
-    MessageMenuAction(
-      label: qc(menuL10n, 'convertToSlip'),
-      onTap: () => closeMenu(afterClose: () {
-        final selected = getSelectedContent?.call()?.plainText;
-        final text = (selected == null || selected.trim().isEmpty)
-            ? resolveMessageCopyText(message.content, null)
-            : selected;
-        onConvertToJadeSlip?.call(JadeSlipQuickCreateSeed(
-          rawText: text,
-          attachmentUris: jadeSlipAttachmentUrisFromMetadata(
-            message.metadata,
-          ),
-          sourceChannelId: channelId ?? message.channelId ?? '',
-        ));
-      }),
     ),
     if (!message.from.isUser || isGroupMode)
       MessageMenuAction(
@@ -176,23 +168,72 @@ OverlayEntry showMessageContextMenu(
           },
         ),
       ),
+    if (onConvertToJadeSlip != null)
+      MessageMenuAction(
+        label: qc(menuL10n, 'convertToSlip'),
+        onTap: () => closeMenu(afterClose: () {
+          final selected = getSelectedContent?.call()?.plainText;
+          final live = currentMessage();
+          final text = (selected == null || selected.trim().isEmpty)
+              ? resolveMessageCopyText(live.content, null)
+              : selected;
+          onConvertToJadeSlip(JadeSlipQuickCreateSeed(
+            rawText: text,
+            attachmentUris: jadeSlipAttachmentUrisFromMetadata(
+              live.metadata,
+            ),
+            sourceChannelId: channelId ?? live.channelId ?? '',
+          ));
+        }),
+      ),
+  ];
+
+  // ── 二级：业务沉淀 / 诊断排障，两组之间用细分隔线分开 ──
+  final businessActions = <MessageMenuAction>[
     if (distillInstruction != null)
       MessageMenuAction(
-        label: menuL10n.instructionSet_distill,
+        // 单条消息 / 选区直达编辑器；会话级「让 AI 总结讨论」在顶栏
+        // 「当前讨论转化」菜单，两者文案必须不同名。
+        label: menuL10n.chat_saveAsInstruction,
         onTap: () {
           final text = resolveMessageCopyText(
-            message.content,
+            currentMessage().content,
             getSelectedContent?.call(),
           );
           closeMenu(afterClose: () => distillInstruction(text));
         },
       ),
   ];
+  final diagnosticActions = <MessageMenuAction>[
+    if (onViewTrace != null)
+      MessageMenuAction(
+        label: menuL10n.chat_viewTrace,
+        onTap: () => closeMenu(afterClose: onViewTrace),
+      ),
+    MessageMenuAction(
+      label: menuL10n.chat_copyDiagnostics,
+      onTap: () => closeMenu(afterClose: copyDiagnostics),
+    ),
+    MessageMenuAction(
+      label: menuL10n.settings_diagBundle,
+      onTap: () => closeMenu(afterClose: () {
+        unawaited(packageDiagnostics());
+      }),
+    ),
+  ];
+  final secondaryGroups = <List<MessageMenuAction>>[
+    if (businessActions.isNotEmpty) businessActions,
+    if (diagnosticActions.isNotEmpty) diagnosticActions,
+  ];
 
   menuEntry = OverlayEntry(
     builder: (overlayContext) => _MessageFloatingMenuOverlay(
       anchorRect: anchorRect,
-      actions: actions,
+      anchorTapPosition: anchorTapPosition,
+      primaryActions: primaryActions,
+      secondaryGroups: secondaryGroups,
+      moreLabel: menuL10n.common_more,
+      backLabel: menuL10n.common_back,
       onPanelBoundsChanged: onPanelBoundsChanged,
     ),
   );
@@ -203,14 +244,25 @@ OverlayEntry showMessageContextMenu(
 }
 
 /// WeChat-style dark floating toolbar with a downward arrow.
+///
+/// 点「更多」时在**同一个浮层**里原地切到二级面板：不销毁浮层、
+/// 不触发 onDismiss，SelectionArea 与选区都保持原样。
 class _MessageFloatingMenuOverlay extends StatefulWidget {
   final Rect anchorRect;
-  final List<MessageMenuAction> actions;
+  final Offset? anchorTapPosition;
+  final List<MessageMenuAction> primaryActions;
+  final List<List<MessageMenuAction>> secondaryGroups;
+  final String moreLabel;
+  final String backLabel;
   final void Function(Rect panelRect)? onPanelBoundsChanged;
 
   const _MessageFloatingMenuOverlay({
     required this.anchorRect,
-    required this.actions,
+    required this.anchorTapPosition,
+    required this.primaryActions,
+    required this.secondaryGroups,
+    required this.moreLabel,
+    required this.backLabel,
     this.onPanelBoundsChanged,
   });
 
@@ -222,12 +274,7 @@ class _MessageFloatingMenuOverlay extends StatefulWidget {
 class _MessageFloatingMenuOverlayState
     extends State<_MessageFloatingMenuOverlay> {
   final _panelKey = GlobalKey();
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _reportBounds());
-  }
+  bool _showSecondary = false;
 
   void _reportBounds({int retries = 3}) {
     final box = _panelKey.currentContext?.findRenderObject() as RenderBox?;
@@ -245,11 +292,32 @@ class _MessageFloatingMenuOverlayState
     );
   }
 
+  void _switchSecondary(bool value) {
+    if (_showSecondary == value) return;
+    // build 里每帧都会重报边界，二级面板变高 / 换位后自然跟着更新。
+    setState(() => _showSecondary = value);
+  }
+
   static const _menuBg = Color(0xFF4C4C4C);
   static const _arrowSize = 8.0;
   static const _gap = 10.0;
   static const _menuBarHeight = 42.0;
   static const _verticalItemHeight = 44.0;
+  static const _backHeaderHeight = 38.0;
+  static const _groupDividerHeight = 1.0;
+
+  Rect _effectiveAnchor(double screenHeight, EdgeInsets padding) {
+    final usableHeight = math.max(0.0, screenHeight - padding.top - padding.bottom);
+    final tap = widget.anchorTapPosition;
+    final oversized = widget.anchorRect.height > usableHeight * 0.45 ||
+        widget.anchorRect.top < padding.top ||
+        widget.anchorRect.bottom > screenHeight - padding.bottom;
+    if (tap != null && oversized) {
+      // 超大气泡：用触点构造紧凑虚拟锚点，菜单就近落在手指/鼠标旁边。
+      return Rect.fromCenter(center: tap, width: 24, height: 32);
+    }
+    return widget.anchorRect;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -257,35 +325,106 @@ class _MessageFloatingMenuOverlayState
     final padding = MediaQuery.paddingOf(context);
     const horizontalMargin = 12.0;
     final maxMenuWidth = screenSize.width - horizontalMargin * 2;
-    // TextPainter 比实际排版略窄，留一点余量，避免横条差几个像素就溢出。
-    final horizontalWidth = _estimateMenuWidth(context, widget.actions) + 8;
-    final vertical = horizontalWidth > maxMenuWidth;
-    final menuWidth = vertical
-        ? (_longestLabelWidth(context, widget.actions) + 32)
-            .clamp(140.0, maxMenuWidth)
-        : horizontalWidth;
-    final barHeight =
-        vertical ? widget.actions.length * _verticalItemHeight : _menuBarHeight;
 
-    final anchorCenterX = widget.anchorRect.center.dx;
+    final groups = widget.secondaryGroups
+        .where((group) => group.isNotEmpty)
+        .toList(growable: false);
+    final hasSecondary = groups.isNotEmpty;
+    final secondary = _showSecondary && hasSecondary;
+    final primary = <MessageMenuAction>[
+      ...widget.primaryActions,
+      if (hasSecondary)
+        MessageMenuAction(
+          label: widget.moreLabel,
+          onTap: () => _switchSecondary(true),
+        ),
+    ];
+
+    late final double menuWidth;
+    late final double barHeight;
+    late final bool vertical;
+    if (secondary) {
+      final items = <MessageMenuAction>[
+        for (final group in groups) ...group,
+      ];
+      vertical = false;
+      menuWidth = math.min(
+        math.max(_longestLabelWidth(context, items) + 32, 176.0),
+        maxMenuWidth,
+      );
+      // 高度必须和 _buildSecondaryMenu 实际渲染的子项严格一致，
+      // 否则 SizedBox 的紧约束会让 Column 溢出。
+      barHeight = _backHeaderHeight +
+          items.length * _verticalItemHeight +
+          math.max(0, groups.length - 1) * _groupDividerHeight;
+    } else {
+      final horizontalWidth = _estimateMenuWidth(context, primary) + 8;
+      vertical = horizontalWidth > maxMenuWidth;
+      menuWidth = vertical
+          ? (_longestLabelWidth(context, primary) + 32)
+              .clamp(140.0, maxMenuWidth)
+          : horizontalWidth;
+      barHeight = vertical
+          ? primary.length * _verticalItemHeight
+          : _menuBarHeight;
+    }
+
+    final effectiveAnchor = _effectiveAnchor(screenSize.height, padding);
+    final anchorCenterX = effectiveAnchor.center.dx;
     var left = anchorCenterX - menuWidth / 2;
     left = left.clamp(
       horizontalMargin,
-      screenSize.width - menuWidth - horizontalMargin,
+      math.max(horizontalMargin, screenSize.width - menuWidth - horizontalMargin),
     );
 
-    final showAbove = widget.anchorRect.center.dy > screenSize.height * 0.4;
-    final arrowLeft =
-        (anchorCenterX - left - _arrowSize).clamp(8.0, menuWidth - 20.0);
+    final usableHeight =
+        math.max(0.0, screenSize.height - padding.top - padding.bottom);
+    // 软键盘高度走 viewInsets 而不是 padding，二级面板不能被键盘压住。
+    final bottomInset =
+        math.max(padding.bottom, MediaQuery.viewInsetsOf(context).bottom);
+    final minTop = padding.top + 4;
     final panelHeight = barHeight + _arrowSize;
+    final maxTop = math.max(
+      minTop,
+      screenSize.height - panelHeight - bottomInset - 4,
+    );
+    final anchorY = effectiveAnchor.center.dy;
+
+    var showAbove = anchorY > padding.top + usableHeight * 0.4;
+    // maxTop 已经扣过 panelHeight，所以「下方放得下」的判据是
+    // `anchor.bottom + gap <= maxTop`（即 spaceBelow >= 0），不能再拿
+    // panelHeight 和 spaceBelow 比一次，否则等于要求 2×panelHeight 的余量。
+    final spaceAbove = effectiveAnchor.top - _gap - minTop;
+    final spaceBelow = maxTop - (effectiveAnchor.bottom + _gap);
+    final fitsAbove = panelHeight <= spaceAbove;
+    final fitsBelow = spaceBelow >= 0;
+    if (showAbove && !fitsAbove && fitsBelow) {
+      showAbove = false;
+    } else if (!showAbove && !fitsBelow && fitsAbove) {
+      showAbove = true;
+    }
 
     var top = showAbove
-        ? widget.anchorRect.top - _gap - panelHeight
-        : widget.anchorRect.bottom + _gap;
-    top = top.clamp(
-      padding.top + 4,
-      screenSize.height - panelHeight - padding.bottom - 4,
-    );
+        ? effectiveAnchor.top - _gap - panelHeight
+        : effectiveAnchor.bottom + _gap;
+    top = top.clamp(minTop, maxTop);
+
+    final arrowOnTop = !showAbove;
+    // clamp 之后按整块锚矩形的实际落位判断是否重叠；重叠时隐藏箭头，
+    // 免得画出一个指向面板内部 / 面板外的错误方向。
+    final panelBottom = top + panelHeight;
+    final overlapsAnchor = effectiveAnchor.bottom > top &&
+        effectiveAnchor.top < panelBottom;
+    final arrowVisible = !overlapsAnchor &&
+        (showAbove
+            ? panelBottom <= effectiveAnchor.top
+            : top >= effectiveAnchor.bottom);
+    final arrowLeft = (anchorCenterX - left - _arrowSize)
+        .clamp(
+          8.0,
+          math.max(8.0, menuWidth - 20.0),
+        )
+        .toDouble();
 
     final menuWidget = SizedBox(
       width: menuWidth,
@@ -296,39 +435,107 @@ class _MessageFloatingMenuOverlayState
         shadowColor: const Color(0x40000000),
         borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
-        child: vertical
-            ? _buildVerticalMenu(widget.actions)
-            : _buildMenuContent(widget.actions),
+        child: secondary
+            ? _buildSecondaryMenu(groups)
+            : vertical
+                ? _buildVerticalMenu(primary)
+                : _buildMenuContent(primary),
       ),
     );
 
-    final arrowWidget = Padding(
-      padding: EdgeInsets.only(left: arrowLeft),
-      child: CustomPaint(
-        size: const Size(_arrowSize * 2, _arrowSize),
-        painter: _MenuArrowPainter(
-          color: _menuBg,
-          pointsUp: !showAbove,
-        ),
-      ),
-    );
+    final arrowWidget = arrowVisible
+        ? Padding(
+            padding: EdgeInsets.only(left: arrowLeft),
+            child: CustomPaint(
+              size: const Size(_arrowSize * 2, _arrowSize),
+              painter: _MenuArrowPainter(
+                color: _menuBg,
+                pointsUp: arrowOnTop,
+              ),
+            ),
+          )
+        // 保持列高 = panelHeight，让回传的边界与实际布局一致。
+        : const SizedBox(height: _arrowSize);
 
     final column = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
-      children:
-          showAbove ? [menuWidget, arrowWidget] : [arrowWidget, menuWidget],
+      children: arrowOnTop
+          ? [arrowWidget, menuWidget]
+          : [menuWidget, arrowWidget],
     );
+
+    // MediaQuery（窗口缩放 / 旋转 / 键盘）变化会让 left/top/width 重排；
+    // 每次 build 后都重报边界，否则 MessageLongPressHandler 拿旧矩形判定
+    // 「菜单外点击」，新位置上的按钮会点不到。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _reportBounds();
+    });
 
     return Positioned(
       key: _panelKey,
       left: left,
       top: top,
       width: menuWidth,
-      child: Material(
-        color: Colors.transparent,
-        child: column,
+      child: TapRegion(
+        // Web 上 SelectableRegion 的 onTapOutside 会 unfocus 并清空选区；
+        // 同一 groupId 让浮层内的点击不算「外部」，点「更多」不丢选区。
+        groupId: SelectableRegion,
+        child: Material(
+          key: messageContextMenuPanelKey,
+          color: Colors.transparent,
+          child: column,
+        ),
       ),
+    );
+  }
+
+  Widget _buildSecondaryMenu(List<List<MessageMenuAction>> groups) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          height: _backHeaderHeight,
+          child: DecoratedBox(
+            decoration: const BoxDecoration(
+              border: Border(
+                bottom: BorderSide(color: Colors.white24, width: 0.5),
+              ),
+            ),
+            child: InkWell(
+              onTap: () => _switchSecondary(false),
+              splashColor: Colors.white24,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Row(
+                  children: [
+                    const Icon(Icons.chevron_left, size: 18, color: Colors.white70),
+                    const SizedBox(width: 4),
+                    Text(
+                      widget.backLabel,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        for (var i = 0; i < groups.length; i++) ...[
+          if (i > 0)
+            const Divider(
+              height: _groupDividerHeight,
+              thickness: _groupDividerHeight,
+              color: Colors.white24,
+            ),
+          for (final action in groups[i])
+            _MenuActionButton(action: action, expanded: true),
+        ],
+      ],
     );
   }
 }
@@ -340,11 +547,13 @@ double _estimateMenuWidth(
   const style = TextStyle(color: Colors.white, fontSize: 14);
   const buttonHPadding = 12.0;
   const dividerWidth = 0.5;
+  final textScaler = MediaQuery.textScalerOf(context);
   var width = 0.0;
   for (var i = 0; i < actions.length; i++) {
     final painter = TextPainter(
       text: TextSpan(text: actions[i].label, style: style),
       textDirection: Directionality.of(context),
+      textScaler: textScaler,
       maxLines: 1,
     )..layout();
     width += painter.width + buttonHPadding * 2;
@@ -387,11 +596,13 @@ double _longestLabelWidth(
   List<MessageMenuAction> actions,
 ) {
   const style = TextStyle(color: Colors.white, fontSize: 14);
+  final textScaler = MediaQuery.textScalerOf(context);
   var width = 0.0;
   for (final action in actions) {
     final painter = TextPainter(
       text: TextSpan(text: action.label, style: style),
       textDirection: Directionality.of(context),
+      textScaler: textScaler,
       maxLines: 1,
     )..layout();
     if (painter.width > width) width = painter.width;
@@ -419,6 +630,9 @@ class _MenuActionButton extends StatelessWidget {
       ),
       maxLines: 1,
       softWrap: false,
+      // 极端长文案 / 大字号无障碍设置下宁可省略，也不要被 Clip 硬裁掉
+      // 「更多」等最右侧按钮。
+      overflow: TextOverflow.ellipsis,
     );
     return InkWell(
       onTap: action.onTap,

@@ -6818,6 +6818,7 @@
   "quickCreateErrorPrefix": "创建失败",
   "quickCreateConvertToSlip": "转为玉简",
   "quickCreateConvertDiscussion": "将当前讨论转为玉简",
+  "chat_saveAsInstruction": "存为指令",
   "quickCreateReviewFilter": "待验收",
   "quickCreateAgentFilter": "归属 Agent",
   "quickCreateAgentFilterAll": "全部 Agent",

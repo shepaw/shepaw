@@ -8,11 +8,23 @@ import 'package:shepaw/widgets/jade_slip_quick_create/jade_slip_quick_create_see
 import 'package:shepaw/widgets/jade_slip_quick_create/quick_create_strings.dart';
 
 /// 长按菜单的「转为玉简」：把选区文字 / 附件 URI / 来源会话交给快速发起。
+/// 以及菜单分层：一级只放高频，诊断与单条存指令收进「更多」二级面板。
 void main() {
+  final zh = lookupAppLocalizations(const Locale('zh'));
+  final menuFinder = find.byKey(messageContextMenuPanelKey);
+
   Widget app(WidgetTester tester, {
     required JadeSlipConvertRequest onConvert,
     SelectedContent? selected,
+    SelectedContent? Function()? getSelected,
+    VoidCallback? onDismiss,
+    void Function(Rect panelRect)? onPanelBoundsChanged,
     String? channelId,
+    bool isGroupMode = false,
+    VoidCallback? onViewTrace,
+    void Function(String content)? onDistillInstruction,
+    Rect anchorRect = const Rect.fromLTWH(100, 200, 100, 40),
+    Offset? anchorTapPosition,
   }) {
     final message = Message(
       id: 'm1',
@@ -40,11 +52,16 @@ void main() {
                 showMessageContextMenu(
                   context,
                   message: message,
-                  anchorRect: const Rect.fromLTWH(100, 200, 100, 40),
-                  isGroupMode: false,
+                  anchorRect: anchorRect,
+                  anchorTapPosition: anchorTapPosition,
+                  isGroupMode: isGroupMode,
                   channelId: channelId,
                   onReply: (_) {},
-                  getSelectedContent: () => selected,
+                  onViewTrace: onViewTrace,
+                  onDistillInstruction: onDistillInstruction,
+                  onDismiss: onDismiss,
+                  onPanelBoundsChanged: onPanelBoundsChanged,
+                  getSelectedContent: getSelected ?? (() => selected),
                   onConvertToJadeSlip: onConvert,
                 );
               },
@@ -56,6 +73,19 @@ void main() {
     );
   }
 
+  Future<void> openMenu(WidgetTester tester) async {
+    await tester.tap(find.text('打开菜单'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  test('单条「存为指令」与会话级「沉淀为指令」中英文都不同名', () {
+    final en = lookupAppLocalizations(const Locale('en'));
+    expect(zh.chat_saveAsInstruction, isNot(zh.instructionSet_distill));
+    expect(en.chat_saveAsInstruction, isNot(en.instructionSet_distill),
+        reason: '英文若都叫 "Save as instruction"，单条/会话两种语义又会混淆');
+  });
+
   testWidgets('菜单显示「转为玉简」并优先带选区文字、附件和 channelId',
       (tester) async {
     JadeSlipQuickCreateSeed? captured;
@@ -65,12 +95,10 @@ void main() {
       selected: const SelectedContent(plainText: '选中片段'),
       onConvert: (seed) => captured = seed,
     ));
-    await tester.tap(find.text('打开菜单'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await openMenu(tester);
 
-    expect(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'convertToSlip')), findsOneWidget);
-    await tester.tap(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'convertToSlip')));
+    expect(find.text(qc(zh, 'convertToSlip')), findsOneWidget);
+    await tester.tap(find.text(qc(zh, 'convertToSlip')));
     await tester.pump();
 
     expect(captured, isNotNull);
@@ -88,13 +116,188 @@ void main() {
       selected: null,
       onConvert: (seed) => captured = seed,
     ));
-    await tester.tap(find.text('打开菜单'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.text(qc(lookupAppLocalizations(const Locale('zh')), 'convertToSlip')));
+    await openMenu(tester);
+    await tester.tap(find.text(qc(zh, 'convertToSlip')));
     await tester.pump();
 
     expect(captured?.rawText, '整条消息内容');
     expect(captured?.sourceChannelId, 'msg-channel');
+  });
+
+  testWidgets('一级横排只有高频 4 项，不直接平铺诊断项',
+      (tester) async {
+    await tester.pumpWidget(app(
+      tester,
+      isGroupMode: true,
+      onViewTrace: () {},
+      onDistillInstruction: (_) {},
+      onConvert: (_) {},
+    ));
+    await openMenu(tester);
+
+    expect(find.text(zh.common_copy), findsOneWidget);
+    expect(find.text(zh.common_reply), findsOneWidget);
+    expect(find.text(qc(zh, 'convertToSlip')), findsOneWidget);
+    expect(find.text(zh.common_more), findsOneWidget);
+
+    for (final label in <String>[
+      zh.chat_viewTrace,
+      zh.chat_copyDiagnostics,
+      zh.settings_diagBundle,
+      zh.chat_saveAsInstruction,
+    ]) {
+      expect(find.text(label), findsNothing,
+          reason: '「$label」应收进「更多」二级面板');
+    }
+
+    // 单行横排：整块浮层 = 42 的横条 + 8 的箭头，而不是 7×44 的长竖条。
+    expect(tester.getSize(menuFinder).height, lessThan(60));
+  });
+
+  testWidgets('「更多」原地切到二级面板，返回可退回一级', (tester) async {
+    await tester.pumpWidget(app(
+      tester,
+      onViewTrace: () {},
+      onDistillInstruction: (_) {},
+      onConvert: (_) {},
+    ));
+    await openMenu(tester);
+    // 记录浮层 Element：若「更多」被实现成关闭再拉起新浮层/Sheet，
+    // 这里会变成另一个 Element，断言立刻失败。
+    final panelBefore = tester.element(menuFinder);
+
+    await tester.tap(find.text(zh.common_more));
+    await tester.pump();
+
+    expect(tester.element(menuFinder), same(panelBefore),
+        reason: '必须在同一个浮层里原地切换，不能销毁重建');
+    expect(find.text(zh.common_back), findsOneWidget);
+    expect(find.text(zh.chat_saveAsInstruction), findsOneWidget);
+    expect(find.text(zh.chat_viewTrace), findsOneWidget);
+    expect(find.text(zh.chat_copyDiagnostics), findsOneWidget);
+    expect(find.text(zh.settings_diagBundle), findsOneWidget);
+    expect(find.text(zh.common_copy), findsNothing,
+        reason: '切换后一级横排应被替换，而不是叠在下面');
+    expect(menuFinder, findsOneWidget, reason: '还是同一个浮层，选区不会被清掉');
+
+    await tester.tap(find.text(zh.common_back));
+    await tester.pump();
+    expect(find.text(zh.common_copy), findsOneWidget);
+    expect(find.text(zh.common_more), findsOneWidget);
+    expect(find.text(zh.chat_viewTrace), findsNothing);
+  });
+
+  testWidgets('已有局部选区时，更多 → 存为指令仍拿到选区片段', (tester) async {
+    String? captured;
+    // 选区用可变 holder 模拟真实 SelectionArea：一旦浮层被销毁、
+    // onDismiss 触发，_onMenuDismissed 会清掉选区。若「更多」走了
+    // 关闭再重建的路径，下面就会拿到整条消息而不是「选中片段」。
+    SelectedContent? current = const SelectedContent(plainText: '选中片段');
+    await tester.pumpWidget(app(
+      tester,
+      getSelected: () => current,
+      onDismiss: () => current = null,
+      onDistillInstruction: (text) => captured = text,
+      onConvert: (_) {},
+    ));
+    await openMenu(tester);
+    await tester.tap(find.text(zh.common_more));
+    await tester.pump();
+    await tester.tap(find.text(zh.chat_saveAsInstruction));
+    await tester.pump();
+
+    expect(captured, '选中片段');
+    expect(menuFinder, findsNothing);
+  });
+
+  testWidgets('二级面板的「查看 Trace」仍带单条消息回调', (tester) async {
+    var traceTaps = 0;
+    await tester.pumpWidget(app(
+      tester,
+      onViewTrace: () => traceTaps++,
+      onConvert: (_) {},
+    ));
+    await openMenu(tester);
+    await tester.tap(find.text(zh.common_more));
+    await tester.pump();
+    await tester.tap(find.text(zh.chat_viewTrace));
+    await tester.pump();
+
+    expect(traceTaps, 1);
+    expect(menuFinder, findsNothing);
+  });
+
+  testWidgets('切到二级面板后 onPanelBoundsChanged 重报更高的矩形', (tester) async {
+    final bounds = <Rect>[];
+    await tester.pumpWidget(app(
+      tester,
+      onViewTrace: () {},
+      onDistillInstruction: (_) {},
+      onPanelBoundsChanged: bounds.add,
+      onConvert: (_) {},
+    ));
+    await openMenu(tester);
+    expect(bounds, isNotEmpty, reason: '浮层挂载后必须回报边界');
+    final primary = bounds.last;
+
+    await tester.tap(find.text(zh.common_more));
+    await tester.pump();
+
+    expect(bounds.last.height, greaterThan(primary.height + 100),
+        reason: '二级面板更高，边界必须重报；否则下半部分会被判成「菜单外点击」');
+    expect(bounds.last, equals(tester.getRect(menuFinder)));
+  });
+
+  testWidgets('二级面板上方放不下时翻到下方，不覆盖锚点', (tester) async {
+    // 600px 视口、锚点 200..300、二级面板高 223px：上方只有 186px，
+    // 下方放得下。若把 spaceBelow 再和 panelHeight 比一次（重复扣减），
+    // 就会错误地保持 showAbove 并被 clamp 到 top=4，盖住锚点。
+    await tester.pumpWidget(app(
+      tester,
+      anchorRect: const Rect.fromLTWH(100, 200, 100, 100),
+      onViewTrace: () {},
+      onDistillInstruction: (_) {},
+      onConvert: (_) {},
+    ));
+    await openMenu(tester);
+    await tester.tap(find.text(zh.common_more));
+    await tester.pump();
+
+    final rect = tester.getRect(menuFinder);
+    expect(rect.top, greaterThanOrEqualTo(300),
+        reason: '应翻到锚点下方 (310)，而不是被 clamp 到屏幕最顶 (4)');
+    expect(rect.bottom, lessThanOrEqualTo(600));
+  });
+
+  testWidgets('超大气泡传触点时浮层就近锚定，而不是贴到屏幕最顶',
+      (tester) async {
+    await tester.pumpWidget(app(
+      tester,
+      anchorRect: const Rect.fromLTWH(0, -200, 400, 1200),
+      anchorTapPosition: const Offset(200, 300),
+      onConvert: (_) {},
+    ));
+    await openMenu(tester);
+
+    final rect = tester.getRect(menuFinder);
+    expect(rect.top, greaterThan(150),
+        reason: '有触点时不应被 clamp 到屏幕最顶（4px）');
+    expect(rect.top, lessThan(300), reason: '菜单应落在触点 (200,300) 附近');
+  });
+
+  testWidgets('超大气泡无触点时沿用整块锚点（仍安全 clamp 在屏幕内）',
+      (tester) async {
+    await tester.pumpWidget(app(
+      tester,
+      anchorRect: const Rect.fromLTWH(0, -200, 400, 1200),
+      onConvert: (_) {},
+    ));
+    await openMenu(tester);
+
+    final rect = tester.getRect(menuFinder);
+    expect(rect.top, lessThan(10),
+        reason: '没有触点时必须沿用整块锚点，被 clamp 到安全区最顶（4px）；'
+            '若也按触点锚定会落在 224 附近，此断言会失败');
+    expect(rect.bottom, lessThanOrEqualTo(600));
   });
 }

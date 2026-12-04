@@ -103,7 +103,7 @@ class DiagnosticContext {
     return out;
   }
 
-  /// 长按消息「复制诊断信息」得到的一段自包含文本。
+  /// 长按消息 →「更多」→「复制诊断信息」得到的一段自包含文本。
   String toCopyText(DiagnosticIdentity identity) {
     final local = (atUtc ?? DateTime.now()).toLocal();
     final lines = <String>[

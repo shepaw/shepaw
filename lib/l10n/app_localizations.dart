@@ -21146,6 +21146,12 @@ abstract class AppLocalizations {
   /// **'将当前讨论转为玉简'**
   String get quickCreateConvertDiscussion;
 
+  /// No description provided for @chat_saveAsInstruction.
+  ///
+  /// In zh, this message translates to:
+  /// **'存为指令'**
+  String get chat_saveAsInstruction;
+
   /// No description provided for @quickCreateReviewFilter.
   ///
   /// In zh, this message translates to:

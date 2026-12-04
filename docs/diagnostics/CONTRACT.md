@@ -99,7 +99,7 @@ README.txt             # 给 Agent 的说明：先看 manifest/context，再看 
 
 ## 6. 「复制诊断信息」文本
 
-长按消息可复制一段自包含文本（不含聊天正文）：
+长按消息 →「更多」→「复制诊断信息」可复制一段自包含文本（不含聊天正文）：
 
 ```
 ShePaw diagnostics

@@ -11664,6 +11664,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get quickCreateConvertDiscussion => '将当前讨论转为玉简';
 
   @override
+  String get chat_saveAsInstruction => '存为指令';
+
+  @override
   String get quickCreateReviewFilter => '待验收';
 
   @override

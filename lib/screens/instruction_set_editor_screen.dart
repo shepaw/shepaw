@@ -158,7 +158,7 @@ class InstructionSetEditorScreen extends StatefulWidget {
   /// 当前聊天 Agent 的 Hub id；私有指令只有归它时才能填入当前会话。
   final String? currentAgentId;
 
-  /// 「沉淀为指令」从单条消息打开新建页时预填的名称 / 正文。
+  /// 长按消息「更多」→「存为指令」打开新建页时预填的名称 / 正文。
   final String? initialName;
   final String? initialContent;
 

@@ -6271,6 +6271,7 @@
   "quickCreateErrorPrefix": "Create failed",
   "quickCreateConvertToSlip": "Convert to slip",
   "quickCreateConvertDiscussion": "Convert discussion to slip",
+  "chat_saveAsInstruction": "Save message as instruction",
   "quickCreateReviewFilter": "Needs review",
   "quickCreateAgentFilter": "Assignee",
   "quickCreateAgentFilterAll": "All agents",

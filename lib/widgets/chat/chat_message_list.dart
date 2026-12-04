@@ -48,7 +48,7 @@ class ChatMessageList extends StatefulWidget {
   final String? highlightedMessageId;
   final void Function(Message message)? onViewTrace;
 
-  /// 长按菜单「沉淀为指令」：带选区 / 整条消息正文去新建指令页。
+  /// 长按菜单「更多」→「存为指令」：带选区 / 整条消息正文去新建指令页。
   final void Function(String content)? onDistillInstruction;
 
   /// sender id → avatar（emoji / 本地路径 / URL）的映射表。

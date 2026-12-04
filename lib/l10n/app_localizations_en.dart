@@ -12124,6 +12124,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get quickCreateConvertDiscussion => 'Convert discussion to slip';
 
   @override
+  String get chat_saveAsInstruction => 'Save message as instruction';
+
+  @override
   String get quickCreateReviewFilter => 'Needs review';
 
   @override
