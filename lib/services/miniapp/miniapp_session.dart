@@ -58,12 +58,18 @@ class MiniAppSession extends ChangeNotifier {
     this.onEffect,
     this.onCloseRequested,
     this.evalDebounce = const Duration(milliseconds: 100),
+    this.grantedNetworkPermissions = const <String>[],
   }) {
     _ready = _initialize();
   }
 
   final MiniAppRuntime runtime;
   final MiniAppLaunch launch;
+
+  /// 已装会话里用户**实际授予**的 `net.request:*` scope（来自 opened.detail.grants）。
+  /// render / draft_changed 里的 `permissions` 只是 manifest 声明，重连 resync
+  /// 不能拿它当授权结果，否则用户关掉的域名会在重连后悄悄恢复（D14 第 6 条）。
+  final List<String> grantedNetworkPermissions;
 
   /// toast / clipboard / ui.openSlip 等需要界面执行的 effect；导航由运行时自己处理。
   /// 可后期绑定：从「我的应用」注入的镜像会话不经过 factory，由宿主列表页
@@ -143,8 +149,7 @@ class MiniAppSession extends ChangeNotifier {
     if (explicit.isNotEmpty) return explicit;
     final executor = runtime.executor;
     if (executor is MiniAppHostPeerSource) {
-      final resolved =
-          (executor as MiniAppHostPeerSource).hostPeerId.trim();
+      final resolved = (executor as MiniAppHostPeerSource).hostPeerId.trim();
       if (resolved.isNotEmpty) return resolved;
     }
     return PeerConnectionManager.instance.activeHostPeerId?.trim() ?? '';
@@ -562,17 +567,16 @@ class MiniAppSession extends ChangeNotifier {
     final actions = payload.containsKey('actions')
         ? parseHotReloadActions(payload['actions'])
         : null;
-    // 已装应用：用「network.allow ∩ 用户授予的 net.request:*」交集，热更新
-    // 不能把未授权的域名放进图片白名单。草稿预览的 network / permissions
-    // 只是作者声明（D14 第 6 条预览权限收窄），一律钉成空白名单，
-    // 否则作者改一句草稿就能让手机直接访问任意域名。
+    // 已装应用：用「network.allow ∩ 本会话缓存的用户授权 net.request:*」交集，
+    // 热更新 / 重连不能把未授权的域名放进图片白名单；payload 里的
+    // `permissions` 是作者声明，绝不参与授权判定。草稿预览的 network /
+    // permissions 只是作者声明（D14 第 6 条预览权限收窄），一律钉成空白名单。
     final isPreview = launch.isPreview;
     final hosts = isPreview
         ? const <String>[]
-        : (payload.containsKey('network') ||
-                payload.containsKey('permissions'))
+        : (payload.containsKey('network') || payload.containsKey('permissions'))
             ? miniAppEffectiveNetworkHosts(
-                payload['network'], payload['permissions'])
+                payload['network'], grantedNetworkPermissions)
             : null;
     // 只有主机显式声明 full_snapshot 才清空 pages 表；缺字段按增量合并，
     // 避免未来一条局部 patch 把导航栈上其它页定义清掉。
@@ -594,8 +598,7 @@ class MiniAppSession extends ChangeNotifier {
           actions: actions,
           fullSnapshot: fullSnapshot,
           allowedImageHosts: hosts,
-          networkImagesAllowed:
-              isPreview ? false : hosts?.isNotEmpty,
+          networkImagesAllowed: isPreview ? false : hosts?.isNotEmpty,
         );
         if (!ok) {
           reportIssue(MiniAppIssue(

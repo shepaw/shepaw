@@ -697,7 +697,7 @@ void main() {
     expect(session.issue?.code, 'E_BINDING_INVALID');
   });
 
-  test('热更新图片白名单与 permissions 取交集（不越权）', () async {
+  test('热更新图片白名单只取用户已授权的 net.request scope', () async {
     expect(
       miniAppEffectiveNetworkHosts(
         <String, Object?>{
@@ -709,18 +709,41 @@ void main() {
     );
     final session = testSession(
       tree: <String, Object?>{'type': 'text', 'text': '旧文案'},
+      grantedNetworkPermissions: const <String>['net.request:a.example'],
+    );
+    await session.ready;
+    addTearDown(session.dispose);
+    // render / draft_changed 里的 permissions 只是 manifest 声明：即使作者
+    // 在这里写满所有域名，也只能和会话缓存的用户授权取交集。
+    await session.applyHotReload(<String, Object?>{
+      ...hotReloadPayload(),
+      'network': <String, Object?>{
+        'allow': <Object?>['a.example', 'b.example'],
+      },
+      'permissions': <Object?>[
+        'net.request:a.example',
+        'net.request:b.example',
+      ],
+    });
+    expect(session.allowedImageHosts, <String>['a.example']);
+    expect(session.networkImagesAllowed, isTrue);
+  });
+
+  test('重连 resync 不恢复用户已拒绝的图片域名', () async {
+    final session = testSession(
+      tree: <String, Object?>{'type': 'text', 'text': '旧文案'},
     );
     await session.ready;
     addTearDown(session.dispose);
     await session.applyHotReload(<String, Object?>{
       ...hotReloadPayload(),
       'network': <String, Object?>{
-        'allow': <Object?>['a.example', 'b.example'],
+        'allow': <Object?>['cdn.example'],
       },
-      'permissions': <Object?>['net.request:a.example'],
+      'permissions': <Object?>['net.request:cdn.example'],
     });
-    expect(session.allowedImageHosts, <String>['a.example']);
-    expect(session.networkImagesAllowed, isTrue);
+    expect(session.allowedImageHosts, isEmpty);
+    expect(session.networkImagesAllowed, isFalse);
   });
 
   test('草稿预览的热更新/重同步不接受作者声明的图片域名', () async {
@@ -791,8 +814,7 @@ void main() {
     );
   });
 
-  test('reportApplied 只在 paint 补报后记到可见延迟，并写进 Bridge 日志',
-      () async {
+  test('reportApplied 只在 paint 补报后记到可见延迟，并写进 Bridge 日志', () async {
     final controller = StreamController<PeerControlEvent>.broadcast();
     final tools = _testTools(controller.stream);
     addTearDown(() async {
@@ -810,8 +832,8 @@ void main() {
     expect(tools.lastPaintedAtMs, isNull);
     expect(tools.visibleLatencyMs, isNull);
     expect(tools.lastVisibleUpdateMs, isNull);
-    expect(tools.log.where((entry) => entry.op == 'hot_reload_visible'),
-        isEmpty);
+    expect(
+        tools.log.where((entry) => entry.op == 'hot_reload_visible'), isEmpty);
 
     final paintedAt = DateTime.now().millisecondsSinceEpoch;
     final expectedVisible = paintedAt - sentAt;
@@ -852,8 +874,8 @@ void main() {
     expect(tools.lastPaintedAtMs, isNull);
     expect(tools.visibleLatencyMs, isNull);
     expect(tools.lastVisibleUpdateMs, isNull);
-    expect(tools.log.where((entry) => entry.op == 'hot_reload_visible'),
-        isEmpty);
+    expect(
+        tools.log.where((entry) => entry.op == 'hot_reload_visible'), isEmpty);
   });
 
   test('时钟倾斜 / 缺 sent_at_ms 不产生假延迟', () async {
@@ -915,5 +937,140 @@ void main() {
     // 图片域名白名单必须保持为空。
     expect(session.allowedImageHosts, isEmpty);
     expect(session.networkImagesAllowed, isFalse);
+  });
+
+  test('开发者模式严格过滤非绑定 peer 的 app_event', () async {
+    final controller = StreamController<PeerControlEvent>.broadcast();
+    final tools = MiniAppDevTools(
+      launch: const MiniAppLaunch(
+        appId: 'com.example.todo',
+        draftId: 'dft_1',
+      ),
+      control: controller.stream,
+      expectedPeerId: 'peer-1',
+      send: (frame) async => true,
+    );
+    addTearDown(() async {
+      await controller.close();
+      tools.dispose();
+    });
+    final events = <MiniAppHotReloadEvent>[];
+    final sub = tools.events.listen(events.add);
+    addTearDown(sub.cancel);
+
+    final frame = buildAppEventFrame(
+      appId: 'com.example.todo',
+      event: kAppEventDraftChanged,
+      payload: hotReloadPayload(),
+    );
+    controller.add(PeerControlEvent(peerId: 'foreign-peer', data: frame));
+    controller.add(PeerControlEvent(peerId: '', data: frame));
+    await Future<void>.delayed(Duration.zero);
+    expect(events, isEmpty, reason: '第二台配对主机 / 空 peer 不能触发热更新');
+
+    controller.add(PeerControlEvent(peerId: 'peer-1', data: frame));
+    await Future<void>.delayed(Duration.zero);
+    expect(events.length, 1);
+  });
+
+  test('严格过滤的期望 peer 会随主机连接恢复，不永久丢弃事件', () async {
+    final manager = PeerConnectionManager.instance;
+    manager.debugResetHostScope();
+    addTearDown(manager.debugResetHostScope);
+    final controller = StreamController<PeerControlEvent>.broadcast();
+    // strictPeer 让注入流复现生产路径（control == null）的严格过滤；
+    // 构造时没有活跃主机，旧实现会把空 peer 钉死，重试后也永远丢帧。
+    final tools = MiniAppDevTools(
+      launch: const MiniAppLaunch(
+        appId: 'com.example.todo',
+        draftId: 'dft_1',
+      ),
+      control: controller.stream,
+      strictPeer: true,
+      send: (frame) async => true,
+    );
+    addTearDown(() async {
+      await controller.close();
+      tools.dispose();
+    });
+    final events = <MiniAppHotReloadEvent>[];
+    final sub = tools.events.listen(events.add);
+    addTearDown(sub.cancel);
+
+    final frame = buildAppEventFrame(
+      appId: 'com.example.todo',
+      event: kAppEventDraftChanged,
+      payload: hotReloadPayload(),
+    );
+    controller.add(PeerControlEvent(peerId: 'peer-1', data: frame));
+    await Future<void>.delayed(Duration.zero);
+    expect(events, isEmpty, reason: '连接尚未解析时严格丢弃');
+
+    await manager.setActiveHostPeerId('peer-1');
+    controller.add(PeerControlEvent(peerId: 'foreign-peer', data: frame));
+    controller.add(PeerControlEvent(peerId: 'peer-1', data: frame));
+    await Future<void>.delayed(Duration.zero);
+    expect(events.length, 1, reason: '主机恢复后同一实例只收绑定 peer');
+  });
+
+  test('dev.storage 不被同 request_id 的非终态帧 / 错 op 帧冒领', () async {
+    final controller = StreamController<PeerControlEvent>.broadcast();
+    final tools = MiniAppDevTools(
+      launch: const MiniAppLaunch(
+        appId: 'com.example.todo',
+        draftId: 'dft_1',
+        previewSessionToken: 'pst_1',
+      ),
+      control: controller.stream,
+      send: (frame) async {
+        final id = frame['request_id']! as String;
+        // 旧实现会把 `type: app` 的伪造帧当成终态消费 pending，
+        // refreshStorage 又只排除 app_error，于是直接展示伪造存储。
+        controller.add(PeerControlEvent(
+          peerId: '',
+          data: <String, dynamic>{
+            'type': AppFrameType.app.wireName,
+            'op': kAppDevStorageOp,
+            'request_id': id,
+            'app_id': 'com.example.todo',
+            'result': <String, dynamic>{
+              'values': <String, dynamic>{'forged': true},
+            },
+          },
+        ));
+        // 错 op 的 app_result 也不能消耗 dev.storage 的等待者。
+        controller.add(PeerControlEvent(
+          peerId: '',
+          data: buildAppResultFrame(
+            requestId: id,
+            op: 'render',
+            result: <String, Object?>{
+              'values': <String, Object?>{'wrong_op': true},
+            },
+          ),
+        ));
+        controller.add(PeerControlEvent(
+          peerId: '',
+          data: buildAppResultFrame(
+            requestId: id,
+            op: kAppDevStorageOp,
+            result: <String, Object?>{
+              'keys': <Object?>['todos'],
+              'values': <String, Object?>{'todos': <Object?>[]},
+            },
+          ),
+        ));
+        return true;
+      },
+    );
+    addTearDown(() async {
+      await controller.close();
+      tools.dispose();
+    });
+
+    await tools.refreshStorage();
+    expect(tools.storageError, isNull);
+    expect(tools.storageKeys, <String>['todos']);
+    expect(tools.storage.containsKey('forged'), isFalse);
   });
 }

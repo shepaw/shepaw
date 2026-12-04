@@ -343,6 +343,121 @@ void main() {
     expect(session.allowedImageHosts, isEmpty);
   });
 
+  test('同 request_id 的事件帧 / 错 op 终态帧不能消费在途请求', () async {
+    final control = StreamController<PeerControlEvent>.broadcast();
+    addTearDown(control.close);
+    const launch = MiniAppLaunch(
+      appId: 'com.example.demo',
+      draftId: 'draft-1',
+      peerId: 'peer-1',
+      previewSessionToken: 'token-1',
+    );
+    final bridge = MiniAppBridge(
+      launch: launch,
+      peerId: 'peer-1',
+      previewSessionToken: 'token-1',
+      control: control.stream,
+      send: (frame) async {
+        final id = frame['request_id'] as String;
+        // 1) 事件帧（即使复用了 request_id）不是终态帧；
+        // 2) 主机主动的 effect 帧也不是；
+        // 3) 别的 op 的 app_result 不能顶掉 render 的等待者。
+        control.add(PeerControlEvent(
+          peerId: 'peer-1',
+          data: <String, dynamic>{
+            'type': AppFrameType.appEvent.wireName,
+            'op': 'render',
+            'request_id': id,
+            'app_id': launch.appId,
+            'event': 'notification.clicked',
+            'payload': <String, dynamic>{},
+          },
+        ));
+        control.add(PeerControlEvent(
+          peerId: 'peer-1',
+          data: <String, dynamic>{
+            'type': AppFrameType.app.wireName,
+            'op': kAppEffectOp,
+            'request_id': id,
+            'app_id': launch.appId,
+            'effect': <String, dynamic>{
+              'call': 'ui.modal',
+              'args': <String, dynamic>{}
+            },
+          },
+        ));
+        control.add(PeerControlEvent(
+          peerId: 'peer-1',
+          data: buildAppResultFrame(
+            requestId: id,
+            op: kAppEffectSyncOp,
+            result: <String, dynamic>{'resent': 1},
+          ),
+        ));
+        control.add(PeerControlEvent(
+          peerId: 'peer-1',
+          data: buildAppResultFrame(
+            requestId: id,
+            op: 'render',
+            result: <String, dynamic>{
+              'page': 'home',
+              'state': <String, dynamic>{},
+              'pages': <String, dynamic>{},
+            },
+          ),
+        ));
+        return true;
+      },
+    );
+    addTearDown(bridge.close);
+
+    final rendered = await bridge.render().timeout(const Duration(seconds: 2));
+    expect(rendered['page'], 'home');
+  });
+
+  test('空 op 的 app_error 仍能按 request_id 收尾', () async {
+    final control = StreamController<PeerControlEvent>.broadcast();
+    addTearDown(control.close);
+    final bridge = MiniAppBridge(
+      launch: const MiniAppLaunch(
+        appId: 'com.example.demo',
+        draftId: 'draft-1',
+        peerId: 'peer-1',
+        previewSessionToken: 'token-1',
+      ),
+      peerId: 'peer-1',
+      previewSessionToken: 'token-1',
+      control: control.stream,
+      send: (frame) async {
+        control.add(PeerControlEvent(
+          peerId: 'peer-1',
+          data: <String, dynamic>{
+            'type': AppFrameType.appError.wireName,
+            'request_id': frame['request_id'],
+            // 畸形请求的主机会把 op 回成空串（parseAppFrame 允许）。
+            'op': '',
+            'error': <String, dynamic>{
+              'code': 'E_INPUT_INVALID',
+              'message': 'bad frame',
+            },
+          },
+        ));
+        return true;
+      },
+    );
+    addTearDown(bridge.close);
+    await expectLater(
+      bridge.render().timeout(const Duration(seconds: 2)),
+      throwsA(
+        isA<AppFrameException>().having(
+          (error) => error.code,
+          'code',
+          'E_INPUT_INVALID',
+        ),
+      ),
+    );
+  });
+
   test('生产工厂对非预览 Deep Link 走已装应用链路，不回退 mock', () async {
     // P1-2：非预览 launch 交给 MiniAppInstalledSessions.open；注入一个
     // 必定离线的 service，断言它确实没有回退到内存 mock 执行器。

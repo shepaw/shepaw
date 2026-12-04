@@ -35,6 +35,7 @@ MiniAppSession testSession({
   List<MiniAppRuntimeEffect> rootEffects = const <MiniAppRuntimeEffect>[],
   String page = 'home',
   String title = '测试页',
+  List<String> grantedNetworkPermissions = const <String>[],
 }) {
   final def = MiniAppPageDef(
     data: data,
@@ -56,5 +57,6 @@ MiniAppSession testSession({
   return MiniAppSession(
     runtime: runtime,
     launch: MiniAppLaunch(appId: 'test', page: page, title: title),
+    grantedNetworkPermissions: grantedNetworkPermissions,
   );
 }

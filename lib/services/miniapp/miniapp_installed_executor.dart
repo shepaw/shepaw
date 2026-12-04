@@ -193,6 +193,13 @@ abstract final class MiniAppInstalledSessions {
       rendered['network'],
       opened.detail.grants,
     );
+    // 用户在授权页真正放行过的 net.request scope 缓存在会话里：重连 resync
+    // 的 render 回包只带 manifest 声明，不能拿它重新放开已拒绝的域名。
+    final grantedNetworkPermissions = opened.detail.grants.entries
+        .where((entry) =>
+            entry.key.startsWith('net.request:') && entry.value == 'allow')
+        .map((entry) => entry.key)
+        .toList(growable: false);
     final executor = MiniAppInstalledExecutor(
       service: service,
       appId: appId,
@@ -242,6 +249,7 @@ abstract final class MiniAppInstalledSessions {
       launch: launch,
       onEffect: onEffect,
       onCloseRequested: onCloseRequested,
+      grantedNetworkPermissions: grantedNetworkPermissions,
     );
     try {
       await session.ready;
@@ -269,7 +277,6 @@ int? _intValue(Object? value) => value is int
     : value is num
         ? value.toInt()
         : int.tryParse('$value');
-
 
 Map<String, MiniAppPageDef> _pages(Object? raw) {
   if (raw is! Map) return <String, MiniAppPageDef>{};
@@ -311,8 +318,7 @@ List<String> _networkHosts(Object? network, Map<String, String> grants) {
   final grantedHosts = grants.entries
       .where((entry) =>
           entry.key.startsWith('net.request:') && entry.value == 'allow')
-      .map((entry) =>
-          entry.key.substring('net.request:'.length).toLowerCase())
+      .map((entry) => entry.key.substring('net.request:'.length).toLowerCase())
       .where((host) => host.isNotEmpty)
       .toSet();
   final effective = <String>{};

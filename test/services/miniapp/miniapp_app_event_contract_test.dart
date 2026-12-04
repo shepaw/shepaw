@@ -469,6 +469,7 @@ void main() {
         appId: 'com.example.app',
         draftId: 'dft_1',
         preview: true,
+        peerId: 'host',
       );
       final session = MiniAppSession(
         runtime: _runtime(),

@@ -90,13 +90,18 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
         );
     _devTools.addListener(_onDevToolsChanged);
     _hotReloadSub = _devTools.events.listen(_onHotReload);
-    _appEventSub = (widget.control ??
-            PeerConnectionManager.instance.controlEvents)
-        .listen(_onHostAppEvent);
+    _appEventSub =
+        (widget.control ?? PeerConnectionManager.instance.controlEvents)
+            .listen(_onHostAppEvent);
     unawaited(_loadSession());
   }
 
   void _onHostAppEvent(PeerControlEvent event) {
+    // controlEvents 是全部已连接 peer 的广播：只收本会话绑定的那台主机。
+    // 解析不出期望 peer 时全部丢弃，不能让另一台配对主机借 app_id 触发
+    // onEvent / 热更新（与 MiniAppEffectService 的 _isTrustedPeer 同口径）。
+    final expected = _expectedPeerId();
+    if (expected.isEmpty || event.peerId != expected) return;
     final data = event.data;
     if (data['type'] != AppFrameType.appEvent.wireName) return;
     // 只认自己这个应用：别的 app 的事件不能串进当前会话（主机按 app_id
@@ -132,6 +137,14 @@ class _MiniAppHostScreenState extends State<MiniAppHostScreen> {
           ? Map<String, Object?>.from(payload)
           : const <String, Object?>{},
     ));
+  }
+
+  String _expectedPeerId() {
+    final explicit = widget.launch.peerId?.trim() ?? '';
+    if (explicit.isNotEmpty) return explicit;
+    final resolved = _session?.resolvedHostPeerId.trim() ?? '';
+    if (resolved.isNotEmpty) return resolved;
+    return PeerConnectionManager.instance.activeHostPeerId?.trim() ?? '';
   }
 
   void _onDevToolsChanged() {

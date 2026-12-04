@@ -58,12 +58,17 @@ class MiniAppDevTools extends ChangeNotifier {
     this.onResync,
     this.maxLogEntries = 200,
     this.requestTimeout = const Duration(seconds: 5),
+    // 测试 / 单会话宿主注入 control 流时可显式钉死信任的 peer；生产路径
+    // 用全局广播流，必须按每次事件时解析出的期望 peer 严格过滤。
+    this.expectedPeerId,
+    // 仅回归用例使用：注入 control 流的同时复现生产路径的严格过滤。
+    this.strictPeer = false,
   })  : _control = control ?? PeerConnectionManager.instance.controlEvents,
         _connectionEvents = connectionEvents ??
             (control != null
                 ? const Stream<PeerConnectionEvent>.empty()
                 : PeerConnectionManager.instance.events),
-        _peerId = _resolvePeerId(launch),
+        _strictPeer = control == null || expectedPeerId != null || strictPeer,
         _tokenProvider = tokenProvider,
         _send = send ??
             ((frame) => PeerConnectionManager.instance.sendControl(
@@ -80,8 +85,11 @@ class MiniAppDevTools extends ChangeNotifier {
     // 避免手机停在旧树（事件缺口 + 大树的 requires_render 也走同一个回调）。
     _connectionSub = _connectionEvents.listen((event) {
       if (_disposed) return;
+      final expected = _expectedPeer();
       if (event.type == PeerConnectionEventType.connected &&
-          (_peerId.isEmpty || event.peerId == _peerId)) {
+          (_strictPeer
+              ? (expected.isNotEmpty && event.peerId == expected)
+              : (expected.isEmpty || event.peerId == expected))) {
         onResync?.call();
       }
     });
@@ -97,10 +105,13 @@ class MiniAppDevTools extends ChangeNotifier {
       return;
     }
     final peerId = header['peer_id'];
-    if (_peerId.isNotEmpty &&
+    final expected = _expectedPeer();
+    if (_strictPeer) {
+      if (expected.isEmpty || peerId is! String || peerId != expected) return;
+    } else if (expected.isNotEmpty &&
         peerId is String &&
         peerId.isNotEmpty &&
-        peerId != _peerId) {
+        peerId != expected) {
       return;
     }
     recordOutgoing(header);
@@ -110,15 +121,25 @@ class MiniAppDevTools extends ChangeNotifier {
   final int maxLogEntries;
   final Duration requestTimeout;
   final VoidCallback? onResync;
+  final String? expectedPeerId;
+  final bool strictPeer;
+  final bool _strictPeer;
   final Stream<PeerControlEvent> _control;
   final Stream<PeerConnectionEvent> _connectionEvents;
   final MiniAppDevFrameSender _send;
   final String? Function()? _tokenProvider;
-  final String _peerId;
   StreamSubscription<MiniAppFrameHeader>? _frameSub;
 
-  /// 和 MiniAppSessionFactory 的 _defaultBridge 保持同一套主机选择口径，
-  /// 且在构造时固定下来：主机切换后不能把令牌发给另一台设备。
+  /// 期望 peer 按事件时解析，不能在构造时钉死：冷启动 / 断线重连时
+  /// `activeHostPeerId` 可能还没就绪，构造时空值会让整屏 dev tools 永久
+  /// 丢弃所有帧（会话重试并不会重建 late final 的 _devTools）。
+  String _expectedPeer() {
+    final explicit = expectedPeerId?.trim() ?? '';
+    if (explicit.isNotEmpty) return explicit;
+    return _resolvePeerId(launch);
+  }
+
+  /// 和 MiniAppSessionFactory 的 _defaultBridge 保持同一套主机选择口径。
   static String _resolvePeerId(MiniAppLaunch launch) {
     final manager = PeerConnectionManager.instance;
     final explicit = launch.peerId?.trim() ?? '';
@@ -216,11 +237,18 @@ class MiniAppDevTools extends ChangeNotifier {
 
   void _onControl(PeerControlEvent event) {
     if (_disposed) return;
-    // 固定 peer：第二台配对主机 / 伪造的广播帧一律不接受。
-    if (_peerId.isNotEmpty && event.peerId != _peerId) return;
+    // controlEvents 是所有已连接 peer 的广播：生产路径按本会话的期望 peer
+    // 严格过滤，解析不到主机就全丢；显式注入的 control 流由调用方自己限定
+    // 来源（测试 seam），仍拒绝明确不匹配的 peer。
+    final expected = _expectedPeer();
+    if (_strictPeer) {
+      if (expected.isEmpty || event.peerId != expected) return;
+    } else if (expected.isNotEmpty && event.peerId != expected) {
+      return;
+    }
     final data = event.data;
-    final type = data['type'];
-    if (!AppFrameType.isAppFrame(type)) return;
+    final frameType = AppFrameType.fromWire(data['type']);
+    if (frameType == null) return;
     final op = data['op'] is String ? data['op']! as String : '';
     final requestId =
         data['request_id'] is String ? data['request_id']! as String : '';
@@ -228,7 +256,7 @@ class MiniAppDevTools extends ChangeNotifier {
         ? (data['error']! as Map)['code']?.toString()
         : null;
 
-    if (type == AppFrameType.appEvent.wireName) {
+    if (frameType == AppFrameType.appEvent) {
       final hotReload = parseMiniAppHotReloadEvent(
         data,
         appId: launch.appId,
@@ -236,7 +264,7 @@ class MiniAppDevTools extends ChangeNotifier {
       );
       _logFrame(
         'in',
-        type as String,
+        frameType.wireName,
         data['event'] is String ? data['event']! as String : '',
         detail: hotReload == null
             ? '已忽略（不是本应用/本草稿）'
@@ -247,17 +275,27 @@ class MiniAppDevTools extends ChangeNotifier {
       return;
     }
 
-    final entry = _logFrame('in', type as String, op, requestId: requestId);
-    final outgoing = requestId.isEmpty ? null : _outgoing.remove(requestId);
-    if (outgoing != null) {
-      outgoing.latencyMs =
-          DateTime.now().difference(outgoing.at).inMilliseconds;
-      outgoing.error = error;
-    }
+    final entry = _logFrame('in', frameType.wireName, op, requestId: requestId);
     entry.error = error;
-    final pending = requestId.isEmpty ? null : _pending.remove(requestId);
-    if (pending != null && !pending.isCompleted) {
-      pending.complete(Map<String, dynamic>.from(data));
+    // 只有终态帧（app_result / app_error）能补 RTT、结束在途请求；
+    // dev.storage 的 pending 还要求 op 匹配，事件帧 / 主机主动 effect 不能冒领。
+    if (frameType.isResponse && requestId.isNotEmpty) {
+      final outgoing = _outgoing.remove(requestId);
+      if (outgoing != null) {
+        outgoing.latencyMs =
+            DateTime.now().difference(outgoing.at).inMilliseconds;
+        outgoing.error = error;
+      }
+      // app_error 允许 op 为空串（畸形请求的回包仍靠 request_id 配对），
+      // 其余终态帧必须匹配本工具发出的 dev.storage op。
+      final opMatches = op == kAppDevStorageOp ||
+          (frameType == AppFrameType.appError && op.isEmpty);
+      if (opMatches) {
+        final pending = _pending.remove(requestId);
+        if (pending != null && !pending.isCompleted) {
+          pending.complete(Map<String, dynamic>.from(data));
+        }
+      }
     }
   }
 
@@ -362,9 +400,7 @@ class MiniAppDevTools extends ChangeNotifier {
     // 缺起点 / 时钟倾斜 / >60s 一律不编造延迟，但日志仍留下可查的
     // paint 时间戳和不可信原因。
     final reason = visible == null
-        ? (paintedEvent.sentAtMs == null
-            ? 'sent_at_ms 缺失'
-            : '时钟倾斜或窗口 >60s')
+        ? (paintedEvent.sentAtMs == null ? 'sent_at_ms 缺失' : '时钟倾斜或窗口 >60s')
         : null;
     recordLocal(
       'hot_reload_visible',
@@ -443,6 +479,7 @@ class MiniAppDevTools extends ChangeNotifier {
       final parsed = parseAppFrame(reply);
       if (parsed == null ||
           parsed.type == AppFrameType.appError ||
+          parsed.type != AppFrameType.appResult ||
           parsed.op != kAppDevStorageOp ||
           parsed.requestId != requestId) {
         _storageError = parsed?.errorCode ?? 'E_INPUT_INVALID';

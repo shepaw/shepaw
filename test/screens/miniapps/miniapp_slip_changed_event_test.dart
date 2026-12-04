@@ -7,10 +7,10 @@ import 'package:shepaw/peer/services/peer_connection_manager.dart';
 import 'package:shepaw/screens/miniapps/miniapp_host_screen.dart';
 import 'package:shepaw/services/miniapp/miniapp_launch.dart';
 import 'package:shepaw/services/miniapp/miniapp_runtime.dart';
-import 'package:shepaw/services/miniapp/miniapp_runtime_types.dart';
 import 'package:shepaw/services/miniapp/miniapp_session.dart';
 
 class _NoopExecutor implements MiniAppHostExecutor {
+  const _NoopExecutor();
   @override
   Future<MiniAppHostOutcome> invoke(MiniAppHostInvoke request) async =>
       const MiniAppHostOutcome();
@@ -22,10 +22,10 @@ class _NoopExecutor implements MiniAppHostExecutor {
 
 MiniAppSession _sessionWithEventHandler() {
   final runtime = MiniAppRuntime(
-    config: MiniAppRuntimeConfig(
+    config: const MiniAppRuntimeConfig(
       appId: 'com.example.board',
       rootPage: 'home',
-      pages: const <String, MiniAppPageDef>{
+      pages: <String, MiniAppPageDef>{
         'home': MiniAppPageDef(
           onEvent: <String, MiniAppEventHandler>{
             'slip.changed': MiniAppEventHandler(
@@ -37,7 +37,7 @@ MiniAppSession _sessionWithEventHandler() {
         'refreshed': MiniAppPageDef(),
       },
     ),
-    executor: _NoopExecutor(),
+    executor: const _NoopExecutor(),
   );
   return MiniAppSession(
     runtime: runtime,
@@ -57,7 +57,10 @@ void main() {
       supportedLocales: AppLocalizations.supportedLocales,
       locale: const Locale('zh'),
       home: MiniAppHostScreen(
-        launch: const MiniAppLaunch(appId: 'com.example.board'),
+        launch: const MiniAppLaunch(
+          appId: 'com.example.board',
+          peerId: 'host',
+        ),
         session: session,
         control: controller.stream,
       ),
@@ -73,6 +76,21 @@ void main() {
       data: <String, dynamic>{
         'type': 'app_event',
         'app_id': 'com.example.other',
+        'event': 'slip.changed',
+        'payload': <String, dynamic>{'slip_id': 'sl_1'},
+      },
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(session.snapshot.page, 'home');
+
+    // 第二台配对主机即使伪造出正确的 app_id，也不能触发本会话的
+    // onEvent（controlEvents 是全部 peer 的广播，必须按绑定主机过滤）。
+    controller.add(PeerControlEvent(
+      peerId: 'foreign-host',
+      data: <String, dynamic>{
+        'type': 'app_event',
+        'app_id': 'com.example.board',
         'event': 'slip.changed',
         'payload': <String, dynamic>{'slip_id': 'sl_1'},
       },

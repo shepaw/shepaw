@@ -4153,6 +4153,149 @@
         "Q5"
       ],
       "notes": "名字里的 stale-request 指 event 2 带 revision=8 的过期请求；本例覆盖「未知事件 + 过期请求 + 错误都不推进 revision」，幂等重放由 invoke-replay-same-request-id 等用例单独覆盖。"
+    },
+    {
+      "name": "local-slot-templated-concat",
+      "tags": [
+        "render-tree",
+        "binding"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "todos": [
+            "milk",
+            "eggs"
+          ]
+        },
+        "tree": {
+          "type": "text",
+          "text": {
+            "$slot": "s1"
+          }
+        },
+        "bindings": {
+          "s1": {
+            "kind": "local",
+            "expr": "concat(\"共 \", (len(state.todos)), \" 项\")",
+            "deps": [
+              "state.todos"
+            ],
+            "type": "string"
+          }
+        }
+      },
+      "events": [],
+      "expect": {
+        "tree": {
+          "type": "text",
+          "text": "共 2 项"
+        },
+        "revision": 0
+      }
+    },
+    {
+      "name": "local-slot-whitelist-function-and-arithmetic",
+      "tags": [
+        "render-tree",
+        "binding"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "name": "Ada",
+          "count": 2
+        },
+        "tree": {
+          "type": "column",
+          "children": [
+            {
+              "type": "text",
+              "text": {
+                "$slot": "s1"
+              }
+            },
+            {
+              "type": "text",
+              "text": {
+                "$slot": "s2"
+              }
+            }
+          ]
+        },
+        "bindings": {
+          "s1": {
+            "kind": "local",
+            "expr": "upper(state.name)",
+            "deps": [
+              "state.name"
+            ],
+            "type": "string"
+          },
+          "s2": {
+            "kind": "local",
+            "expr": "state.count + 1",
+            "deps": [
+              "state.count"
+            ],
+            "type": "number"
+          }
+        }
+      },
+      "events": [],
+      "expect": {
+        "tree": {
+          "type": "column",
+          "children": [
+            {
+              "type": "text",
+              "text": "ADA"
+            },
+            {
+              "type": "text",
+              "text": 3
+            }
+          ]
+        },
+        "revision": 0
+      }
+    },
+    {
+      "name": "local-slot-runtime-type-error-fails-closed",
+      "tags": [
+        "render-tree",
+        "binding"
+      ],
+      "initial": {
+        "page": "home",
+        "state": {
+          "count": 2
+        },
+        "tree": {
+          "type": "text",
+          "text": {
+            "$slot": "s1"
+          }
+        },
+        "bindings": {
+          "s1": {
+            "kind": "local",
+            "expr": "len(state.count)",
+            "deps": [
+              "state.count"
+            ],
+            "type": "number"
+          }
+        }
+      },
+      "events": [],
+      "expect": {
+        "tree": {
+          "type": "text",
+          "text": null
+        },
+        "revision": 0
+      }
     }
   ]
 }

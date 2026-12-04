@@ -11,6 +11,15 @@ import 'miniapp_session.dart';
 
 typedef MiniAppFrameSender = Future<bool> Function(Map<String, dynamic> frame);
 
+/// 一个在途请求：终态帧必须同时匹配 request_id 和 op，不能让带同 id 的
+/// `app_event` / 其它 op 的响应提前消费掉等待者（主机也可能重发 effect）。
+class _PendingBridgeRequest {
+  const _PendingBridgeRequest(this.op, this.completer);
+
+  final String op;
+  final Completer<Map<String, dynamic>> completer;
+}
+
 class MiniAppBridge
     implements
         MiniAppHostExecutor,
@@ -54,8 +63,8 @@ class MiniAppBridge
   /// 单会话宿主保留一条可注入的 seam。
   final Future<bool> Function(Map<String, dynamic>)? onHostEffect;
 
-  final Map<String, Completer<Map<String, dynamic>>> _pending =
-      <String, Completer<Map<String, dynamic>>>{};
+  final Map<String, _PendingBridgeRequest> _pending =
+      <String, _PendingBridgeRequest>{};
   StreamSubscription<PeerControlEvent>? _subscription;
   int _seq = 0;
   MiniAppIssue? _lastIssue;
@@ -188,7 +197,7 @@ class MiniAppBridge
     final id = requestId ??
         'miniapp-${++_seq}-${DateTime.now().microsecondsSinceEpoch}';
     final completer = Completer<Map<String, dynamic>>();
-    _pending[id] = completer;
+    _pending[id] = _PendingBridgeRequest(op, completer);
     final frame = <String, dynamic>{
       'type': AppFrameType.app.wireName,
       'op': op,
@@ -239,32 +248,36 @@ class MiniAppBridge
   }
 
   void _onControl(PeerControlEvent event) {
-    if (!AppFrameType.isAppFrame(event.data['type'])) return;
-    if (isHostAppEffectFrame(event.data)) {
-      final hook = onHostEffect;
-      if (hook != null) unawaited(hook(event.data));
+    final type = AppFrameType.fromWire(event.data['type']);
+    // 只有终态帧（app_result / app_error）能完成在途请求。app_event、
+    // 主机主动的 effect 以及任何 `app` 帧都不带「对某个请求的应答」语义，
+    // 即使碰巧复用了 request_id 也不能消费 pending（否则真正的回包会被丢）。
+    if (type == null || !type.isResponse) {
+      if (isHostAppEffectFrame(event.data)) {
+        final hook = onHostEffect;
+        if (hook != null) unawaited(hook(event.data));
+      }
       return;
     }
-    // 复审 5：app_event 入站帧没走 parseAppFrame，这里补一层形状 +
-    // 事件白名单 / 顶层凭据 denylist，坏帧不能完成任何 _pending 请求。
-    if (event.data['type'] == AppFrameType.appEvent.wireName) {
-      final name = event.data['event'];
-      if (name is! String ||
-          validateAppEvent(name, event.data['payload']) != null) {
-        return;
-      }
-    }
+    final op = event.data['op'];
+    if (op is! String) return;
     final requestId = event.data['request_id'];
     if (requestId is! String) return;
-    final pending = _pending.remove(requestId);
-    if (pending == null || pending.isCompleted) return;
-    pending.complete(Map<String, dynamic>.from(event.data));
+    final pending = _pending[requestId];
+    if (pending == null || pending.completer.isCompleted) return;
+    // `app_error` 允许 op 为空串（畸形请求的回包只靠 request_id 配对）；
+    // 其余终态帧必须匹配发出时的 op。
+    final opMatches =
+        pending.op == op || (type == AppFrameType.appError && op.isEmpty);
+    if (!opMatches) return;
+    _pending.remove(requestId);
+    pending.completer.complete(Map<String, dynamic>.from(event.data));
   }
 
   void _failPending(MiniAppRuntimeError error) {
     for (final pending in _pending.values) {
-      if (!pending.isCompleted) {
-        pending.completeError(
+      if (!pending.completer.isCompleted) {
+        pending.completer.completeError(
           AppFrameException(error.code, error.message ?? '主机不可用'),
         );
       }

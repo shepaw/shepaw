@@ -486,7 +486,7 @@ invoke(action_id) 时：
 
 | 文件 | 作用 |
 |---|---|
-| `docs/schemas/runtime-conformance.json` | v2 语料：`version: 2`、`description`、`status`、`decisions`、`cases[]`（78 例，含 4 条 `305b415a` 种子：规范化 JSON 后逐字段一致）；合入 main 时取代同路径的 v1 文件 |
+| `docs/schemas/runtime-conformance.json` | v2 语料：`version: 2`、`description`、`status`、`decisions`、`cases[]`（81 例：原 78 例 + 2026-12-05 补的 3 例完整表达式槽位求值，含 4 条 `305b415a` 种子：规范化 JSON 后逐字段一致）；合入 main 时取代同路径的 v1 文件 |
 | `docs/schemas/runtime-conformance.schema.json` | draft-07 格式 schema，`cases.minItems = 40`，约束事件词汇、`initial` / `mockResults` / `expect` 的全部字段 |
 | `docs/ai_app_runtime_design.md` | 本文：语义、API、Q 清单、覆盖矩阵 |
 
