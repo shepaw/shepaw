@@ -260,6 +260,28 @@ void main() {
         expect(steps.single['status'], 'completed');
       });
 
+      test('settling a running step never invents ended_at', () {
+        final s = StreamContentSplitter();
+        s.onMetadata({
+          'collapsible': true,
+          'collapsible_title': 'Bash',
+          'progress_step_updates': [
+            {
+              'id': 't1',
+              'type': 'tool',
+              'title': 'Bash',
+              'status': 'running',
+              'started_at': DateTime.now().millisecondsSinceEpoch - 50,
+            },
+          ],
+        });
+        final steps = s.finalProgressMetadata()['progress_steps'] as List;
+        expect(steps.single['status'], 'completed');
+        // started_at 是主机时钟，App 没有可信的结束时刻；拿本机 now 补
+        // ended_at 会把跨设备时钟差或整轮时长当成工具耗时。
+        expect(steps.single.containsKey('ended_at'), isFalse);
+      });
+
       test('a stream joined mid-turn falls back to the legacy rendering', () {
         final s = StreamContentSplitter();
         s.onMetadata({'collapsible': true, 'collapsible_title': 'Thinking'});
