@@ -6833,5 +6833,46 @@
   "quickCreateNewSlipTitle": "新玉简",
   "quickCreateDiscussionPrefix": "讨论片段：",
   "quickCreateAttachmentsPrefix": "附件：",
-  "quickCreateDegradedSuffix": "（reason）"
+  "quickCreateDegradedSuffix": "（reason）",
+  "chat_minimapMe": "我",
+  "chat_minimapImage": "[图片]",
+  "chat_minimapImageCount": "[图片 ×{count}]",
+  "@chat_minimapImageCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "chat_minimapFile": "[文件] {fileName}",
+  "@chat_minimapFile": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      }
+    }
+  },
+  "chat_minimapVoice": "[语音]",
+  "chat_minimapPermissionRecord": "[权限记录]",
+  "chat_minimapSystemMessage": "[系统消息]",
+  "chat_minimapWaitingAnswer": "[等待回答]",
+  "chat_minimapWaitingConfirmation": "[等待确认]",
+  "chat_minimapLoadOlder": "点击加载更早消息",
+  "chat_minimapLoadingOlder": "正在加载更早消息…",
+  "chat_minimapRepliesCount": "{count} 条回复",
+  "@chat_minimapRepliesCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "chat_minimapCharCount": "{count}k 字",
+  "@chat_minimapCharCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  }
 }

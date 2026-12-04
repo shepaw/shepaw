@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/rendering.dart' show RenderBox, ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:pasteboard/pasteboard.dart';
 import 'package:path_provider/path_provider.dart';
@@ -42,6 +42,13 @@ import '../widgets/chat/chat_more_drawer.dart';
 import '../widgets/chat/chat_panel_scope.dart';
 import '../widgets/chat/chat_input_area.dart';
 import '../widgets/chat/chat_message_list.dart';
+import '../widgets/chat/chat_message_minimap.dart';
+import '../widgets/chat/chat_nav_entry.dart'
+    show
+        ChatNavEntry,
+        ChatNavIndex,
+        ChatNavIndexMemo,
+        chatNavOpeningScrollDelta;
 import '../widgets/chat/flow_session_banner.dart';
 import '../widgets/chat/streaming_scroll_anchor.dart';
 import '../widgets/chat/chat_reply_preview.dart';
@@ -180,7 +187,11 @@ class _ChatScreenState extends State<ChatScreen>
   // UI-only state (bound to widget tree)
   final _messageController = TextEditingController();
   final _itemScrollController = ItemScrollController();
+  final _scrollOffsetController = ScrollOffsetController();
+  final _chatNavIndexMemo = ChatNavIndexMemo();
+  ChatNavIndex? _latestNavIndex;
   final _itemPositionsListener = ItemPositionsListener.create();
+  final _messageStackKey = GlobalKey();
   final _textFieldFocusNode = FocusNode();
   final _chatInputKey = GlobalKey<ChatInputAreaState>();
 
@@ -224,6 +235,15 @@ class _ChatScreenState extends State<ChatScreen>
   /// When `0`, the reverse viewport's center sliver is `index 0`, which stays
   /// pinned to `0.0` at the bottom without needing per-chunk `jumpTo` calls.
   int _currentAnchorIndex = 0;
+
+  /// Keeps rapid minimap jumps from letting an older 2s timer clear a newer
+  /// message highlight.
+  Timer? _highlightTimer;
+
+  /// Serializes smooth scroll requests; a newer request invalidates older
+  /// highlight/opening-correction work.
+  int _navScrollGeneration = 0;
+  bool _navControllerDisposed = false;
 
   /// True while we drive scroll via jumpTo/scrollTo. Programmatic motion can
   /// emit [UserScrollNotification] and falsely set [_isUserScrolledUp].
@@ -528,11 +548,13 @@ class _ChatScreenState extends State<ChatScreen>
     _otherSessionsUnreadDebounce?.cancel();
     _hasOtherSessionsUnread.dispose();
     _controller.removeListener(_onControllerChanged);
+    _navControllerDisposed = true;
     _controller.dispose();
     _recordingSubscription?.cancel();
     _itemPositionsListener.itemPositions
         .removeListener(_onItemPositionsChanged);
     _programmaticScrollClearTimer?.cancel();
+    _highlightTimer?.cancel();
     _resumeRecoveryTimer?.cancel();
     // 去抖中的已读标记在离开页面前落库，避免丢已读。
     _flushPendingMarkRead();
@@ -1084,6 +1106,49 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
+  /// Height of the chat message Stack itself. ScrollNotification metrics can
+  /// come from nested scrollers inside a bubble, so they are not authoritative
+  /// for the reverse chat viewport.
+  double? _measureMessageViewportHeight() {
+    final renderObject = _messageStackKey.currentContext?.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) return null;
+    final height = renderObject.size.height;
+    return height.isFinite && height > 0 ? height : null;
+  }
+
+  /// Stop a superseded smooth scroll animation without moving the viewport.
+  /// `ItemScrollController` has no cancel API, but `jumpTo` calls the package's
+  /// internal `_stopScroll`; using the first visible item's leading edge makes
+  /// that stop effectively position-preserving.
+  void _cancelInFlightScrollAnimation() {
+    if (!_itemScrollController.isAttached) return;
+    final positions = _itemPositionsListener.itemPositions.value;
+    if (positions.isEmpty) return;
+    // Use an item whose leading edge is actually inside the viewport; clamping
+    // a negative edge to 0 would move the list, and positions.first is not
+    // guaranteed to be that item.
+    ItemPosition? anchor;
+    for (final position in positions) {
+      if (position.itemLeadingEdge < 0 || position.itemLeadingEdge > 1) {
+        continue;
+      }
+      if (anchor == null ||
+          position.itemLeadingEdge < anchor.itemLeadingEdge) {
+        anchor = position;
+      }
+    }
+    if (anchor == null) return;
+    try {
+      _currentAnchorIndex = anchor.index;
+      _itemScrollController.jumpTo(
+        index: anchor.index,
+        alignment: anchor.itemLeadingEdge,
+      );
+    } catch (_) {
+      // The positioned list may be transitioning; the new navigation retries.
+    }
+  }
+
   void _engageUserScrolledUp() {
     _liveFollowStreaming = false;
     _isProgrammaticScrolling = false;
@@ -1181,12 +1246,19 @@ class _ChatScreenState extends State<ChatScreen>
 
   /// When the user scrolls near the oldest loaded edge, prepend the next page
   /// and re-anchor so the viewport does not jump.
-  Future<void> _maybeLoadOlderMessages() async {
+  Future<void> _maybeLoadOlderMessages({bool force = false}) async {
     final c = _controller;
+    // An explicit minimap "load older" also cancels any in-flight smooth jump;
+    // prepending rows would otherwise race with that navigation.
+    if (force) {
+      ++_navScrollGeneration;
+      _cancelInFlightScrollAnimation();
+    }
     if (!c.hasMoreOlderMessages || c.isLoadingOlderMessages) return;
     if (c.messages.isEmpty) return;
-    // Stay out of the way of live follow / programmatic jumpTo.
-    if (_liveFollowStreaming || _isProgrammaticScrolling) return;
+    // Stay out of the way of live follow / automatic programmatic scrolling.
+    // An explicit minimap click overrides the transient programmatic guard.
+    if (_liveFollowStreaming || (!force && _isProgrammaticScrolling)) return;
 
     final positions = _itemPositionsListener.itemPositions.value;
     if (positions.isEmpty) return;
@@ -1200,8 +1272,9 @@ class _ChatScreenState extends State<ChatScreen>
         topMost = p;
       }
     }
-    // Reverse list: high index == older. Trigger when within 4 of the oldest.
-    if (maxIndex < itemCount - 4) return;
+    // Reverse list: high index == older. Auto-paging triggers near the oldest
+    // edge; the minimap's explicit "load older" affordance skips that gate.
+    if (!force && maxIndex < itemCount - 4) return;
     if (topMost == null) return;
 
     final anchorIndex = topMost.index;
@@ -1281,6 +1354,10 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   void _onScrollEnd(ScrollMetrics metrics) {
+    // Capture whether this end-of-scroll belongs to a user gesture before the
+    // direction is reset; a programmatic jump to index 0 must not cancel itself.
+    final wasUserScrolling = _isPointerDown ||
+        _lastUserScrollDirection != ScrollDirection.idle;
     _lastUserScrollDirection = ScrollDirection.idle;
     // When the user finishes scrolling and the list is at the very bottom
     // (pixels within tolerance of minScrollExtent and index 0's bottom edge
@@ -1292,9 +1369,17 @@ class _ChatScreenState extends State<ChatScreen>
                         StreamingScrollAnchor.bottomPixelTolerance &&
                 _isAtBottom());
     if (atBottomEdge) {
+      // Bottom landing always settles the read state, whether it came from a
+      // user gesture or a programmatic force jump.
       if (_isUserScrolledUp) {
         _clearScrolledUpState();
         _scheduleMarkMessagesAsRead();
+      }
+      // Only a user-driven bottom landing cancels an in-flight navigation;
+      // a programmatic jump to index 0 must not invalidate itself.
+      if (wasUserScrolling) {
+        ++_navScrollGeneration;
+        _cancelInFlightScrollAnimation();
       }
       if (_currentAnchorIndex != 0 &&
           !_isPointerDown &&
@@ -1352,8 +1437,12 @@ class _ChatScreenState extends State<ChatScreen>
     final streamingFollow = _liveFollowStreaming ||
         _controller.streamingMessageId != null ||
         _controller.groupStreamingMessageIds.isNotEmpty;
+    // A real bottom jump invalidates any in-flight minimap/search navigation.
+    final generation = ++_navScrollGeneration;
+    _cancelInFlightScrollAnimation();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _controller.messages.isEmpty) return;
+      if (!mounted || generation != _navScrollGeneration) return;
+      if (_controller.messages.isEmpty) return;
       if (!_itemScrollController.isAttached) return;
       if (!force && (_isUserScrolledUp || _isPointerDown)) return;
       if (force || streamingFollow) {
@@ -1433,6 +1522,7 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   void _jumpToBottom() {
+    ++_navScrollGeneration;
     final isStreaming = _controller.streamingMessageId != null ||
         _controller.groupStreamingMessageIds.isNotEmpty;
     if (isStreaming) {
@@ -1447,58 +1537,279 @@ class _ChatScreenState extends State<ChatScreen>
     }
   }
 
+  bool _isCurrentNavScroll(int? generation) =>
+      mounted &&
+      (generation == null || generation == _navScrollGeneration);
+
   Future<void> _scrollToMessage(String messageId) async {
+    final generation = ++_navScrollGeneration;
+    _cancelInFlightScrollAnimation();
+    final messagesBefore = _controller.messages;
+    final lengthBefore = messagesBefore.length;
     final loaded = await _controller.ensureMessageLoaded(messageId);
-    if (!loaded || !mounted) return;
+    if (!loaded || !_isCurrentNavScroll(generation)) return;
+    // Only an actual list expansion/replacement needs the deferred rebuild.
+    final listChanged = !identical(messagesBefore, _controller.messages) ||
+        lengthBefore != _controller.messages.length;
+    if (listChanged) {
+      await _waitForPendingListRefresh();
+      if (!_isCurrentNavScroll(generation)) return;
+    }
 
-    final idx = _controller.messages.indexWhere((m) => m.id == messageId);
-    if (idx == -1) return;
+    // Use the same causal display order as ChatMessageList. A raw
+    // messages.indexWhere() can be off by one or more after recovery/peer
+    // history rows are reordered.
+    final reversedIdx = MessageUtils.displayIndexOf(
+      _controller.messages,
+      messageId,
+      streamingIds: _streamingIdsOf(_controller),
+    );
+    if (reversedIdx == -1) return;
 
-    setState(() {});
+    await _scrollToReversedIndex(
+      reversedIdx,
+      generation: generation,
+    );
+    if (!_isCurrentNavScroll(generation)) return;
+    _highlightMessage(messageId);
+  }
 
-    // Convert chronological index to reversed index.
-    final reversedIdx = _controller.messages.length - 1 - idx;
-    await _scrollToReversedIndex(reversedIdx);
-    if (!mounted) return;
+  int _currentNavDisplayIndex(ChatNavEntry entry) {
+    final latest = _latestNavIndex;
+    // Scrub events can arrive at 20Hz; reuse the shared snapshot's exact index
+    // whenever the tick was built from the current nav revision.
+    if (latest != null &&
+        entry.navIndexRevision.isNotEmpty &&
+        latest.structuralKey == entry.navIndexRevision) {
+      return entry.displayReversedIndex;
+    }
+    return MessageUtils.displayIndexOf(
+      _controller.messages,
+      entry.messageId,
+      streamingIds: _streamingIdsOf(_controller),
+    );
+  }
 
+  Future<void> _scrollToNavEntry(ChatNavEntry entry) async {
+    final generation = ++_navScrollGeneration;
+    _cancelInFlightScrollAnimation();
+    final currentIndex = _currentNavDisplayIndex(entry);
+    if (currentIndex < 0) return;
+    await _scrollToReversedIndex(
+      currentIndex,
+      generation: generation,
+    );
+    if (!_isCurrentNavScroll(generation)) return;
+    _highlightMessage(entry.messageId);
+  }
+
+  /// Immediate list movement used while scrubbing the minimap. The final drag
+  /// release goes through [_scrollToNavEntry] for precise opening alignment.
+  void _jumpToNavEntry(ChatNavEntry entry) {
+    // Scrubbing cancels any in-flight smooth scroll. It must not restore live
+    // follow until the drag actually ends.
+    ++_navScrollGeneration;
+    _cancelInFlightScrollAnimation();
+    if (!_itemScrollController.isAttached) return;
+    final currentIndex = _currentNavDisplayIndex(entry);
+    if (currentIndex < 0 || currentIndex >= _controller.messages.length) {
+      return;
+    }
+    _engageUserScrolledUp();
+    _jumpToIndex(
+      currentIndex,
+      alignment: currentIndex == 0 ? 0.0 : 0.35,
+    );
+  }
+
+  void _restoreBottomForNav() {
+    final isStreaming = _controller.streamingMessageId != null ||
+        _controller.groupStreamingMessageIds.isNotEmpty;
+    if (isStreaming) _liveFollowStreaming = true;
+    _clearScrolledUpState();
+    // Same read-watermark side effects as the explicit "back to bottom" button.
+    _controller.markMessagesAsReadIfAtBottom();
+    unawaited(_refreshOtherSessionsUnread());
+  }
+
+  void _highlightMessage(String messageId) {
+    _highlightTimer?.cancel();
     setState(() {
       _controller.highlightedMessageId = messageId;
     });
-    Future.delayed(const Duration(seconds: 2), () {
-      if (mounted) {
-        setState(() {
-          _controller.highlightedMessageId = null;
-        });
-      }
+    _highlightTimer = Timer(const Duration(seconds: 2), () {
+      if (!mounted) return;
+      setState(() {
+        _controller.highlightedMessageId = null;
+      });
     });
   }
 
-  Future<void> _scrollToReversedIndex(int reversedIdx) async {
-    if (reversedIdx > 0) {
-      _engageUserScrolledUp();
-    }
+  /// Scroll to an exact reversed-list index, then correct the opening alignment
+  /// for a bubble taller than the viewport.
+  Future<void> _scrollToReversedIndex(
+    int reversedIdx, {
+    int? generation,
+  }) async {
+    final restoresBottom = reversedIdx == 0;
+    // Keep the scrolled-up guard engaged until the navigation actually lands;
+    // restoring bottom/read state only on success avoids marking history read
+    // when every scroll attempt fails.
+    _engageUserScrolledUp();
+    final initialIndex = reversedIdx;
+    final initialAlignment = restoresBottom ? 0.0 : 0.35;
+    // Measure the chat Stack before any await; nested bubble scrollers can
+    // overwrite _streamingScrollAnchor.lastMetrics with their own dimensions.
+    final viewportHeight =
+        _measureMessageViewportHeight() ?? MediaQuery.sizeOf(context).height;
+
     for (var attempt = 0; attempt < 5; attempt++) {
-      if (!mounted) return;
+      if (!_isCurrentNavScroll(generation)) return;
       if (attempt > 0) {
         await Future<void>.delayed(const Duration(milliseconds: 80));
+        if (!_isCurrentNavScroll(generation)) return;
       }
       if (!_itemScrollController.isAttached) {
         await WidgetsBinding.instance.endOfFrame;
         continue;
       }
-      try {
-        _currentAnchorIndex = reversedIdx;
-        await _itemScrollController.scrollTo(
-          index: reversedIdx,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-          alignment: 0.3,
+      _beginProgrammaticScroll();
+      final moved = await _animateScrollTo(
+        initialIndex,
+        initialAlignment,
+        const Duration(milliseconds: 260),
+      );
+      if (!moved) {
+        // A transient scrollTo failure usually means the positioned list was
+        // still swapping itemCount; retry after the deferred list refresh.
+        await _waitForPendingListRefresh();
+        if (!_isCurrentNavScroll(generation)) return;
+        continue;
+      }
+      if (!_isCurrentNavScroll(generation)) return;
+
+      // ItemPositionsListener publishes from a post-frame callback that can be
+      // later than scrollTo's completion. Wait for the target position; if the
+      // target never appears, the list itemCount was still stale and the whole
+      // scroll is retried after a deferred content rebuild.
+      final position = await _waitForItemPosition(
+        reversedIdx,
+        generation: generation,
+      );
+      if (!_isCurrentNavScroll(generation)) return;
+      if (position == null) {
+        await _waitForPendingListRefresh();
+        if (!_isCurrentNavScroll(generation)) return;
+        continue;
+      }
+      // Index 0 is the live bottom anchor: never scroll away from its tail to
+      // chase the opening of a tall streaming bubble.
+      if (!restoresBottom && position.itemTrailingEdge > 1.02) {
+        final corrected = await _animateOpeningOffset(
+          chatNavOpeningScrollDelta(position, viewportHeight),
+          generation: generation,
         );
-        return;
-      } catch (_) {
-        await WidgetsBinding.instance.endOfFrame;
+        if (!corrected && _isCurrentNavScroll(generation)) {
+          await _waitForPendingListRefresh();
+          if (!_isCurrentNavScroll(generation)) return;
+          continue;
+        }
+      }
+      if (restoresBottom && _isCurrentNavScroll(generation)) {
+        _restoreBottomForNav();
+      }
+      return;
+    }
+  }
+
+  Future<ItemPosition?> _waitForItemPosition(
+    int index, {
+    int? generation,
+  }) async {
+    for (var frame = 0; frame < 6; frame++) {
+      if (!_isCurrentNavScroll(generation)) return null;
+      WidgetsBinding.instance.ensureVisualUpdate();
+      await WidgetsBinding.instance.endOfFrame;
+      final position = _itemPositionFor(index);
+      if (position != null) return position;
+    }
+    return _itemPositionFor(index);
+  }
+
+  /// Wait for the controller's deferred `contentListenable` rebuild, with a
+  /// one-frame fallback when the notification already happened before this call.
+  Future<void> _waitForPendingListRefresh() async {
+    if (!mounted || _navControllerDisposed) return;
+    final completer = Completer<void>();
+    void onContent() {
+      if (!completer.isCompleted) completer.complete();
+    }
+
+    _controller.contentListenable.addListener(onContent);
+    WidgetsBinding.instance.ensureVisualUpdate();
+    // The controller's refresh listener fires from a post-frame callback. If
+    // it already fired before this call, one frame is enough to proceed; no
+    // arbitrary 80ms timeout is needed.
+    final frame = WidgetsBinding.instance.endOfFrame;
+    try {
+      await Future.any<void>(<Future<void>>[completer.future, frame]);
+    } finally {
+      // The frame fallback must not leave a pending Completer/listener behind.
+      if (!completer.isCompleted) completer.complete();
+      if (!_navControllerDisposed) {
+        _controller.contentListenable.removeListener(onContent);
       }
     }
+    if (!mounted || _navControllerDisposed) return;
+    WidgetsBinding.instance.ensureVisualUpdate();
+    await WidgetsBinding.instance.endOfFrame;
+  }
+
+  Future<bool> _animateOpeningOffset(
+    double offset, {
+    int? generation,
+  }) async {
+    if (!_isCurrentNavScroll(generation)) return false;
+    if (offset <= 1) return true;
+    try {
+      _beginProgrammaticScroll();
+      await _scrollOffsetController.animateScroll(
+        offset: offset,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      );
+      return _isCurrentNavScroll(generation);
+    } catch (_) {
+      await WidgetsBinding.instance.endOfFrame;
+      return false;
+    }
+  }
+
+  Future<bool> _animateScrollTo(
+    int index,
+    double alignment,
+    Duration duration,
+  ) async {
+    try {
+      _currentAnchorIndex = index;
+      await _itemScrollController.scrollTo(
+        index: index,
+        duration: duration,
+        curve: Curves.easeOut,
+        alignment: alignment,
+      );
+      return true;
+    } catch (_) {
+      await WidgetsBinding.instance.endOfFrame;
+      return false;
+    }
+  }
+
+  ItemPosition? _itemPositionFor(int index) {
+    for (final position in _itemPositionsListener.itemPositions.value) {
+      if (position.index == index) return position;
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------------------
@@ -4061,16 +4372,6 @@ class _ChatScreenState extends State<ChatScreen>
     final hasCustomLeading = widget.showBackButton && widget.onClose != null;
     final hasLeading = hasCustomLeading ||
         (!widget.embedded && Navigator.of(context).canPop());
-    // 流程发起的 prompt 带 metadata.flow：只给这种会话加一行来源横幅。
-    final flowOrigin = c.isGroupMode
-        ? null
-        : _flowOriginCache.resolve(
-            c.messages,
-            scope: c.currentChannelId ?? '',
-            metadataRevision: c.messageMetadataRevision,
-            // A7-7：带上本会话的 agent 行 id，横幅才能按来源主机打开运行页。
-            agentRowId: c.agentId ?? '',
-          );
     return Scaffold(
       appBar: AppBar(
         elevation: 0,
@@ -4161,14 +4462,53 @@ class _ChatScreenState extends State<ChatScreen>
         onOpenGestureEnd: _onOpenGestureEnd,
         child: Column(
           children: [
-            if (flowOrigin != null) FlowSessionBanner(origin: flowOrigin),
+            // 流程来源横幅只依赖消息 metadata；放在局部 AnimatedBuilder 里，
+            // 不必让 metadata revision 触发整个 Scaffold 重建。
+            AnimatedBuilder(
+              animation: c.contentListenable,
+              builder: (context, _) {
+                final origin = c.isGroupMode
+                    ? null
+                    : _flowOriginCache.resolve(
+                        c.messages,
+                        scope: c.currentChannelId ?? '',
+                        metadataRevision: c.messageMetadataRevision,
+                        // A7-7：带上本会话的 agent 行 id。
+                        agentRowId: c.agentId ?? '',
+                      );
+                return origin == null
+                    ? const SizedBox.shrink()
+                    : FlowSessionBanner(origin: origin);
+              },
+            ),
             // She config banner — shown when She has no LLM model configured
             if (_sheNeedsConfig) _buildSheConfigBanner(),
 
             // Message list
             Expanded(
-              child: Stack(
-                children: [
+              child: AnimatedBuilder(
+                animation: c.contentListenable,
+                builder: (context, _) {
+                  // One fresh index snapshot drives both the rendered list and
+                  // the rail, including same-count list-instance replacements.
+                  final navIndex = _chatNavIndexMemo.apply(
+                    messages: c.messages,
+                    streamingIds: _streamingIdsOf(c),
+                    metadataRevision: c.messageMetadataRevision,
+                    channelId: c.currentChannelId,
+                  );
+                  _latestNavIndex = navIndex;
+                  final docked = dockedPendingInteraction(
+                    c.messages,
+                    approvalIsLive: c.isApprovalCardLive,
+                    channelId: c.currentChannelId,
+                  );
+                  final showMinimap =
+                      LayoutUtils.isDesktopLayout(context) &&
+                          navIndex.entries.length >= 3;
+                  return Stack(
+                    key: _messageStackKey,
+                    children: [
                   // 主机那一页还在路上时先别下「还没有消息」的结论——只有
                   // 消息区等内容，输入框不受影响（见 awaitingHostHistory）。
                   c.messages.isEmpty && !c.isLoading && !c.awaitingHostHistory
@@ -4234,16 +4574,10 @@ class _ChatScreenState extends State<ChatScreen>
                                 _scheduleStreamingFollow();
                                 return false;
                               },
-                              child: AnimatedBuilder(
-                                animation: _controller.contentListenable,
-                                builder: (context, _) => ChatMessageList(
-                                  messages: c.messages,
-                                  dockedInteraction: dockedPendingInteraction(
-                                    c.messages,
-                                    approvalIsLive: c.isApprovalCardLive,
-                                    channelId: c.currentChannelId,
-                                  ),
-                                  messageIdMap: c.messageIdMap,
+                              child: ChatMessageList(
+                                messages: c.messages,
+                                dockedInteraction: docked,
+                                messageIdMap: c.messageIdMap,
                                   streamingMessageId: c.streamingMessageId,
                                   groupStreamingMessageIds:
                                       c.groupStreamingMessageIds,
@@ -4334,11 +4668,41 @@ class _ChatScreenState extends State<ChatScreen>
                                       c.workspaceUrisByAgentId,
                                   streamingListenable: c.streamingListenable,
                                   streamingScrollAnchor: _streamingScrollAnchor,
+                                  scrollOffsetController:
+                                      _scrollOffsetController,
+                                  leftPadding: showMinimap ? 42 : 16,
+                                  navIndex: navIndex,
                                 ),
-                              ),
                             ),
                           ),
                         ),
+                  if (showMinimap)
+                    Positioned.fill(
+                      child: ChatMessageMinimap(
+                        messages: c.messages,
+                        messageById: c.messageIdMap,
+                        streamingIds: _streamingIdsOf(c),
+                        contentListenable: c.contentListenable,
+                        streamingListenable: c.streamingListenable,
+                        itemPositionsListener: _itemPositionsListener,
+                        olderMessagesLoading: c.olderMessagesLoading,
+                        hasMoreOlderMessages:
+                            c.hasMoreOlderMessagesNotifier,
+                        displayIndexMemo: _chatNavIndexMemo,
+                        navIndex: navIndex,
+                        metadataRevision: c.messageMetadataRevision,
+                        channelId: c.currentChannelId,
+                        onSelectEntry: (entry) =>
+                            unawaited(_scrollToNavEntry(entry)),
+                        onScrubEntry: _jumpToNavEntry,
+                        onEngageUserScrolledUp: _engageUserScrolledUp,
+                        onLoadOlder: () {
+                          _engageUserScrolledUp();
+                          unawaited(_maybeLoadOlderMessages(force: true));
+                        },
+                        isAtBottom: _streamingScrollAnchor.isAtBottom,
+                      ),
+                    ),
                   if (_isUserScrolledUp)
                     Positioned(
                       left: 0,
@@ -4366,7 +4730,9 @@ class _ChatScreenState extends State<ChatScreen>
                       ),
                     ),
                   ),
-                ],
+                    ],
+                  );
+                },
               ),
             ),
 

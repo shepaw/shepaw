@@ -11710,4 +11710,51 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get quickCreateDegradedSuffix => '（reason）';
+
+  @override
+  String get chat_minimapMe => '我';
+
+  @override
+  String get chat_minimapImage => '[图片]';
+
+  @override
+  String chat_minimapImageCount(String count) {
+    return '[图片 ×$count]';
+  }
+
+  @override
+  String chat_minimapFile(String fileName) {
+    return '[文件] $fileName';
+  }
+
+  @override
+  String get chat_minimapVoice => '[语音]';
+
+  @override
+  String get chat_minimapPermissionRecord => '[权限记录]';
+
+  @override
+  String get chat_minimapSystemMessage => '[系统消息]';
+
+  @override
+  String get chat_minimapWaitingAnswer => '[等待回答]';
+
+  @override
+  String get chat_minimapWaitingConfirmation => '[等待确认]';
+
+  @override
+  String get chat_minimapLoadOlder => '点击加载更早消息';
+
+  @override
+  String get chat_minimapLoadingOlder => '正在加载更早消息…';
+
+  @override
+  String chat_minimapRepliesCount(String count) {
+    return '$count 条回复';
+  }
+
+  @override
+  String chat_minimapCharCount(String count) {
+    return '${count}k 字';
+  }
 }

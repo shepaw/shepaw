@@ -95,6 +95,64 @@ part 'chat_controller_interactions.dart';
 part 'chat_controller_messaging.dart';
 part 'chat_controller_load.dart';
 
+int _messageWindowSignature(Message message) {
+  final metadata = message.metadata;
+  final metadataHash = metadata == null
+      ? 0
+      : Object.hashAll(<Object>[
+          metadata.length,
+          for (final entry in metadata.entries)
+            Object.hash(
+              entry.key,
+              entry.value.runtimeType,
+              _metadataValueHash(entry.value, 0),
+            ),
+        ]);
+  return Object.hash(
+    message.id,
+    message.type.index,
+    message.timestampMs,
+    message.replyTo,
+    message.from.id,
+    message.from.type,
+    message.from.name,
+    message.content.length,
+    message.content.hashCode,
+    identityHashCode(metadata),
+    metadataHash,
+  );
+}
+
+int _metadataValueHash(Object? value, int depth) {
+  if (value == null || depth > 2) return 0;
+  if (value is String) return Object.hash(value.length, value.hashCode);
+  if (value is num || value is bool) {
+    return Object.hash(value.runtimeType, value);
+  }
+  if (value is Map) {
+    final parts = <Object>[value.length];
+    var count = 0;
+    for (final entry in value.entries) {
+      if (count++ >= 16) break;
+      parts.add(Object.hash(
+        entry.key.toString(),
+        _metadataValueHash(entry.value, depth + 1),
+      ));
+    }
+    return Object.hashAll(parts);
+  }
+  if (value is Iterable) {
+    final parts = <Object>[value.runtimeType];
+    var count = 0;
+    for (final item in value) {
+      if (count++ >= 16) break;
+      parts.add(_metadataValueHash(item, depth + 1));
+    }
+    return Object.hashAll(parts);
+  }
+  return Object.hash(value.runtimeType, identityHashCode(value));
+}
+
 /// `pouch_session_queue` 回执的细分结果。
 ///
 /// `accepted` 沿用 [QueueMutationAck.accepted]：主机收到并回了权威快照，
@@ -202,7 +260,18 @@ abstract class _ChatControllerBase extends ChangeNotifier
   String searchQuery = '';
 
   /// True when older history may still exist beyond the in-memory window.
-  bool hasMoreOlderMessages = false;
+  /// The minimap listens directly so async refreshes cannot be swallowed by
+  /// the outer structural snapshot gate.
+  final ValueNotifier<bool> hasMoreOlderMessagesNotifier =
+      ValueNotifier<bool>(false);
+  bool _disposed = false;
+  bool get hasMoreOlderMessages => hasMoreOlderMessagesNotifier.value;
+  set hasMoreOlderMessages(bool value) {
+    // Async paging/count refreshes can outlive the screen. Ignore their final
+    // writes instead of notifying a disposed ChangeNotifier in debug builds.
+    if (_disposed) return;
+    hasMoreOlderMessagesNotifier.value = value;
+  }
 
   /// True while [loadOlderMessages] is in flight.
   bool isLoadingOlderMessages = false;
@@ -420,10 +489,11 @@ abstract class _ChatControllerBase extends ChangeNotifier
   @visibleForTesting
   bool debugSkipReloadsForTest = false;
 
-  /// 消息列表被整体替换（DB 重载带回新的 metadata）时自增。
-  /// 流程横幅的缓存用它做显式失效，普通重建 / 流式 chunk 不动它（A6-9）。
+  /// 每次非流式内容通知自增：列表整表替换、交互卡/metadata 原地更新都算。
+  /// 流程横幅与聊天导航共享快照用它做显式失效；逐字 chunk 不动它。
   int messageMetadataRevision = 0;
   Object? _lastNotifiedMessagesList;
+  List<int> _lastNotifiedMessageSignatures = const <int>[];
 
   /// 主机的 running→idle 跃迁是气泡输出态的主导清理路径。
   /// 断线期间 `agent_done` 丢帧时，重连补拉的 `session.state` 也能收口；
@@ -1516,11 +1586,15 @@ abstract class _ChatControllerBase extends ChangeNotifier
     // 桌面双栏替换中的新页面）正在监听；close 会让存活页面的订阅静默失效，
     // 服务侧写入的消息从此只能等下次全量加载才显示。
     CliApprovalCoordinator.instance.unregister(_cliApprovalHandler);
+    _disposed = true;
     _eventController.close();
     _contentListenableDisposed = true;
     contentListenable.dispose();
     streamingListenable.dispose();
     olderMessagesLoading.dispose();
+    // Keep hasMoreOlderMessagesNotifier alive: late async paging writes are
+    // ignored by the _disposed guard, and disposing it would make those writes
+    // throw in debug builds.
     super.dispose();
   }
 
@@ -1581,12 +1655,41 @@ abstract class _ChatControllerBase extends ChangeNotifier
     required Map<String, dynamic> actionData,
   });
 
+  bool _messageWindowChanged() {
+    if (!identical(messages, _lastNotifiedMessagesList) ||
+        messages.length != _lastNotifiedMessageSignatures.length) {
+      return true;
+    }
+    final streamingIds = <String>{
+      if (streamingMessageId != null) streamingMessageId!,
+      ...groupStreamingMessageIds,
+    };
+    for (var i = 0; i < messages.length; i++) {
+      // Streaming chunks replace Message objects without a content notification;
+      // the minimap patches those ticks directly from streamingListenable.
+      if (streamingIds.contains(messages[i].id)) continue;
+      if (_messageWindowSignature(messages[i]) !=
+          _lastNotifiedMessageSignatures[i]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _captureMessageWindow() {
+    _lastNotifiedMessagesList = messages;
+    _lastNotifiedMessageSignatures = <int>[
+      for (final message in messages) _messageWindowSignature(message),
+    ];
+  }
+
   void _notify() {
     if (_eventController.isClosed) return;
-    // 列表换成新实例（reload / reconcile）才可能带来 metadata.flow 变更。
-    // 抽屉拖动、键盘、逐字 chunk 这类纯重建不递增，横幅不会全量重扫。
-    if (!identical(messages, _lastNotifiedMessagesList)) {
-      _lastNotifiedMessagesList = messages;
+    // Only list/message/metadata changes invalidate the shared index; reply
+    // state, typing status and other UI notifications must not force O(n)
+    // ordering/grouping/preview rebuilds.
+    if (_messageWindowChanged()) {
+      _captureMessageWindow();
       messageMetadataRevision++;
     }
     notifyListeners();
@@ -1971,8 +2074,13 @@ abstract class _ChatControllerBase extends ChangeNotifier
     isProcessing = true;
   }
 
+  /// Hook implemented by the loading mixin to invalidate older-history paging
+  /// state whenever the in-memory message window is replaced.
+  void onMessageWindowReplaced() {}
+
   void rebuildMessageIdMap() {
     messageIdMap = {for (final m in messages) m.id: m};
+    onMessageWindowReplaced();
   }
 
   /// Ensure [messageId] is present in the in-memory list, loading older history if needed.
@@ -2139,6 +2247,9 @@ abstract class _ChatControllerBase extends ChangeNotifier
 
       messages = results.map((r) => r.message).toList();
       rebuildMessageIdMap();
+      // Search results are a non-contiguous window; older pagination must not
+      // prepend unrelated transcript rows into it.
+      hasMoreOlderMessages = false;
       isSearching = false;
       _notify();
     } catch (e) {
@@ -2827,6 +2938,7 @@ abstract class _ChatControllerBase extends ChangeNotifier
       activeStreamingId: activeId,
       liveTurnActive: liveTurnActive,
     );
+    onMessageWindowReplaced();
   }
 
   Future<void> reconcileGroupMessages() async {

@@ -6286,5 +6286,46 @@
   "quickCreateNewSlipTitle": "New slip",
   "quickCreateDiscussionPrefix": "Discussion: ",
   "quickCreateAttachmentsPrefix": "Attachments: ",
-  "quickCreateDegradedSuffix": " (offline)"
+  "quickCreateDegradedSuffix": " (offline)",
+  "chat_minimapMe": "Me",
+  "chat_minimapImage": "[Image]",
+  "chat_minimapImageCount": "[Images ×{count}]",
+  "@chat_minimapImageCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "chat_minimapFile": "[File] {fileName}",
+  "@chat_minimapFile": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      }
+    }
+  },
+  "chat_minimapVoice": "[Voice]",
+  "chat_minimapPermissionRecord": "[Permission record]",
+  "chat_minimapSystemMessage": "[System message]",
+  "chat_minimapWaitingAnswer": "[Waiting for answer]",
+  "chat_minimapWaitingConfirmation": "[Waiting for confirmation]",
+  "chat_minimapLoadOlder": "Click to load older messages",
+  "chat_minimapLoadingOlder": "Loading older messages…",
+  "chat_minimapRepliesCount": "{count} replies",
+  "@chat_minimapRepliesCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "chat_minimapCharCount": "{count}k chars",
+  "@chat_minimapCharCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  }
 }

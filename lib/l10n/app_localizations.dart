@@ -21241,6 +21241,84 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'（reason）'**
   String get quickCreateDegradedSuffix;
+
+  /// No description provided for @chat_minimapMe.
+  ///
+  /// In zh, this message translates to:
+  /// **'我'**
+  String get chat_minimapMe;
+
+  /// No description provided for @chat_minimapImage.
+  ///
+  /// In zh, this message translates to:
+  /// **'[图片]'**
+  String get chat_minimapImage;
+
+  /// No description provided for @chat_minimapImageCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'[图片 ×{count}]'**
+  String chat_minimapImageCount(String count);
+
+  /// No description provided for @chat_minimapFile.
+  ///
+  /// In zh, this message translates to:
+  /// **'[文件] {fileName}'**
+  String chat_minimapFile(String fileName);
+
+  /// No description provided for @chat_minimapVoice.
+  ///
+  /// In zh, this message translates to:
+  /// **'[语音]'**
+  String get chat_minimapVoice;
+
+  /// No description provided for @chat_minimapPermissionRecord.
+  ///
+  /// In zh, this message translates to:
+  /// **'[权限记录]'**
+  String get chat_minimapPermissionRecord;
+
+  /// No description provided for @chat_minimapSystemMessage.
+  ///
+  /// In zh, this message translates to:
+  /// **'[系统消息]'**
+  String get chat_minimapSystemMessage;
+
+  /// No description provided for @chat_minimapWaitingAnswer.
+  ///
+  /// In zh, this message translates to:
+  /// **'[等待回答]'**
+  String get chat_minimapWaitingAnswer;
+
+  /// No description provided for @chat_minimapWaitingConfirmation.
+  ///
+  /// In zh, this message translates to:
+  /// **'[等待确认]'**
+  String get chat_minimapWaitingConfirmation;
+
+  /// No description provided for @chat_minimapLoadOlder.
+  ///
+  /// In zh, this message translates to:
+  /// **'点击加载更早消息'**
+  String get chat_minimapLoadOlder;
+
+  /// No description provided for @chat_minimapLoadingOlder.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在加载更早消息…'**
+  String get chat_minimapLoadingOlder;
+
+  /// No description provided for @chat_minimapRepliesCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 条回复'**
+  String chat_minimapRepliesCount(String count);
+
+  /// No description provided for @chat_minimapCharCount.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count}k 字'**
+  String chat_minimapCharCount(String count);
 }
 
 class _AppLocalizationsDelegate

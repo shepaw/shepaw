@@ -8,6 +8,72 @@ mixin _LoadOps on _ChatControllerBase {
   /// 进页加载代际。信箱拉取改到输入框解锁之后，切会话时用它丢掉过期结果。
   int _messageLoadEpoch = 0;
 
+  /// Cursor used when older-history pages contain only already-loaded rows.
+  /// Without it, a duplicate-only full page would either repeat forever or
+  /// hide still-older rows.
+  String? _olderHistoryCursorBefore;
+  String? _olderHistoryCursorChannelId;
+  final Set<String> _olderHistorySkippedIds = <String>{};
+  int _olderHistoryLimitBonus = 0;
+  bool _olderHistoryCursorExhausted = false;
+  int _olderHistoryStateEpoch = 0;
+  int _olderHistoryLoadGeneration = 0;
+  int _localHasMoreRefreshEpoch = 0;
+  int _remoteHasMoreRefreshEpoch = 0;
+  int _lastRemoteHasMoreRefreshCompletedEpoch = 0;
+  bool _pendingHasMoreRefreshLocal = false;
+  bool _pendingHasMoreRefreshRemote = false;
+
+  /// One duplicate-only page expands the next query instead of chaining remote
+  /// reads. Keep a hard ceiling so a large same-timestamp batch cannot grow a
+  /// query to thousands of hydrated rows.
+  static const int _maxOlderHistoryPageLimit = ChatMessageWindow.pageSize * 4;
+  int get _olderHistoryPageLimit {
+    final requested =
+        ChatMessageWindow.pageSize + _olderHistoryLimitBonus;
+    return requested > _maxOlderHistoryPageLimit
+        ? _maxOlderHistoryPageLimit
+        : requested;
+  }
+
+  void _clearOlderHistoryCursor() {
+    // This only clears local paging state; it must not invalidate count
+    // refreshes that are still in flight.
+    _olderHistoryCursorBefore = null;
+    _olderHistoryCursorChannelId = null;
+    _olderHistorySkippedIds.clear();
+    _olderHistoryLimitBonus = 0;
+    _olderHistoryCursorExhausted = false;
+  }
+
+  void _bumpOlderHistoryStateEpoch() => _olderHistoryStateEpoch++;
+
+  bool _olderPageStillCurrent(String channelId, int loadGeneration) =>
+      currentChannelId == channelId &&
+      loadGeneration == _olderHistoryLoadGeneration;
+
+  bool _olderPageDataStillCurrent(
+    String channelId,
+    int loadGeneration,
+    int stateEpoch,
+  ) =>
+      _olderPageStillCurrent(channelId, loadGeneration) &&
+      stateEpoch == _olderHistoryStateEpoch;
+
+  String _inclusiveCreatedAtCursor(Message message, String? storedCreatedAt) {
+    final parsed = storedCreatedAt == null
+        ? null
+        : DateTime.tryParse(storedCreatedAt)?.toUtc();
+    final base = parsed ??
+        DateTime.fromMillisecondsSinceEpoch(
+          message.timestampMs,
+          isUtc: true,
+        );
+    // `getChannelMessagesBefore` uses a strict `<`; adding 1ms makes the
+    // query inclusive of every row sharing the original created_at timestamp.
+    return messageCreatedAt(base.add(const Duration(milliseconds: 1)));
+  }
+
   /// 最近一次从会话储物袋补进气泡的附件。刷新消息列表时复用，避免把气泡刷掉。
   String? _cachedPouchChannel;
   List<SessionPouchFile> _cachedPouchFiles = const [];
@@ -23,6 +89,15 @@ mixin _LoadOps on _ChatControllerBase {
   @override
   Future<void> loadMessages() async {
     final epoch = ++_messageLoadEpoch;
+    _clearOlderHistoryCursor();
+    _bumpOlderHistoryStateEpoch();
+    _olderHistoryLoadGeneration++;
+    // A stale older-page task will skip its finally cleanup by generation;
+    // clear the shared loading state here so a reload cannot wedge paging.
+    isLoadingOlderMessages = false;
+    _pendingHasMoreRefreshLocal = false;
+    _pendingHasMoreRefreshRemote = false;
+    if (!_disposed) olderMessagesLoading.value = false;
     isLoading = true;
     awaitingHostHistory = false;
     _notify();
@@ -301,6 +376,20 @@ mixin _LoadOps on _ChatControllerBase {
     final oldChannelId = currentChannelId;
     if (oldChannelId == null || oldChannelId == channelId) return;
 
+    // A paging request from the old channel must not keep the new channel's
+    // has-more refreshes behind an `isLoadingOlderMessages` guard.
+    isLoadingOlderMessages = false;
+    if (!_disposed) olderMessagesLoading.value = false;
+    _clearOlderHistoryCursor();
+    _bumpOlderHistoryStateEpoch();
+    _olderHistoryLoadGeneration++;
+    _localHasMoreRefreshEpoch++;
+    _remoteHasMoreRefreshEpoch++;
+    _lastRemoteHasMoreRefreshCompletedEpoch++;
+    _pendingHasMoreRefreshLocal = false;
+    _pendingHasMoreRefreshRemote = false;
+    hasMoreOlderMessages = false;
+
     // 离开旧会话就不再替它轮询卡片；loadMessages 末尾会重新起一个。
     stopCardValidityWatch();
 
@@ -383,9 +472,17 @@ mixin _LoadOps on _ChatControllerBase {
   Future<int> loadOlderMessages() async {
     final channelId = currentChannelId;
     if (channelId == null) return 0;
+    // Search results are a non-contiguous window; never append older transcript
+    // rows while a query is installed, even after isSearching has returned to false.
+    if (searchQuery.isNotEmpty || isSearching) return 0;
     if (!hasMoreOlderMessages || isLoadingOlderMessages) return 0;
     if (messages.isEmpty) return 0;
 
+    // Invalidate any in-flight background count refresh; paging owns the
+    // duplicate cursor and has-more state until this call finishes.
+    _bumpOlderHistoryStateEpoch();
+    final stateEpochAtStart = _olderHistoryStateEpoch;
+    final loadGeneration = ++_olderHistoryLoadGeneration;
     isLoadingOlderMessages = true;
     olderMessagesLoading.value = true;
     var added = 0;
@@ -399,35 +496,93 @@ mixin _LoadOps on _ChatControllerBase {
         break;
       }
       if (oldest == null) return 0;
-      final beforeCreatedAt =
-          await localDatabaseService.getMessageCreatedAt(oldest.id) ??
-              messageCreatedAt(
-                DateTime.fromMillisecondsSinceEpoch(oldest.timestampMs),
-              );
-      if (currentChannelId != channelId) return 0;
-      final older = await chatService.loadOlderChannelMessages(
+      String beforeCreatedAt;
+      if (_olderHistoryCursorChannelId == channelId &&
+          _olderHistoryCursorBefore != null) {
+        beforeCreatedAt = _olderHistoryCursorBefore!;
+      } else {
+        _clearOlderHistoryCursor();
+        final storedCreatedAt =
+            await localDatabaseService.getMessageCreatedAt(oldest.id);
+        beforeCreatedAt =
+            _inclusiveCreatedAtCursor(oldest, storedCreatedAt);
+      }
+      if (!_olderPageDataStillCurrent(channelId, loadGeneration, stateEpochAtStart)) return 0;
+
+      // One page per click. Duplicate-only pages expand the inclusive cursor's
+      // limit instead of chaining four potentially slow remote reads.
+      final requestedLimit = _olderHistoryPageLimit;
+      final olderPage = await chatService.loadOlderChannelMessages(
         channelId,
         beforeCreatedAt: beforeCreatedAt,
-        limit: ChatMessageWindow.pageSize,
+        limit: requestedLimit,
       );
-      if (currentChannelId != channelId) return 0;
+      if (!_olderPageDataStillCurrent(channelId, loadGeneration, stateEpochAtStart)) return 0;
 
+      final knownIds = <String>{
+        ...messageIdMap.keys,
+        ..._olderHistorySkippedIds,
+      };
       final fresh = <Message>[];
-      for (final m in older) {
-        if (messageIdMap.containsKey(m.id)) continue;
-        fresh.add(m);
+      for (final m in olderPage) {
+        if (knownIds.add(m.id)) fresh.add(m);
       }
 
-      if (fresh.isNotEmpty) {
+      void installFreshRows() {
+        if (fresh.isEmpty) return;
+        sortMessagesByTime(fresh);
         messages.insertAll(0, fresh);
         for (final m in fresh) {
           messageIdMap[m.id] = m;
         }
+        _clearOlderHistoryCursor();
+      }
+
+      var exhaustedByCursorCeiling = false;
+      if (fresh.isNotEmpty) {
+        installFreshRows();
+      } else {
+        // Keep the inclusive timestamp cursor and grow the page within a hard
+        // ceiling until the duplicate block plus older rows fit in one query.
+        if (_olderHistorySkippedIds.length < 500) {
+          for (final m in olderPage) {
+            if (_olderHistorySkippedIds.length >= 500) break;
+            _olderHistorySkippedIds.add(m.id);
+          }
+        }
+        const maxBonus =
+            _maxOlderHistoryPageLimit - ChatMessageWindow.pageSize;
+        _olderHistoryLimitBonus =
+            (_olderHistoryLimitBonus + olderPage.length)
+                .clamp(0, maxBonus)
+                .toInt();
+        if (olderPage.isNotEmpty) {
+          final oldestInPage = olderPage.reduce(
+            (a, b) => a.timestampMs <= b.timestampMs ? a : b,
+          );
+          final storedCreatedAt = await localDatabaseService
+              .getMessageCreatedAt(oldestInPage.id);
+          if (!_olderPageDataStillCurrent(channelId, loadGeneration, stateEpochAtStart)) return 0;
+          _olderHistoryCursorBefore =
+              _inclusiveCreatedAtCursor(oldestInPage, storedCreatedAt);
+          _olderHistoryCursorChannelId = channelId;
+          // Without a (created_at,rowid) keyset cursor, stop at the hard page
+          // ceiling rather than hydrating the whole transcript. Keep the
+          // exhausted marker until the message window is replaced.
+          if (_olderHistoryPageLimit >= _maxOlderHistoryPageLimit) {
+            exhaustedByCursorCeiling = true;
+            _olderHistoryCursorExhausted = true;
+          }
+        }
       }
       added = fresh.length;
-
-      // 满页说明更早的记录可能还在，图片仍限制在已载入的时间范围内。
-      hasMoreOlderMessages = older.length >= ChatMessageWindow.pageSize;
+      final pageFull = olderPage.length >= requestedLimit;
+      // The minimap listens to hasMoreOlderMessagesNotifier directly; no whole
+      // controller/list rebuild is needed for this flag alone.
+      hasMoreOlderMessages = pageFull && !exhaustedByCursorCeiling;
+      if (!hasMoreOlderMessages && !exhaustedByCursorCeiling) {
+        _clearOlderHistoryCursor();
+      }
       pouchChanged = _applyCachedSessionPouchImages();
       return added;
     } catch (e) {
@@ -438,9 +593,25 @@ mixin _LoadOps on _ChatControllerBase {
       );
       return 0;
     } finally {
-      isLoadingOlderMessages = false;
-      olderMessagesLoading.value = false;
-      if (added > 0 || pouchChanged) _notify();
+      // A stale paging task must not clear flags owned by a newer channel or
+      // a newer load-older request.
+      if (_olderPageStillCurrent(channelId, loadGeneration)) {
+        isLoadingOlderMessages = false;
+        if (!_disposed) {
+          olderMessagesLoading.value = false;
+          if (added > 0 || pouchChanged) _notify();
+          final pendingLocal = _pendingHasMoreRefreshLocal;
+          final pendingRemote = _pendingHasMoreRefreshRemote;
+          _pendingHasMoreRefreshLocal = false;
+          _pendingHasMoreRefreshRemote = false;
+          if (pendingLocal) {
+            unawaited(_refreshHasMoreCount(local: true, retry: false));
+          }
+          if (pendingRemote) {
+            unawaited(_refreshHasMoreCount(local: false, retry: false));
+          }
+        }
+      }
     }
   }
 
@@ -811,14 +982,194 @@ mixin _LoadOps on _ChatControllerBase {
     _applyCachedSessionPouchImages();
   }
 
-  Future<void> _refreshLocalHasMoreOlderMessages() async {
-    final channelId = currentChannelId;
-    if (channelId == null) {
-      hasMoreOlderMessages = false;
+  int _hasMoreRefreshEpoch({required bool local}) =>
+      local ? _localHasMoreRefreshEpoch : _remoteHasMoreRefreshEpoch;
+
+  bool _hasMoreRefreshStillCurrent({
+    required bool local,
+    required String channelId,
+    required int refreshEpoch,
+    required int pagingEpoch,
+    required List<Message> messagesAtStart,
+    required int messageCountAtStart,
+  }) {
+    return currentChannelId == channelId &&
+        refreshEpoch == _hasMoreRefreshEpoch(local: local) &&
+        pagingEpoch == _olderHistoryStateEpoch &&
+        !isLoadingOlderMessages &&
+        identical(messages, messagesAtStart) &&
+        messages.length == messageCountAtStart;
+  }
+
+  void _retryHasMoreRefreshAfterListChange({
+    required bool local,
+    required bool retry,
+    required String channelId,
+    required int refreshEpoch,
+    required int pagingEpoch,
+    required List<Message> messagesAtStart,
+    required int messageCountAtStart,
+  }) {
+    // Retry at most once; a continuously changing list must not chain remote
+    // count requests. Local and remote refreshes use independent epochs.
+    final listChanged = !identical(messages, messagesAtStart) ||
+        messages.length != messageCountAtStart;
+    final pagingChanged = pagingEpoch != _olderHistoryStateEpoch;
+    if (retry ||
+        isSearching ||
+        searchQuery.isNotEmpty ||
+        currentChannelId != channelId ||
+        refreshEpoch != _hasMoreRefreshEpoch(local: local) ||
+        (!listChanged && !pagingChanged)) {
       return;
     }
-    final total = await chatService.countLocalChannelMessages(channelId);
-    hasMoreOlderMessages = total > _persistedMessageCount();
+    if (isLoadingOlderMessages) {
+      if (local) {
+        _pendingHasMoreRefreshLocal = true;
+      } else {
+        _pendingHasMoreRefreshRemote = true;
+      }
+      return;
+    }
+    unawaited(_refreshHasMoreCount(local: local, retry: true));
+  }
+
+  Future<void> _refreshLocalHasMoreOlderMessages() =>
+      _refreshHasMoreCount(local: true, retry: false);
+
+  @override
+  Future<void> _refreshHasMoreOlderMessages() =>
+      _refreshHasMoreCount(local: false, retry: false);
+
+  Future<void> _refreshHasMoreCount({
+    required bool local,
+    required bool retry,
+  }) async {
+    final refreshEpoch = local
+        ? ++_localHasMoreRefreshEpoch
+        : ++_remoteHasMoreRefreshEpoch;
+    final wasMore = hasMoreOlderMessages;
+    final channelId = currentChannelId;
+    if (channelId == null) {
+      _applyHasMoreRefresh(false, wasMore: wasMore);
+      return;
+    }
+    // Search results are non-contiguous and never support older paging.
+    if (isSearching || searchQuery.isNotEmpty) {
+      _applyHasMoreRefresh(false, wasMore: wasMore);
+      return;
+    }
+    // Defer behind paging instead of dropping the refresh entirely.
+    if (isLoadingOlderMessages) {
+      if (local) {
+        _pendingHasMoreRefreshLocal = true;
+      } else {
+        _pendingHasMoreRefreshRemote = true;
+      }
+      return;
+    }
+    final remoteStartedAtStart = _remoteHasMoreRefreshEpoch;
+    final remoteCompletedAtStart =
+        _lastRemoteHasMoreRefreshCompletedEpoch;
+    final pagingEpoch = _olderHistoryStateEpoch;
+    final messagesAtStart = messages;
+    final messageCountAtStart = messages.length;
+    try {
+      final total = local
+          ? await chatService.countLocalChannelMessages(channelId)
+          : await chatService.countChannelMessages(channelId);
+      if (!_hasMoreRefreshStillCurrent(
+        local: local,
+        channelId: channelId,
+        refreshEpoch: refreshEpoch,
+        pagingEpoch: pagingEpoch,
+        messagesAtStart: messagesAtStart,
+        messageCountAtStart: messageCountAtStart,
+      )) {
+        _retryHasMoreRefreshAfterListChange(
+          local: local,
+          retry: retry,
+          channelId: channelId,
+          refreshEpoch: refreshEpoch,
+          pagingEpoch: pagingEpoch,
+          messagesAtStart: messagesAtStart,
+          messageCountAtStart: messageCountAtStart,
+        );
+        return;
+      }
+      _applyHasMoreCountResult(
+        local: local,
+        refreshEpoch: refreshEpoch,
+        remoteStartedAtStart: remoteStartedAtStart,
+        remoteCompletedAtStart: remoteCompletedAtStart,
+        next: total > _persistedMessageCount(),
+        wasMore: wasMore,
+      );
+    } catch (_) {
+      if (!_hasMoreRefreshStillCurrent(
+        local: local,
+        channelId: channelId,
+        refreshEpoch: refreshEpoch,
+        pagingEpoch: pagingEpoch,
+        messagesAtStart: messagesAtStart,
+        messageCountAtStart: messageCountAtStart,
+      )) {
+        _retryHasMoreRefreshAfterListChange(
+          local: local,
+          retry: retry,
+          channelId: channelId,
+          refreshEpoch: refreshEpoch,
+          pagingEpoch: pagingEpoch,
+          messagesAtStart: messagesAtStart,
+          messageCountAtStart: messageCountAtStart,
+        );
+        return;
+      }
+      _applyHasMoreCountResult(
+        local: local,
+        refreshEpoch: refreshEpoch,
+        remoteStartedAtStart: remoteStartedAtStart,
+        remoteCompletedAtStart: remoteCompletedAtStart,
+        next: messages.length >= ChatMessageWindow.initialLimit,
+        wasMore: wasMore,
+      );
+    }
+  }
+
+  void _applyHasMoreCountResult({
+    required bool local,
+    required int refreshEpoch,
+    required int remoteStartedAtStart,
+    required int remoteCompletedAtStart,
+    required bool next,
+    required bool wasMore,
+  }) {
+    // A local count must not overwrite a remote count that started or finished
+    // while it was in flight; remote host history is authoritative.
+    if (local &&
+        (_remoteHasMoreRefreshEpoch != remoteStartedAtStart ||
+            _lastRemoteHasMoreRefreshCompletedEpoch !=
+                remoteCompletedAtStart)) {
+      return;
+    }
+    if (!local) {
+      _lastRemoteHasMoreRefreshCompletedEpoch = refreshEpoch;
+    }
+    _applyHasMoreRefresh(next, wasMore: wasMore);
+  }
+
+  void _applyHasMoreRefresh(bool next, {bool? wasMore}) {
+    final previous = wasMore ?? hasMoreOlderMessages;
+    // A cursor that hit the same-timestamp ceiling cannot be safely restarted
+    // by a count refresh; only a new message window clears that marker.
+    final effectiveNext = next && !_olderHistoryCursorExhausted;
+    if (!effectiveNext) {
+      if (!_olderHistoryCursorExhausted) _clearOlderHistoryCursor();
+    } else if (!previous) {
+      // Fresh false→true transition starts from the current oldest row.
+      _clearOlderHistoryCursor();
+    }
+    hasMoreOlderMessages = effectiveNext;
   }
 
   int _persistedMessageCount() {
@@ -832,19 +1183,11 @@ mixin _LoadOps on _ChatControllerBase {
   }
 
   @override
-  Future<void> _refreshHasMoreOlderMessages() async {
-    final channelId = currentChannelId;
-    if (channelId == null) {
-      hasMoreOlderMessages = false;
-      return;
-    }
-    try {
-      final total = await chatService.countChannelMessages(channelId);
-      // 内存里可能有还没落库的流式占位，条数对比时去掉。
-      hasMoreOlderMessages = total > _persistedMessageCount();
-    } catch (_) {
-      hasMoreOlderMessages = messages.length >= ChatMessageWindow.initialLimit;
-    }
+  void onMessageWindowReplaced() {
+    // Any whole-window replacement (search/quote jump, reconcile, reload)
+    // invalidates a cursor derived from the previous oldest row.
+    _clearOlderHistoryCursor();
+    _bumpOlderHistoryStateEpoch();
   }
 
   /// 本地历史已经上屏、输入框已解锁之后再拉信箱。新回复到了再补进列表，

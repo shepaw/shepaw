@@ -7,6 +7,7 @@ import '../../services/she_service.dart';
 import '../../services/messaging/chat_history_content.dart';
 import '../../services/message_collapse_preference.dart';
 import '../../service_locator.dart';
+import 'chat_nav_entry.dart' show ChatNavIndex;
 import 'message_long_press_handler.dart';
 import '../form_field_shape.dart';
 import 'pending_form_dock.dart';
@@ -33,6 +34,8 @@ class ChatMessageList extends StatefulWidget {
 
   final ItemScrollController itemScrollController;
   final ItemPositionsListener itemPositionsListener;
+  /// Relative scrolling used to expose the opening of a very tall oldest row.
+  final ScrollOffsetController? scrollOffsetController;
   /// 停止按钮回调：传入被停止消息的 id（群聊用于定位到单个 agent）。
   final void Function(String messageId)? onStopStreaming;
   final void Function(Message message, String confirmationId, String actionId, String actionLabel, {String? confirmationContext}) onActionSelected;
@@ -74,8 +77,14 @@ class ChatMessageList extends StatefulWidget {
   /// 在布局阶段原位补偿流式气泡增高，防止历史视口被顶走或滚动手势被抢占。
   final StreamingScrollAnchor? streamingScrollAnchor;
 
-  /// 停靠在输入框上方处理的那张卡；列表里只画占位，免得两处各点一份。
+  /// Docked interaction card, rendered as a placeholder in the list only.
   final DockedInteraction? dockedInteraction;
+
+  /// Left list padding. Desktop reserves space for the message minimap.
+  final double leftPadding;
+
+  /// Shared display-order/grouping snapshot computed once by ChatScreen.
+  final ChatNavIndex navIndex;
 
   const ChatMessageList({
     super.key,
@@ -87,6 +96,7 @@ class ChatMessageList extends StatefulWidget {
     this.channelId,
     required this.itemScrollController,
     required this.itemPositionsListener,
+    this.scrollOffsetController,
     required this.onStopStreaming,
     required this.onActionSelected,
     required this.onSingleSelectSubmitted,
@@ -108,6 +118,8 @@ class ChatMessageList extends StatefulWidget {
     required this.streamingListenable,
     this.streamingScrollAnchor,
     this.dockedInteraction,
+    this.leftPadding = 16,
+    required this.navIndex,
   });
 
   @override
@@ -162,100 +174,25 @@ class _ChatMessageListState extends State<ChatMessageList> {
     await _collapsePreference.pruneTo(widget.messages.map((m) => m.id));
   }
 
-  // --- 图片分组缓存 -----------------------------------------------------------
-  // 流式期间列表每帧重建，但分组只依赖消息结构。结构键与展示顺序缓存
-  // 相同：内容增长不改 id / 类型，失配才重算。
-
-  final DisplayOrderMemo _displayOrder = DisplayOrderMemo();
-  String? _imageGroupKey;
-  List<Message>? _cachedAllImageMessages;
-  Map<String, int>? _cachedImageIndexMap;
-  Map<int, List<Message>>? _cachedImageGroupMap;
-  Set<int>? _cachedMergedIndices;
-
-  void _invalidateImageGroupCacheIfNeeded(
-    List<Message> messages,
-    String structuralKey,
-  ) {
-    if (_imageGroupKey == structuralKey &&
-        _cachedAllImageMessages != null &&
-        _cachedImageIndexMap != null &&
-        _cachedImageGroupMap != null &&
-        _cachedMergedIndices != null) {
-      return;
-    }
-    final allImageMessages = <Message>[];
-    final imageIndexMap = <String, int>{};
-    for (final msg in messages) {
-      if (msg.type == MessageType.image) {
-        imageIndexMap[msg.id] = allImageMessages.length;
-        allImageMessages.add(msg);
-      }
-    }
-
-    // Pre-compute consecutive image groups from the same sender
-    final imageGroupMap = <int, List<Message>>{};
-    final mergedIndices = <int>{};
-
-    int i = 0;
-    while (i < messages.length) {
-      final msg = messages[i];
-      if (msg.type == MessageType.image) {
-        final group = <Message>[msg];
-        int j = i + 1;
-        while (j < messages.length &&
-            messages[j].type == MessageType.image &&
-            messages[j].from.id == msg.from.id) {
-          group.add(messages[j]);
-          j++;
-        }
-        if (group.length > 1) {
-          imageGroupMap[i] = group;
-          for (int k = i + 1; k < j; k++) {
-            mergedIndices.add(k);
-          }
-        }
-        i = j;
-      } else {
-        i++;
-      }
-    }
-
-    _imageGroupKey = structuralKey;
-    _cachedAllImageMessages = allImageMessages;
-    _cachedImageIndexMap = imageIndexMap;
-    _cachedImageGroupMap = imageGroupMap;
-    _cachedMergedIndices = mergedIndices;
-  }
-
   @override
   Widget build(BuildContext context) {
     final streamingMessageId = widget.streamingMessageId;
     final groupStreamingMessageIds = widget.groupStreamingMessageIds;
-    // 时间戳异常（重连续传占位、peer 历史回灌）会把「正在回复」的气泡排到
-    // 被回复消息之前甚至整列最上方——展示前先按因果关系修正顺序。
-    // 流式 chunk 不改结构，命中缓存时不再重走回复链。
-    final messages = _displayOrder.apply(
-      widget.messages,
-      streamingIds: <String>{
-        if (streamingMessageId != null) streamingMessageId,
-        ...groupStreamingMessageIds,
-      },
-    );
+    // ChatScreen computes display order, image grouping and nav entries once
+    // per structural rebuild; the list consumes that exact snapshot.
+    final sharedIndex = widget.navIndex;
+    final messages = sharedIndex.orderedMessages;
     final isGroupMode = widget.isGroupMode;
     final messageIdMap = widget.messageIdMap;
     final agentAvatarMap = widget.agentAvatarMap;
     final isAgentOffline = widget.isAgentOffline;
     final highlightedMessageId = widget.highlightedMessageId;
 
-    _invalidateImageGroupCacheIfNeeded(
-      messages,
-      _displayOrder.structuralKey ?? '',
-    );
-    final allImageMessages = _cachedAllImageMessages!;
-    final imageIndexMap = _cachedImageIndexMap!;
-    final imageGroupMap = _cachedImageGroupMap!;
-    final mergedIndices = _cachedMergedIndices!;
+    final imageGrouping = sharedIndex.imageGrouping;
+    final allImageMessages = imageGrouping.allImageMessages;
+    final imageIndexMap = imageGrouping.imageIndexMap;
+    final imageGroupMap = imageGrouping.groupByStartIndex;
+    final mergedIndices = imageGrouping.mergedIndices;
     final defaultExpandedMessageId = isGroupMode
         ? MessageUtils.defaultExpandedGroupMessageId(messages)
         : null;
@@ -269,10 +206,11 @@ class _ChatMessageListState extends State<ChatMessageList> {
         reverse: true,
         itemScrollController: widget.itemScrollController,
         itemPositionsListener: widget.itemPositionsListener,
+        scrollOffsetController: widget.scrollOffsetController,
         physics: widget.streamingScrollAnchor != null
             ? ChatStreamScrollPhysics(anchor: widget.streamingScrollAnchor!)
             : null,
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.fromLTRB(widget.leftPadding, 16, 16, 16),
         // 大约一屏。滑出视口的气泡保留已解析的 Markdown，翻历史时不用重解析。
         minCacheExtent: MediaQuery.sizeOf(context).height,
         itemCount: messages.length,

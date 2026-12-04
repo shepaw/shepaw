@@ -1,6 +1,9 @@
 import 'dart:convert';
 
 import '../models/channel.dart';
+import '../models/message.dart';
+import '../services/messaging/host_attachment_sync.dart'
+    show hostAttachmentRefs, stripAttachmentCaption;
 import '../services/messaging/message_implicit_prompt.dart';
 
 /// Utility functions for session/channel ID display.
@@ -229,6 +232,18 @@ class SessionUtils {
   /// 去掉引擎内置标记，留下里面的正文（只去标签，不动内容）。
   static String stripEngineMarkup(String text) =>
       text.replaceAll(_kEngineMarkupTags, '');
+
+  /// Exact visible body used by chat bubbles. Bubble rendering and minimap
+  /// previews/long-content detection must share this pipeline.
+  static String visibleBubbleContent(Message message) {
+    var text = stripEngineMarkup(
+      MessageImplicitPrompt.stripImplicitBlocks(message.content),
+    );
+    if (hostAttachmentRefs(message.metadata?['attachments']).isNotEmpty) {
+      text = stripAttachmentCaption(text);
+    }
+    return text;
+  }
 
   /// 成对引擎标签块：标签连同被包住的内容一起去掉。标题口径用。
   static String _stripEngineMarkupPairs(String text) =>

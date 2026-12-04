@@ -46,7 +46,6 @@ import 'miniapp/miniapp_chat_card.dart';
 import 'avatar_image.dart';
 import 'chat/sticky_in_view_header.dart';
 import '../services/she_service.dart';
-import '../services/messaging/message_implicit_prompt.dart';
 import '../services/group/group_task_status.dart';
 
 class MessageBubble extends StatelessWidget {
@@ -272,17 +271,7 @@ class MessageBubble extends StatelessWidget {
   /// 引擎内置标记（`<local-command-caveat>` 等）同理：那是引擎加的包装，不是
   /// 用户说的话，只留里面的内容。存库那头已经剥过（见
   /// [SessionUtils.visibleMessageContent]），这里兜住旧数据和流式过来的。
-  String get _displayContent {
-    final text = SessionUtils.stripEngineMarkup(
-      MessageImplicitPrompt.stripImplicitBlocks(message.content),
-    );
-    // 带结构化附件的消息：正文里发送端拼的「📷 Image: …」和指向它自己
-    // store 的 pouch:// 链接都别再显示，附件由下面的气泡画。
-    if (hostAttachmentRefs(message.metadata?['attachments']).isNotEmpty) {
-      return stripAttachmentCaption(text);
-    }
-    return text;
-  }
+  String get _displayContent => SessionUtils.visibleBubbleContent(message);
 
   /// 主机回传、且本机没有画成乐观气泡的附件引用。
   /// 发送端自己的两条图片气泡还在时，这里返回空，避免同一张图画两遍。

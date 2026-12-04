@@ -12170,4 +12170,51 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get quickCreateDegradedSuffix => ' (offline)';
+
+  @override
+  String get chat_minimapMe => 'Me';
+
+  @override
+  String get chat_minimapImage => '[Image]';
+
+  @override
+  String chat_minimapImageCount(String count) {
+    return '[Images ×$count]';
+  }
+
+  @override
+  String chat_minimapFile(String fileName) {
+    return '[File] $fileName';
+  }
+
+  @override
+  String get chat_minimapVoice => '[Voice]';
+
+  @override
+  String get chat_minimapPermissionRecord => '[Permission record]';
+
+  @override
+  String get chat_minimapSystemMessage => '[System message]';
+
+  @override
+  String get chat_minimapWaitingAnswer => '[Waiting for answer]';
+
+  @override
+  String get chat_minimapWaitingConfirmation => '[Waiting for confirmation]';
+
+  @override
+  String get chat_minimapLoadOlder => 'Click to load older messages';
+
+  @override
+  String get chat_minimapLoadingOlder => 'Loading older messages…';
+
+  @override
+  String chat_minimapRepliesCount(String count) {
+    return '$count replies';
+  }
+
+  @override
+  String chat_minimapCharCount(String count) {
+    return '${count}k chars';
+  }
 }
