@@ -986,11 +986,11 @@
   "progress_steps_thinking": "Thinking…",
   "progress_steps_working": "Working…",
   "progress_steps_thought": "Thought",
-  "progress_steps_thought_for": "Thought for {milliseconds}ms",
+  "progress_steps_thought_for": "Thought for {duration}",
   "@progress_steps_thought_for": {
     "placeholders": {
-      "milliseconds": {
-        "type": "int"
+      "duration": {
+        "type": "String"
       }
     }
   },

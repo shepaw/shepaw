@@ -6,7 +6,7 @@ import '../models/progress_step.dart';
 /// 气泡上方的多层折叠区：摘要行 → 步骤列表 → 单步详情（思考正文 / 工具入参与执行结果）。
 ///
 /// 数据来自主机下发的 `metadata.progress_steps`。摘要行流式时显示当前动作，
-/// 结束后收成「思考 925 毫秒 · 5 次工具调用」；展开是逐行的步骤，行尾显示精确毫秒
+/// 结束后收成「思考 1m 10s · 5 次工具调用」；展开是逐行的步骤，行尾显示进位后的
 /// 耗时，带有思考正文或工具入参/输出/错误的步骤可以再点开查看详情。
 class ProgressStepsView extends StatefulWidget {
   final List<ProgressStep> steps;
@@ -84,7 +84,8 @@ class ProgressStepsView extends StatefulWidget {
       if (hasThought)
         // 没有时间戳的老数据仍显示「已思考」：0ms 不能冒充真实耗时。
         thoughtMs > 0
-            ? l10n.progress_steps_thought_for(thoughtMs)
+            ? l10n.progress_steps_thought_for(
+                formatDuration(Duration(milliseconds: thoughtMs)))
             : l10n.progress_steps_thought,
       if (tools > 0) l10n.progress_steps_tool_calls(tools),
       if (failed > 0) l10n.progress_steps_failed(failed),
@@ -93,10 +94,26 @@ class ProgressStepsView extends StatefulWidget {
     return parts.join(' · ');
   }
 
-  /// 耗时按真实毫秒显示：不换算单位，也不四舍五入。
+  /// 耗时自适应进位，优先用大单位：亚秒用 ms，秒档带上毫秒余数，超过一分钟
+  /// 不再展示毫秒（避免太长），更长的用小时档。全程不四舍五入，也不把
+  /// 245ms 说成 0s、1680ms 说成 2s。
   static String formatDuration(Duration d) {
     if (d.isNegative) return '';
-    return '${d.inMilliseconds}ms';
+    final ms = d.inMilliseconds;
+    if (ms < 1000) return '${ms}ms';
+    final seconds = ms ~/ 1000;
+    if (seconds < 60) {
+      final remMs = ms % 1000;
+      return remMs == 0 ? '${seconds}s' : '${seconds}s ${remMs}ms';
+    }
+    final minutes = seconds ~/ 60;
+    final remSeconds = seconds % 60;
+    if (minutes < 60) {
+      return remSeconds == 0 ? '${minutes}m' : '${minutes}m ${remSeconds}s';
+    }
+    final hours = minutes ~/ 60;
+    final remMinutes = minutes % 60;
+    return remMinutes == 0 ? '${hours}h' : '${hours}h ${remMinutes}m';
   }
 
   static IconData iconFor(ProgressStep step) {

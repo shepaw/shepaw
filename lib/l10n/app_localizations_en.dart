@@ -2529,8 +2529,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get progress_steps_thought => 'Thought';
 
   @override
-  String progress_steps_thought_for(int milliseconds) {
-    return 'Thought for ${milliseconds}ms';
+  String progress_steps_thought_for(String duration) {
+    return 'Thought for $duration';
   }
 
   @override

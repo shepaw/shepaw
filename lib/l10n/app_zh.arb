@@ -1380,11 +1380,11 @@
   "progress_steps_thinking": "思考中…",
   "progress_steps_working": "处理中…",
   "progress_steps_thought": "已思考",
-  "progress_steps_thought_for": "思考 {milliseconds} 毫秒",
+  "progress_steps_thought_for": "思考 {duration}",
   "@progress_steps_thought_for": {
     "placeholders": {
-      "milliseconds": {
-        "type": "int"
+      "duration": {
+        "type": "String"
       }
     }
   },

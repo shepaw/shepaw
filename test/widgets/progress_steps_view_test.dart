@@ -118,8 +118,9 @@ void main() {
     expect(find.textContaining('pnpm test'), findsNothing);
   });
 
-  test('formatDuration shows exact milliseconds without rounding', () {
+  test('formatDuration carries into larger units without rounding', () {
     expect(ProgressStepsView.formatDuration(Duration.zero), '0ms');
+    // 亚秒：毫秒档，不四舍五入。
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 245)),
       '245ms',
@@ -129,24 +130,51 @@ void main() {
       '499ms',
     );
     expect(
-      ProgressStepsView.formatDuration(const Duration(milliseconds: 500)),
-      '500ms',
-    );
-    expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 999)),
       '999ms',
     );
+    // 秒档：进位到秒，保留毫秒余数。
+    expect(
+      ProgressStepsView.formatDuration(const Duration(milliseconds: 1000)),
+      '1s',
+    );
+    expect(
+      ProgressStepsView.formatDuration(const Duration(milliseconds: 1001)),
+      '1s 1ms',
+    );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 1250)),
-      '1250ms',
+      '1s 250ms',
+    );
+    expect(
+      ProgressStepsView.formatDuration(const Duration(milliseconds: 1680)),
+      '1s 680ms',
     );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 59500)),
-      '59500ms',
+      '59s 500ms',
+    );
+    // 超过一分钟就不再带毫秒，避免太长。
+    expect(
+      ProgressStepsView.formatDuration(const Duration(milliseconds: 60000)),
+      '1m',
     );
     expect(
-      ProgressStepsView.formatDuration(const Duration(seconds: 65)),
-      '65000ms',
+      ProgressStepsView.formatDuration(const Duration(milliseconds: 65000)),
+      '1m 5s',
+    );
+    expect(
+      ProgressStepsView.formatDuration(const Duration(milliseconds: 70245)),
+      '1m 10s',
+    );
+    // 小时档。
+    expect(
+      ProgressStepsView.formatDuration(const Duration(milliseconds: 3600000)),
+      '1h',
+    );
+    expect(
+      ProgressStepsView.formatDuration(const Duration(milliseconds: 3900000)),
+      '1h 5m',
     );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: -1)),
@@ -154,7 +182,7 @@ void main() {
     );
   });
 
-  test('headerText sums thought durations in real milliseconds', () {
+  test('headerText carries summed thought time into larger units', () {
     final start = DateTime.fromMillisecondsSinceEpoch(1700000000000);
     List<ProgressStep> thoughts(List<int> ms) => [
           for (var i = 0; i < ms.length; i++)
@@ -168,7 +196,7 @@ void main() {
             ),
         ];
 
-    // 245 + 680 = 925ms，不再 .round() 成「1 秒」。
+    // 245 + 680 = 925ms，仍是毫秒档。
     expect(
       ProgressStepsView.headerText(
           AppLocalizationsEn(), thoughts(const [245, 680]),
@@ -179,14 +207,26 @@ void main() {
       ProgressStepsView.headerText(
           AppLocalizationsZh(), thoughts(const [245, 680]),
           streaming: false),
-      '思考 925 毫秒',
+      '思考 925ms',
     );
-    // 长耗时也不换算成分。
+    // 一分钟内进位到秒，超过一分钟只到秒、不带毫秒。
     expect(
       ProgressStepsView.headerText(
           AppLocalizationsEn(), thoughts(const [59500]),
           streaming: false),
-      'Thought for 59500ms',
+      'Thought for 59s 500ms',
+    );
+    expect(
+      ProgressStepsView.headerText(
+          AppLocalizationsEn(), thoughts(const [70245]),
+          streaming: false),
+      'Thought for 1m 10s',
+    );
+    expect(
+      ProgressStepsView.headerText(
+          AppLocalizationsZh(), thoughts(const [70245]),
+          streaming: false),
+      '思考 1m 10s',
     );
     // 没有时间戳的老数据仍只写「已思考」，不把未知说成 0 毫秒。
     expect(
@@ -196,7 +236,7 @@ void main() {
     );
   });
 
-  testWidgets('tool rows show exact milliseconds without a second tap',
+  testWidgets('tool rows show carried durations without a second tap',
       (tester) async {
     final start = DateTime.fromMillisecondsSinceEpoch(1700000000000);
     final steps = [
@@ -231,17 +271,29 @@ void main() {
         endedAt: start.add(const Duration(milliseconds: 1680)),
         output: 'All tests passed!',
       ),
+      ProgressStep(
+        id: 't-long',
+        type: ProgressStepType.tool,
+        title: 'Cargo',
+        toolKind: 'execute',
+        summary: 'cargo build',
+        status: ProgressStepStatus.completed,
+        startedAt: start,
+        endedAt: start.add(
+            const Duration(seconds: 70, milliseconds: 245)),
+      ),
     ];
 
     await tester.pumpWidget(_host(steps: steps, streaming: false));
     await tester.pumpAndSettle();
 
-    // 展开步骤列表即可看到三个真实毫秒耗时，不再有 0s / 1s / 2s 的取整口径。
-    await tester.tap(find.text('3 tool calls'));
+    // 展开列表即可看到进位后的耗时，没有取整出来的 0s / 1s / 2s。
+    await tester.tap(find.text('4 tool calls'));
     await tester.pump();
     expect(find.text('245ms'), findsOneWidget);
     expect(find.text('680ms'), findsOneWidget);
-    expect(find.text('1680ms'), findsOneWidget);
+    expect(find.text('1s 680ms'), findsOneWidget);
+    expect(find.text('1m 10s'), findsOneWidget);
     expect(find.text('0s'), findsNothing);
     expect(find.text('1s'), findsNothing);
     expect(find.text('2s'), findsNothing);
@@ -249,10 +301,10 @@ void main() {
     // 只有耗时的行不再多一层展开箭头（表头 + 带输出的那一行，共两个）。
     expect(find.byIcon(Icons.expand_more), findsNWidgets(2));
 
-    // 带输出的工具行仍可展开查看详情，行尾毫秒不受影响。
+    // 带输出的工具行仍可展开查看详情，行尾耗时不受影响。
     await tester.tap(find.textContaining('Bash'));
     await tester.pump();
     expect(find.text('All tests passed!'), findsOneWidget);
-    expect(find.text('1680ms'), findsOneWidget);
+    expect(find.text('1s 680ms'), findsOneWidget);
   });
 }

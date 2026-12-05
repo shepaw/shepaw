@@ -2429,8 +2429,8 @@ class AppLocalizationsZh extends AppLocalizations {
   String get progress_steps_thought => '已思考';
 
   @override
-  String progress_steps_thought_for(int milliseconds) {
-    return '思考 $milliseconds 毫秒';
+  String progress_steps_thought_for(String duration) {
+    return '思考 $duration';
   }
 
   @override
