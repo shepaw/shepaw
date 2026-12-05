@@ -60,9 +60,7 @@ class ProgressStep {
   bool get hasInput => input != null && input!.trim().isNotEmpty;
   bool get hasOutput => output != null && output!.trim().isNotEmpty;
   bool get hasError => error != null && error!.trim().isNotEmpty;
-  bool get hasDuration => duration != null;
-  bool get hasExpandableContent =>
-      hasBody || hasInput || hasOutput || hasError || hasDuration;
+  bool get hasExpandableContent => hasBody || hasInput || hasOutput || hasError;
 
   Duration? get duration {
     final start = startedAt;

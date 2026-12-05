@@ -116,66 +116,43 @@ void main() {
     expect(find.textContaining('pnpm test'), findsNothing);
   });
 
-  test('formatDuration rounds to nearest second and formatDetailedDuration shows ms',
-      () {
-    expect(ProgressStepsView.formatDuration(Duration.zero), '0s');
+  test('formatDuration shows exact milliseconds without rounding', () {
+    expect(ProgressStepsView.formatDuration(Duration.zero), '0ms');
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 245)),
-      '0s',
+      '245ms',
     );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 499)),
-      '0s',
+      '499ms',
     );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 500)),
-      '1s',
+      '500ms',
     );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 999)),
-      '1s',
+      '999ms',
     );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 1250)),
-      '1s',
-    );
-    expect(
-      ProgressStepsView.formatDuration(const Duration(milliseconds: 1500)),
-      '2s',
+      '1250ms',
     );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 59500)),
-      '1m 0s',
+      '59500ms',
     );
     expect(
       ProgressStepsView.formatDuration(const Duration(seconds: 65)),
-      '1m 5s',
+      '65000ms',
     );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: -1)),
       '',
     );
-
-    expect(ProgressStepsView.formatDetailedDuration(Duration.zero), '0ms');
-    expect(
-      ProgressStepsView.formatDetailedDuration(
-          const Duration(milliseconds: 245)),
-      '245ms',
-    );
-    expect(
-      ProgressStepsView.formatDetailedDuration(
-          const Duration(milliseconds: 1250)),
-      '1250ms',
-    );
-    expect(
-      ProgressStepsView.formatDetailedDuration(
-          const Duration(milliseconds: -1)),
-      '',
-    );
   });
 
-  testWidgets(
-      'sub-second tool call shows 0s in the list and exact ms when expanded',
+  testWidgets('tool rows show exact milliseconds without a second tap',
       (tester) async {
     final start = DateTime.fromMillisecondsSinceEpoch(1700000000000);
     final steps = [
@@ -190,7 +167,7 @@ void main() {
         endedAt: start.add(const Duration(milliseconds: 245)),
       ),
       ProgressStep(
-        id: 't-round-up',
+        id: 't-sub-second',
         type: ProgressStepType.tool,
         title: 'Grep',
         toolKind: 'search',
@@ -215,29 +192,23 @@ void main() {
     await tester.pumpWidget(_host(steps: steps, streaming: false));
     await tester.pumpAndSettle();
 
-    // 展开步骤列表：245ms -> 0s，680ms -> 1s，1680ms -> 2s；详细毫秒尚未展开。
+    // 展开步骤列表即可看到三个真实毫秒耗时，不再有 0s / 1s / 2s 的取整口径。
     await tester.tap(find.text('3 tool calls'));
     await tester.pump();
-    expect(find.text('0s'), findsOneWidget);
-    expect(find.text('1s'), findsOneWidget);
-    expect(find.text('2s'), findsOneWidget);
-    expect(find.text('245ms'), findsNothing);
-    expect(find.text('680ms'), findsNothing);
-    expect(find.text('1680ms'), findsNothing);
-
-    // 点开仅有耗时的快工具行，能看到精确毫秒数。
-    await tester.tap(find.textContaining('Read'));
-    await tester.pump();
     expect(find.text('245ms'), findsOneWidget);
-
-    await tester.tap(find.textContaining('Grep'));
-    await tester.pump();
     expect(find.text('680ms'), findsOneWidget);
+    expect(find.text('1680ms'), findsOneWidget);
+    expect(find.text('0s'), findsNothing);
+    expect(find.text('1s'), findsNothing);
+    expect(find.text('2s'), findsNothing);
 
-    // 点开带输出的工具行，也能看到精确毫秒数与输出。
+    // 只有耗时的行不再多一层展开箭头（表头 + 带输出的那一行，共两个）。
+    expect(find.byIcon(Icons.expand_more), findsNWidgets(2));
+
+    // 带输出的工具行仍可展开查看详情，行尾毫秒不受影响。
     await tester.tap(find.textContaining('Bash'));
     await tester.pump();
-    expect(find.text('1680ms'), findsOneWidget);
     expect(find.text('All tests passed!'), findsOneWidget);
+    expect(find.text('1680ms'), findsOneWidget);
   });
 }

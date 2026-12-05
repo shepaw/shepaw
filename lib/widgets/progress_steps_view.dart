@@ -6,8 +6,8 @@ import '../models/progress_step.dart';
 /// 气泡上方的多层折叠区：摘要行 → 步骤列表 → 单步详情（思考正文 / 工具入参与执行结果）。
 ///
 /// 数据来自主机下发的 `metadata.progress_steps`。摘要行流式时显示当前动作，
-/// 结束后收成「思考 3 秒 · 5 次工具调用」；展开是逐行的步骤，带有耗时、
-/// 思考正文或工具入参/输出/错误的步骤可以再点开查看详情（耗时按毫秒显示）。
+/// 结束后收成「思考 3 秒 · 5 次工具调用」；展开是逐行的步骤，行尾显示精确毫秒
+/// 耗时，带有思考正文或工具入参/输出/错误的步骤可以再点开查看详情。
 class ProgressStepsView extends StatefulWidget {
   final List<ProgressStep> steps;
 
@@ -93,14 +93,8 @@ class ProgressStepsView extends StatefulWidget {
     return parts.join(' · ');
   }
 
+  /// 耗时按真实毫秒显示：不换算单位，也不四舍五入。
   static String formatDuration(Duration d) {
-    if (d.isNegative) return '';
-    final seconds = (d.inMilliseconds + 500) ~/ 1000;
-    if (seconds < 60) return '${seconds}s';
-    return '${seconds ~/ 60}m ${seconds % 60}s';
-  }
-
-  static String formatDetailedDuration(Duration d) {
     if (d.isNegative) return '';
     return '${d.inMilliseconds}ms';
   }
@@ -423,7 +417,10 @@ class _StepRow extends StatelessWidget {
           ),
           if (duration.isNotEmpty) ...[
             const SizedBox(width: 6),
-            Text(duration, style: textStyle.copyWith(fontSize: 11)),
+            Text(
+              duration,
+              style: textStyle.copyWith(fontFamily: 'monospace', fontSize: 11),
+            ),
           ],
           const SizedBox(width: 6),
           if (step.isRunning)
@@ -475,26 +472,6 @@ class _StepRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (step.duration != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2, bottom: 2),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.schedule, size: 11, color: color),
-                        const SizedBox(width: 4),
-                        Text(
-                          ProgressStepsView.formatDetailedDuration(
-                              step.duration!),
-                          style: TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 11,
-                            color: color,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
                 if (step.hasBody)
                   _BoundedThinkingBox(
                     streaming: streaming,
