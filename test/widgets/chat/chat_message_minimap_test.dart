@@ -1,4 +1,10 @@
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/gestures.dart'
+    show
+        PointerDeviceKind,
+        PointerPanZoomEndEvent,
+        PointerPanZoomStartEvent,
+        PointerPanZoomUpdateEvent,
+        PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
@@ -364,5 +370,159 @@ void main() {
     expect(harness.scrubbed.length, greaterThanOrEqualTo(2));
     expect(harness.scrubbed.length, lessThan(4));
     expect(harness.selected, hasLength(1));
+  });
+
+  testWidgets('导航条上触控板双指滑动与滚轮穿透给消息列表，方向与气泡区一致',
+      (tester) async {
+    final harness = _Harness();
+    final messages = _messages(10);
+    final byId = <String, Message>{for (final m in messages) m.id: m};
+    final scrollController = ScrollController(initialScrollOffset: 400);
+    addTearDown(scrollController.dispose);
+    var bubbleTaps = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: SizedBox(
+            width: 900,
+            height: 600,
+            child: Stack(
+              children: [
+                ListView.builder(
+                  controller: scrollController,
+                  reverse: true,
+                  itemCount: 30,
+                  itemBuilder: (_, i) => GestureDetector(
+                    onTap: () => bubbleTaps++,
+                    child: SizedBox(height: 80, child: Text('row $i')),
+                  ),
+                ),
+                Positioned.fill(
+                  child: ChatMessageMinimap(
+                    messages: messages,
+                    messageById: byId,
+                    streamingIds: const <String>{},
+                    contentListenable: harness.content,
+                    streamingListenable: harness.streaming,
+                    itemPositionsListener: harness.positions,
+                    olderMessagesLoading: harness.loading,
+                    hasMoreOlderMessages: harness.hasMore,
+                    displayIndexMemo: harness.displayIndexMemo,
+                    metadataRevision: 0,
+                    channelId: 'channel-1',
+                    onSelectEntry: harness.selected.add,
+                    onScrubEntry: harness.scrubbed.add,
+                    onEngageUserScrolledUp: () => harness.engageCalls++,
+                    onLoadOlder: () => harness.loadOlderCalls++,
+                    isAtBottom: (_) => false,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final railPoint = _pointForEntry(tester, 3);
+    const bubblePoint = Offset(400, 300);
+
+    // 悬停到导航条上，热区展开到 28px。
+    final hover = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await hover.addPointer(location: Offset.zero);
+    await tester.pump();
+    await hover.moveTo(railPoint);
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(find.byKey(_previewKey), findsOneWidget);
+
+    Future<double> dispatchTrackpadPan(Offset position, double dy) async {
+      final before = scrollController.offset;
+      tester.binding.handlePointerEvent(
+        PointerPanZoomStartEvent(pointer: 50, position: position),
+      );
+      tester.binding.handlePointerEvent(
+        PointerPanZoomUpdateEvent(
+          pointer: 50,
+          position: position,
+          pan: Offset(0, dy / 2),
+          panDelta: Offset(0, dy / 2),
+        ),
+      );
+      tester.binding.handlePointerEvent(
+        PointerPanZoomUpdateEvent(
+          pointer: 50,
+          position: position,
+          pan: Offset(0, dy),
+          panDelta: Offset(0, dy / 2),
+        ),
+      );
+      tester.binding.handlePointerEvent(
+        PointerPanZoomEndEvent(pointer: 50, position: position),
+      );
+      await tester.pumpAndSettle();
+      return scrollController.offset - before;
+    }
+
+    // 1. 触控板双指滑动：在导航条上与在气泡区上滚动方向完全一致，且不误触发导航条拖拽。
+    final trackpadOnBubble = await dispatchTrackpadPan(bubblePoint, -120);
+    scrollController.jumpTo(400);
+    await tester.pump();
+    final trackpadOnRail = await dispatchTrackpadPan(railPoint, -120);
+
+    expect(trackpadOnBubble, isNot(0));
+    expect(trackpadOnRail, closeTo(trackpadOnBubble, 0.01));
+    expect(harness.scrubbed, isEmpty);
+    expect(harness.selected, isEmpty);
+    expect(harness.engageCalls, 0);
+
+    // 2. 鼠标滚轮：在导航条上同样能穿透滚动，且与气泡区方向一致。
+    Future<double> dispatchWheel(Offset position, double dy) async {
+      final before = scrollController.offset;
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: position,
+          scrollDelta: Offset(0, dy),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return scrollController.offset - before;
+    }
+
+    scrollController.jumpTo(400);
+    await tester.pump();
+    final wheelOnBubble = await dispatchWheel(bubblePoint, 100);
+    scrollController.jumpTo(400);
+    await tester.pump();
+    final wheelOnRail = await dispatchWheel(railPoint, 100);
+
+    expect(wheelOnBubble, isNot(0));
+    expect(wheelOnRail, closeTo(wheelOnBubble, 0.01));
+
+    // 3. 点击展开后的导航条（覆盖气泡左边缘 x=22）仍只命中导航条，不透传点击到气泡。
+    await tester.tapAt(Offset(22, railPoint.dy));
+    await tester.pump();
+    expect(harness.selected, hasLength(1));
+    expect(bubbleTaps, 0);
+
+    // 4. 鼠标按住左键拖拽导航条仍可正常 scrub 定位。
+    harness.selected.clear();
+    final drag = await tester.startGesture(
+      railPoint,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await drag.moveBy(const Offset(0, 40));
+    await tester.pump(const Duration(milliseconds: 60));
+    await drag.up();
+    await tester.pump();
+    expect(harness.scrubbed, isNotEmpty);
+    expect(harness.selected, hasLength(1));
+
+    await hover.removePointer();
   });
 }
