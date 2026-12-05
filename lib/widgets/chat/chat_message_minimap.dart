@@ -78,9 +78,8 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
   static const double _restHitZoneWidth = 16.0;
   static const double _activeHitZoneWidth = 28.0;
 
-  /// Visible ticks start here so the rail is not flush with the chat pane
-  /// edge, while the longest resting tick still ends inside the 16px gutter.
-  static const double _tickOriginX = 6.0;
+  /// Ticks start on the chat pane's left edge.
+  static const double _tickOriginX = 0.0;
   static const double _olderHintHeight = 14.0;
   static const double _newerHintHeight = 14.0;
 
@@ -1053,9 +1052,9 @@ class ChatMinimapPainter extends CustomPainter {
   }
 
   _TickStyle _styleFor(ChatNavEntry entry, bool isActive) {
-    // Resting widths stay inside the 16px gutter when drawn at tickOriginX 6
-    // (6 + 8 = 14). Hover peaks may extend through the track; the hit zone
-    // grows to cover them only while the pointer is on the rail.
+    // Resting ticks stay inside the 16px gutter (origin 0, longest width 8).
+    // Hover peaks may extend through the track; the hit zone grows to cover
+    // them only while the pointer is on the rail.
     if (isActive) {
       return const _TickStyle(
         width: 8,
