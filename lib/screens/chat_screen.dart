@@ -4389,7 +4389,7 @@ class _ChatScreenState extends State<ChatScreen>
     final hasLeading = hasCustomLeading ||
         (!widget.embedded && Navigator.of(context).canPop());
     // 桌面中栏和聊天区之间原先有 12px 空隙。收掉后导航条和输入框贴到分隔线，
-    // 标题和气泡补回 12px，屏幕上的位置不变。
+    // 标题补回 12px。气泡左右都用列表默认的 16px。
     final paneInset = isDesktop && widget.embedded ? 12.0 : 0.0;
     Widget inset(Widget child) {
       if (paneInset == 0) return child;
@@ -4721,7 +4721,6 @@ class _ChatScreenState extends State<ChatScreen>
                                   streamingScrollAnchor: _streamingScrollAnchor,
                                   scrollOffsetController:
                                       _scrollOffsetController,
-                                  leftPadding: 16 + paneInset,
                                   navIndex: navIndex,
                                 ),
                             ),
