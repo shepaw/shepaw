@@ -4268,8 +4268,9 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   /// 单聊 / 群聊顶栏统一的「当前讨论转化」菜单：转玉简 + 沉淀为指令。
-  /// 两项针对的都是当前会话消息流，不再强迫用户先滑开会话抽屉再滑到底部。
-  Widget _buildDistillMenuButton(AppLocalizations l10n) {
+  /// 两项文案句式对称（都是「将当前讨论…」），也不与单条消息「存为指令」
+  /// 混淆；不再强迫用户先滑开会话抽屉再滑到底部。
+  Widget _buildDiscussionToolsButton(AppLocalizations l10n) {
     return PopupMenuButton<String>(
       key: const Key('chat_discussion_actions_menu'),
       tooltip: l10n.chat_discussionTools,
@@ -4299,7 +4300,7 @@ class _ChatScreenState extends State<ChatScreen>
             children: [
               const Icon(Icons.playlist_add_check_outlined, size: 18),
               const SizedBox(width: 8),
-              Text(l10n.instructionSet_distill),
+              Text(l10n.chat_distillDiscussion),
             ],
           ),
         ),
@@ -4432,7 +4433,7 @@ class _ChatScreenState extends State<ChatScreen>
         // （未读信息在面板列表本身可见）。窗口缩到非桌面布局时面板
         // 不渲染，按钮要回来，否则没有入口打开抽屉。
         actions: [
-          _buildDistillMenuButton(l10n),
+          _buildDiscussionToolsButton(l10n),
           if (!_showPinnedPanel) _buildChatMoreButton(l10n),
         ],
       ),

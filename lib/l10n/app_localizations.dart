@@ -4052,6 +4052,12 @@ abstract class AppLocalizations {
   /// **'当前讨论转化'**
   String get chat_discussionTools;
 
+  /// No description provided for @chat_distillDiscussion.
+  ///
+  /// In zh, this message translates to:
+  /// **'将当前讨论沉淀为指令'**
+  String get chat_distillDiscussion;
+
   /// No description provided for @chat_clearSessionTitle.
   ///
   /// In zh, this message translates to:

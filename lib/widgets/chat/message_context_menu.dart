@@ -339,10 +339,14 @@ class _MessageFloatingMenuOverlayState
   static const _menuBg = Color(0xFF4C4C4C);
   static const _arrowSize = 8.0;
   static const _gap = 10.0;
+  // 默认尺寸；系统大字号时由 _labelLineHeight 反推更大的值（见 build）。
   static const _menuBarHeight = 42.0;
   static const _verticalItemHeight = 44.0;
   static const _backHeaderHeight = 38.0;
   static const _groupDividerHeight = 1.0;
+  // 横排按钮上下留白沿用旧的 vertical: 11；竖排项与返回栏给 12 的余量。
+  static const _horizontalBarPadding = 22.0;
+  static const _verticalItemPadding = 12.0;
 
   Rect _effectiveAnchor(double screenHeight, EdgeInsets padding) {
     final usableHeight =
@@ -379,6 +383,23 @@ class _MessageFloatingMenuOverlayState
         ),
     ];
 
+    // 宽度已经按 MediaQuery.textScaler 测了，高度不能还是硬编码：系统字号
+    // 放大后 14px 文案的行高会超过 42 / 44，SizedBox 的紧约束就会让横排
+    // 按钮 / 二级项垂直溢出。用实际行高（含中文 fallback 字体 metrics）反推
+    // 各段高度，并保证 barHeight 与子项渲染高度严格一致。
+    final labelHeight = _labelLineHeight(context, <String>[
+      ...primary.map((action) => action.label),
+      for (final group in groups)
+        for (final action in group) action.label,
+      widget.backLabel,
+    ]);
+    final itemHeight =
+        math.max(_verticalItemHeight, labelHeight + _verticalItemPadding);
+    final backHeaderHeight =
+        math.max(_backHeaderHeight, labelHeight + _verticalItemPadding);
+    final horizontalBarHeight =
+        math.max(_menuBarHeight, labelHeight + _horizontalBarPadding);
+
     late final double menuWidth;
     late final double barHeight;
     late final bool vertical;
@@ -393,8 +414,8 @@ class _MessageFloatingMenuOverlayState
       );
       // 高度必须和 _buildSecondaryMenu 实际渲染的子项严格一致，
       // 否则 SizedBox 的紧约束会让 Column 溢出。
-      barHeight = _backHeaderHeight +
-          items.length * _verticalItemHeight +
+      barHeight = backHeaderHeight +
+          items.length * itemHeight +
           math.max(0, groups.length - 1) * _groupDividerHeight;
     } else {
       final horizontalWidth = _estimateMenuWidth(context, primary) + 8;
@@ -404,7 +425,7 @@ class _MessageFloatingMenuOverlayState
               .clamp(140.0, maxMenuWidth)
           : horizontalWidth;
       barHeight =
-          vertical ? primary.length * _verticalItemHeight : _menuBarHeight;
+          vertical ? primary.length * itemHeight : horizontalBarHeight;
     }
 
     final effectiveAnchor = _effectiveAnchor(screenSize.height, padding);
@@ -475,10 +496,10 @@ class _MessageFloatingMenuOverlayState
         borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
         child: secondary
-            ? _buildSecondaryMenu(groups)
+            ? _buildSecondaryMenu(groups, itemHeight, backHeaderHeight)
             : vertical
-                ? _buildVerticalMenu(primary)
-                : _buildMenuContent(primary),
+                ? _buildVerticalMenu(primary, itemHeight)
+                : _buildMenuContent(primary, barHeight),
       ),
     );
 
@@ -528,13 +549,17 @@ class _MessageFloatingMenuOverlayState
     );
   }
 
-  Widget _buildSecondaryMenu(List<List<MessageMenuAction>> groups) {
+  Widget _buildSecondaryMenu(
+    List<List<MessageMenuAction>> groups,
+    double itemHeight,
+    double backHeaderHeight,
+  ) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SizedBox(
-          height: _backHeaderHeight,
+          height: backHeaderHeight,
           child: DecoratedBox(
             decoration: const BoxDecoration(
               border: Border(
@@ -551,11 +576,15 @@ class _MessageFloatingMenuOverlayState
                     const Icon(Icons.chevron_left,
                         size: 18, color: Colors.white70),
                     const SizedBox(width: 4),
-                    Text(
-                      widget.backLabel,
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 13,
+                    Flexible(
+                      child: Text(
+                        widget.backLabel,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 13,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                   ],
@@ -572,7 +601,8 @@ class _MessageFloatingMenuOverlayState
               color: Colors.white24,
             ),
           for (final action in groups[i])
-            _MenuActionButton(action: action, expanded: true),
+            _MenuActionButton(
+                action: action, expanded: true, itemHeight: itemHeight),
         ],
       ],
     );
@@ -601,31 +631,59 @@ double _estimateMenuWidth(
   return width;
 }
 
-Widget _buildMenuContent(List<MessageMenuAction> actions) {
-  return IntrinsicHeight(
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (var i = 0; i < actions.length; i++) ...[
-          if (i > 0)
-            Container(
-              width: 0.5,
-              margin: const EdgeInsets.symmetric(vertical: 10),
-              color: Colors.white24,
-            ),
-          _MenuActionButton(action: actions[i]),
-        ],
+/// 同一 fontSize 下文案行高由字体 metrics + [MediaQuery.textScalerOf] 决定。
+/// 用真实文案测一遍比 fontSize * 系数猜得准（中文会走 fallback 字体），
+/// 菜单各段高度都跟着它长，大字号无障碍设置下才不会垂直溢出。
+double _labelLineHeight(BuildContext context, Iterable<String> labels) {
+  const style = TextStyle(fontSize: 14);
+  final textScaler = MediaQuery.textScalerOf(context);
+  final direction = Directionality.of(context);
+  var height = 0.0;
+  for (final label in labels) {
+    final painter = TextPainter(
+      text: TextSpan(text: label, style: style),
+      textDirection: direction,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    height = math.max(height, painter.height);
+  }
+  return height;
+}
+
+Widget _buildMenuContent(
+  List<MessageMenuAction> actions,
+  double barHeight,
+) {
+  // 横排按钮直接占满整条横栏：不再靠 vertical: 11 的 Padding 撑高度，
+  // 大字号下也不会超出 SizedBox(height: barHeight) 的紧约束。
+  return Row(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      for (var i = 0; i < actions.length; i++) ...[
+        if (i > 0)
+          Container(
+            width: 0.5,
+            margin: const EdgeInsets.symmetric(vertical: 10),
+            color: Colors.white24,
+          ),
+        _MenuActionButton(action: actions[i], itemHeight: barHeight),
       ],
-    ),
+    ],
   );
 }
 
-Widget _buildVerticalMenu(List<MessageMenuAction> actions) {
+Widget _buildVerticalMenu(
+  List<MessageMenuAction> actions,
+  double itemHeight,
+) {
   return Column(
     mainAxisSize: MainAxisSize.min,
     children: [
       for (final action in actions)
-        _MenuActionButton(action: action, expanded: true),
+        _MenuActionButton(
+            action: action, expanded: true, itemHeight: itemHeight),
     ],
   );
 }
@@ -653,8 +711,12 @@ class _MenuActionButton extends StatelessWidget {
   final MessageMenuAction action;
   final bool expanded;
 
+  /// 已按系统字号放大后的行高：横排用横栏整高，竖排 / 二级用固定项高。
+  final double itemHeight;
+
   const _MenuActionButton({
     required this.action,
+    required this.itemHeight,
     this.expanded = false,
   });
 
@@ -677,19 +739,17 @@ class _MenuActionButton extends StatelessWidget {
       onTap: action.onTap,
       splashColor: Colors.white24,
       highlightColor: Colors.white10,
-      child: expanded
-          ? SizedBox(
-              height: _MessageFloatingMenuOverlayState._verticalItemHeight,
-              width: double.infinity,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Align(alignment: Alignment.centerLeft, child: label),
-              ),
-            )
-          : Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-              child: label,
-            ),
+      child: SizedBox(
+        height: itemHeight,
+        width: expanded ? double.infinity : null,
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: expanded ? 16 : 12),
+          child: Align(
+            alignment: expanded ? Alignment.centerLeft : Alignment.center,
+            child: label,
+          ),
+        ),
+      ),
     );
   }
 }

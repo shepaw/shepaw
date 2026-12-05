@@ -245,7 +245,7 @@
 
 - [ ] 移动端长文本 AI 回复（超过 2 屏）：在中间段落长按，菜单出现在手指附近；轻点文字直接取消；上下滑动列表自动取消；按系统返回键先关菜单不退页面。
 - [ ] 移动端划选局部文字：拖动蓝点手柄调整范围时菜单不关闭；点「更多 → 存为指令」编辑器预填的是所选片段。
-- [ ] 桌面端右键与长按：一级菜单单行清爽，按 `Esc` 立即关闭；顶栏「当前讨论转化」菜单可直接点「沉淀为指令」。
+- [ ] 桌面端右键与长按：一级菜单单行清爽，按 `Esc` 立即关闭；顶栏「当前讨论转化」菜单可直接点「将当前讨论沉淀为指令」。
 - [ ] 排障验证：长按任意消息 → 更多 → 「复制诊断信息」与「打包日志并分享」均携带正确的 `channel_id / message_id / trace_id`。
 
 ---
@@ -277,8 +277,10 @@
      流式半截文本；`closeMenu` 改为先摘浮层再执行回调，避免重复 `remove()`。
    - 二级分组先过滤空组，让 `barHeight` 与实际渲染的分隔线数量严格一致。
 4. **英文文案消歧**：`chat_saveAsInstruction` 英文定为 `"Save message as instruction"`，
-   与顶栏会话级 `instructionSet_distill`（`"Save as instruction"`）不同名；中文
-   为「存为指令」vs「沉淀为指令」，单条 / 会话两种语义不再混淆。
+   与顶栏会话级 `chat_distillDiscussion`（`"Distill discussion to instruction"`）
+   不同名；中文为「存为指令」vs「将当前讨论沉淀为指令」，单条 / 会话两种语义
+   不再混淆。会话级文案与 `quickCreateConvertDiscussion`（「将当前讨论转为玉简」）
+   句式对称，见 §六.8。
 5. **方案 3 被 main 基线漂移接管（重要）**：本方案写于 `ddb20251`，实现期间 main
    被 `df92980b`「会话抽屉重构为横向来源胶囊 + 操作入口归位」推进。该提交：
    - 废弃了 `ChatMoreDrawer.footerActions`（仅留兼容参数、不再传入），操作入口改到
@@ -293,6 +295,8 @@
    **撤回本方案 3 的 `chat_screen.dart` 改动**（该文件与 main 完全一致）、删除
    `chat_distillDiscussion` 词条与 `chat_screen_distill_entry_test.dart`；方案 3 的
    剩余目标「消除单条存指令与会话沉淀的命名歧义」由 §六.4 的单条改名达成。
+   （后续复审又把 `chat_distillDiscussion` 作为顶栏第二项文案恢复，见 §六.8；
+   迁移抽屉入口的部分仍然撤回。）
 6. **已知基线失败**（与本次改动无关，在 pristine `main` 上同样复现）：
    `jade_slip_flow_dispatch_test.dart` / `jade_slip_handoff_test.dart` 的
    「修改」断言，与 `instruction_set_screen_test.dart` 的
@@ -300,12 +304,10 @@
    本轮按约定只跑改动模块用例，不修别人的陈旧用例。
 7. **已知边界（不阻塞合入，需真机确认）**：
    - `PopScope(canPop:false)` 会让 `ModalRoute.popGestureEnabled` 变 false，
-     菜单打开期间 iOS 侧滑返回手势被禁用；Android 返回键、气泡内轻点、Esc
-     等其它关闭途径均可用。要恢复 iOS 侧滑需把拦截上移到 `ChatScreen` 单点，
-     属另一次改动。
-   - 选区手柄若被 `SelectionOverlay` 画在 `anchorRect.inflate(28)` 之外，
-     按下手柄的第一帧可能被判成「气泡外」而收起菜单；取决于手柄几何，
-     widget test 无法覆盖，留真机确认。
+     菜单打开期间 iOS 侧滑返回手势被禁用；滚动只收浮层后的「选区态」同样
+     `canPop:false`，没有可见菜单时侧滑也无效，手感需真机重点体验。要恢复
+     iOS 侧滑需把拦截上移到 `ChatScreen` 单点，属另一次改动；Android 返回键、
+     气泡内轻点、Esc 等其它关闭途径均可用。
    - 流式消息持续重建时，动作闭包已改为取点击时的 `Message`；一级条目的
      可见性（回复 / 查看 Trace）仍按菜单打开那一刻决定。
    - 「轻点」阈值取 6px（不是 `kTouchSlop` 18px），因为选区手柄微调常只有
@@ -314,3 +316,18 @@
    - 浮层边界在首帧 post-frame 回调里回报；若用户在那一帧之前就完成一次
      气泡内轻点，down 会被忽略、up 无 pending，需要再点一次。真机几乎不可
      能命中，且不影响其它取消途径。
+8. **复审修复（第 3 轮，P1/P2 + 文案对齐）**：
+   - 系统大字号：横排 / 竖排 / 二级返回栏高度按 `_labelLineHeight`（实测量
+     包含 `MediaQuery.textScaler` 与中文 fallback 字体 metrics）反推，横排按钮
+     改为 `Align` 居中、占满横栏，不再用固定 `vertical: 11` 撑高度；返回栏
+     文案补 `Flexible` + `ellipsis`。
+   - `deactivate()` 补清 `_menuClosing` / `_graceCheckPending` /
+     `_visibilityCheckPending` / `_lastTriggerPosition` 并 bump
+     `_graceGeneration`，停用即回到干净初始态。
+   - 气泡免关区从四边 `inflate(28)` 改成左右 / 顶部 28、底部 48
+     （`_dismissGuardRect`），给末行文字下方的选区水滴手柄留落点；widget
+     test 覆盖「底边外 36px 起手拖手柄不误关菜单」。
+   - 顶栏 ✨ 两项菜单保留（`_buildDiscussionToolsButton`），第二项改用恢复的
+     `chat_distillDiscussion`（中「将当前讨论沉淀为指令」/ 英
+     `"Distill discussion to instruction"`），与 `quickCreateConvertDiscussion`
+     句式对称；`instructionSet_distill` 留给指令集内置项，不再承担会话级文案。

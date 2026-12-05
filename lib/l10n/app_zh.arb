@@ -1179,6 +1179,7 @@
   "chat_pinPanel": "固定面板",
   "chat_unpinPanel": "取消固定",
   "chat_discussionTools": "当前讨论转化",
+  "chat_distillDiscussion": "将当前讨论沉淀为指令",
   "chat_clearSessionTitle": "清除会话历史",
   "chat_clearSessionContent": "这将删除当前会话的所有消息并重置远端 Agent 连接，此操作不可撤销。",
   "chat_clearSessionGroupContent": "这将删除当前会话的所有消息并重置所有 Agent 连接，此操作不可撤销。",

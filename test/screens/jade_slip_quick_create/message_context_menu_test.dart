@@ -15,6 +15,7 @@ void main() {
 
   Widget app(WidgetTester tester, {
     required JadeSlipConvertRequest onConvert,
+    TextScaler? textScaler,
     SelectedContent? selected,
     SelectedContent? Function()? getSelected,
     VoidCallback? onDismiss,
@@ -40,7 +41,7 @@ void main() {
         'pouch_uri_scoped': 'pouch://p/b.pdf',
       },
     );
-    return MaterialApp(
+    final materialApp = MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       locale: const Locale('zh'),
@@ -71,6 +72,14 @@ void main() {
         }),
       ),
     );
+    if (textScaler == null) return materialApp;
+    // 覆在 MaterialApp 外面，rootOverlay 的浮层也读到这个 textScaler。
+    return Builder(
+      builder: (context) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: textScaler),
+        child: materialApp,
+      ),
+    );
   }
 
   Future<void> openMenu(WidgetTester tester) async {
@@ -79,11 +88,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   }
 
-  test('单条「存为指令」与会话级「沉淀为指令」中英文都不同名', () {
+  test('单条「存为指令」与会话级「将当前讨论沉淀为指令」中英文都不同名', () {
     final en = lookupAppLocalizations(const Locale('en'));
-    expect(zh.chat_saveAsInstruction, isNot(zh.instructionSet_distill));
-    expect(en.chat_saveAsInstruction, isNot(en.instructionSet_distill),
+    expect(zh.chat_saveAsInstruction, isNot(zh.chat_distillDiscussion));
+    expect(en.chat_saveAsInstruction, isNot(en.chat_distillDiscussion),
         reason: '英文若都叫 "Save as instruction"，单条/会话两种语义又会混淆');
+    expect(zh.chat_distillDiscussion, startsWith('将当前讨论'));
+    expect(zh.quickCreateConvertDiscussion, startsWith('将当前讨论'),
+        reason: '顶栏两项句式要对称');
   });
 
   testWidgets('菜单显示「转为玉简」并优先带选区文字、附件和 channelId',
@@ -283,6 +295,89 @@ void main() {
     expect(rect.top, greaterThan(150),
         reason: '有触点时不应被 clamp 到屏幕最顶（4px）');
     expect(rect.top, lessThan(300), reason: '菜单应落在触点 (200,300) 附近');
+  });
+
+  group('系统大字号', () {
+    /// 一级横排 4 项 + 二级 4 项，覆盖横条 / 竖排 / 返回栏三种高度。
+    Widget scaledMenu(WidgetTester tester) => app(
+          tester,
+          textScaler: const TextScaler.linear(2.0),
+          isGroupMode: true,
+          onViewTrace: () {},
+          onDistillInstruction: (_) {},
+          onConvert: (_) {},
+        );
+
+    testWidgets('横排菜单按文案行高增高，按钮不再垂直溢出', (tester) async {
+      await tester.pumpWidget(scaledMenu(tester));
+      await openMenu(tester);
+
+      // 默认字号是 42 横条 + 8 箭头 = 50；大字号下横条必须跟着长高。
+      expect(tester.getSize(menuFinder).height, greaterThan(50));
+      expect(tester.takeException(), isNull,
+          reason: '旧的 42 固定高度 + vertical: 11 会 RenderFlex 垂直溢出');
+      final panel = tester.getRect(menuFinder);
+      for (final label in <String>[
+        zh.common_copy,
+        zh.common_reply,
+        qc(zh, 'convertToSlip'),
+        zh.common_more,
+      ]) {
+        final rect = tester.getRect(find.text(label));
+        expect(rect.top, greaterThanOrEqualTo(panel.top));
+        expect(rect.bottom, lessThanOrEqualTo(panel.bottom));
+      }
+
+      await tester.tap(find.text(qc(zh, 'convertToSlip')));
+      await tester.pump();
+      expect(menuFinder, findsNothing, reason: '放大后按钮仍要能点');
+    });
+
+    testWidgets('二级面板项高 / 返回栏与 barHeight 一致', (tester) async {
+      await tester.pumpWidget(scaledMenu(tester));
+      await openMenu(tester);
+      final primaryHeight = tester.getSize(menuFinder).height;
+      await tester.tap(find.text(zh.common_more));
+      await tester.pump();
+
+      expect(
+          tester.getSize(menuFinder).height, greaterThan(primaryHeight + 100));
+      expect(tester.takeException(), isNull);
+      final panel = tester.getRect(menuFinder);
+      for (final label in <String>[
+        zh.common_back,
+        zh.chat_saveAsInstruction,
+        zh.chat_viewTrace,
+        zh.chat_copyDiagnostics,
+        zh.settings_diagBundle,
+      ]) {
+        final rect = tester.getRect(find.text(label));
+        expect(rect.top, greaterThanOrEqualTo(panel.top), reason: '$label 溢出');
+        expect(rect.bottom, lessThanOrEqualTo(panel.bottom),
+            reason: '$label 溢出');
+      }
+    });
+
+    testWidgets('窄屏大字号降级竖排时也不溢出', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(scaledMenu(tester));
+      await openMenu(tester);
+
+      // 横排宽度超过 390-24 时降级为 4×itemHeight 的竖排。
+      expect(tester.getSize(menuFinder).height, greaterThan(150));
+      expect(tester.takeException(), isNull);
+      final panel = tester.getRect(menuFinder);
+      for (final label in <String>[
+        zh.common_copy,
+        zh.common_more,
+      ]) {
+        final rect = tester.getRect(find.text(label));
+        expect(rect.top, greaterThanOrEqualTo(panel.top));
+        expect(rect.bottom, lessThanOrEqualTo(panel.bottom));
+      }
+    });
   });
 
   testWidgets('超大气泡无触点时沿用整块锚点（仍安全 clamp 在屏幕内）',

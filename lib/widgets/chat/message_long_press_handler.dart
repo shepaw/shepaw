@@ -107,6 +107,12 @@ class _MessageLongPressHandlerState extends State<MessageLongPressHandler> {
   /// kTouchSlop(18) 会把微调误判成轻点、把选区一起清掉。
   static const _tapSlop = 6.0;
 
+  /// 「气泡内免关区」的边距。Material / Cupertino 的选区水滴手柄画在末行
+  /// 文字下方，点击中心常落在气泡底边外 28–40px；菜单打开态下气泡外的
+  /// PointerDown 会立刻收起，所以底部多留一截给「全选后直接拖底端手柄」。
+  static const _guardMargin = 28.0;
+  static const _guardBottomMargin = 48.0;
+
   ScrollPosition? _menuScrollPosition;
   double? _menuScrollOrigin;
 
@@ -177,6 +183,9 @@ class _MessageLongPressHandlerState extends State<MessageLongPressHandler> {
     // early key handler 是挂在单例上的，必须在这里清掉；重新 activate 时
     // 也不该带着旧的选区态复活。
     _menuEpoch++;
+    // 作废所有在途 postFrame 链：deactivate 期间 State 仍 mounted，回调会照常
+    // 跑，不能让它们带着旧代次/旧 pending 标记影响重新 activate 后的新状态。
+    _graceGeneration++;
     _removeGlobalDismissRoute();
     _stopScrollWatch();
     _removeMenuOverlay();
@@ -188,8 +197,14 @@ class _MessageLongPressHandlerState extends State<MessageLongPressHandler> {
     _textSelectionEnabled = false;
     _hasLiveSelection = false;
     _selectionGrace = false;
+    _graceCheckPending = false;
+    _visibilityCheckPending = false;
+    // onWillClose → onDismiss 窗口内被停用并复活时，不清这个标记会让
+    // 后续 didChangeDependencies 一直跳过 _startScrollWatch()。
+    _menuClosing = false;
     _selectedContent = null;
     _menuPanelRect = null;
+    _lastTriggerPosition = null;
     _pendingTapDown.clear();
     _pendingTapDrag.clear();
     super.deactivate();
@@ -484,7 +499,7 @@ class _MessageLongPressHandlerState extends State<MessageLongPressHandler> {
       final onMenu =
           panelRect != null && panelRect.inflate(12).contains(event.position);
       final onMessage =
-          _anchorRect()?.inflate(28).contains(event.position) ?? false;
+          _dismissGuardRect()?.contains(event.position) ?? false;
       _forgetTap(event.pointer);
       if (onMenu) return; // 交给菜单自己的按钮处理
       if (!onMessage) {
@@ -528,6 +543,20 @@ class _MessageLongPressHandlerState extends State<MessageLongPressHandler> {
     if (event is PointerCancelEvent) {
       _forgetTap(event.pointer);
     }
+  }
+
+  /// 气泡矩形 + 手柄保护区：左右 / 顶部维持 28，底部放宽到 48（见
+  /// [_guardBottomMargin]）。只用于「菜单打开时气泡外按下立即收起」的判定，
+  /// 选区态的轻点/拖拽分账仍照常走 pendingTap 记录。
+  Rect? _dismissGuardRect() {
+    final rect = _anchorRect();
+    if (rect == null) return null;
+    return Rect.fromLTRB(
+      rect.left - _guardMargin,
+      rect.top - _guardMargin,
+      rect.right + _guardMargin,
+      rect.bottom + _guardBottomMargin,
+    );
   }
 
   Rect? _anchorRect() {

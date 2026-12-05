@@ -2146,6 +2146,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chat_discussionTools => '当前讨论转化';
 
   @override
+  String get chat_distillDiscussion => '将当前讨论沉淀为指令';
+
+  @override
   String get chat_clearSessionTitle => '清除会话历史';
 
   @override

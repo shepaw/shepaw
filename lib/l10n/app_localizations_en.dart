@@ -2231,6 +2231,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chat_discussionTools => 'Discussion actions';
 
   @override
+  String get chat_distillDiscussion => 'Distill discussion to instruction';
+
+  @override
   String get chat_clearSessionTitle => 'Clear Session History';
 
   @override

@@ -341,6 +341,26 @@ void main() {
     expect(find.byType(SelectionArea), findsNothing);
   });
 
+  testWidgets('dragging the bottom selection handle below the bubble keeps menu',
+      (tester) async {
+    await pumpBubble(tester, textMessage('m6b', 'hello bottom handle bubble'));
+    await openMenu(tester);
+
+    // 气泡是 400x160；底边外 36px 是水滴手柄的常见点击中心，且落在浮层
+    // 水平范围之外，不会被误判成「点在菜单上」。
+    const handle = Offset(40, 196);
+    expect(tester.getRect(menuFinder).inflate(12).contains(handle), isFalse);
+    final gesture = await tester.startGesture(handle);
+    await gesture.moveBy(const Offset(0, 20));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    expect(menuFinder, findsOneWidget,
+        reason: '底部手柄落点仍在免关区内，按下首帧不能立刻收起菜单');
+    expect(find.byType(SelectionArea), findsOneWidget);
+  });
+
   testWidgets('scrolling dismisses only the menu and keeps the selection',
       (tester) async {
     final controller = ScrollController();

@@ -890,6 +890,7 @@
   "chat_pinPanel": "Pin Panel",
   "chat_unpinPanel": "Unpin Panel",
   "chat_discussionTools": "Discussion actions",
+  "chat_distillDiscussion": "Distill discussion to instruction",
   "chat_clearSessionTitle": "Clear Session History",
   "chat_clearSessionContent": "This will delete all messages in the current session and reset the remote agent connection. This action cannot be undone.",
   "chat_clearSessionGroupContent": "This will delete all messages in the current session and reset all agent connections. This action cannot be undone.",

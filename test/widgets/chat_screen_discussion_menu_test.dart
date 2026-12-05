@@ -8,7 +8,8 @@ import 'package:shepaw/services/local_database_service.dart';
 
 import '../storage/test_harness.dart';
 
-/// 聊天页顶栏的「当前讨论转化」菜单：转玉简 + 沉淀指令同处一个菜单。
+/// 聊天页顶栏的「当前讨论转化」菜单：转玉简 + 沉淀指令同处一个菜单，
+/// 两项文案句式对称，都不与单条消息「存为指令」混淆。
 /// 真机链路复现用真实 ChatScreen + ffi 内存库，与侧滑用例同一套脚手架。
 void main() {
   setUpAll(() async {
@@ -58,7 +59,10 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('将当前讨论转为玉简'), findsOneWidget);
-    expect(find.text('沉淀为指令'), findsOneWidget);
+    final zh = lookupAppLocalizations(const Locale('zh'));
+    expect(find.text(zh.quickCreateConvertDiscussion), findsOneWidget);
+    expect(find.text(zh.chat_distillDiscussion), findsOneWidget);
+    expect(zh.chat_distillDiscussion, startsWith('将当前讨论'),
+        reason: '顶栏两项句式要对称，别一长一短');
   });
 }
