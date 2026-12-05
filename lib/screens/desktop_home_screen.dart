@@ -812,7 +812,9 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
             offstage: !_hasMiddleColumn,
             child: SizedBox(
               width: _leftPanelWidth,
-              child: IndexedStack(
+              child: Stack(
+                children: [
+                  IndexedStack(
                 index: _middleColumnIndex,
                 sizing: StackFit.expand,
                 children: [
@@ -859,35 +861,36 @@ class _DesktopHomeScreenState extends State<DesktopHomeScreen> {
                   ),
                 ],
               ),
-            ),
-          ),
-
-          // Resizable divider
-          Offstage(
-            offstage: !_hasMiddleColumn,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onHorizontalDragUpdate: (details) {
-                setState(() {
-                  _leftPanelWidth = (_leftPanelWidth + details.delta.dx)
-                      .clamp(_minLeftPanelWidth, _maxLeftPanelWidth);
-                });
-              },
-              child: MouseRegion(
-                cursor: SystemMouseCursors.resizeColumn,
-                child: SizedBox(
-                  width: 12,
-                  // 线贴住列表右缘，滚动条才不会和分隔线之间留一道缝。
-                  // 热区仍保留 12 宽，向右侧内容里延伸。
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Container(
-                      width: 1,
-                      color:
-                          Theme.of(context).colorScheme.surfaceContainerHighest,
+                  // 分隔线贴住列表右缘。拖动手柄留在列表内侧，不再向聊天区
+                  // 占 12px，导航条才能贴到这条线上。
+                  Positioned(
+                    top: 0,
+                    bottom: 0,
+                    right: 0,
+                    width: 12,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onHorizontalDragUpdate: (details) {
+                        setState(() {
+                          _leftPanelWidth = (_leftPanelWidth + details.delta.dx)
+                              .clamp(_minLeftPanelWidth, _maxLeftPanelWidth);
+                        });
+                      },
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.resizeColumn,
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: Container(
+                            width: 1,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHighest,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
-                ),
+                ],
               ),
             ),
           ),
