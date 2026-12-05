@@ -187,8 +187,8 @@ void main() {
     final hotZoneRect = tester.getRect(find.byKey(_hotZoneKey));
     expect(hotZoneRect.left, 0);
     expect(hotZoneRect.right, 16);
-    // Ticks are inset from the pane edge and still end inside this gutter.
-    expect(_painter(tester).tickOriginX, 6);
+    // Ticks start on the pane edge and still end inside this gutter.
+    expect(_painter(tester).tickOriginX, 0);
 
     final center = _pointForEntry(tester, 2);
     // At rest, x=22 belongs to the message bubble area and must not be
@@ -229,7 +229,7 @@ void main() {
       greaterThanOrEqualTo(expandedRect.right),
     );
 
-    // x=22 sits on the hover peak (ticks start at x=6 and peak near x=28).
+    // x=22 sits on the hover peak (ticks start at the left edge).
     await tester.tapAt(Offset(expandedRect.left + 22, center.dy));
     await tester.pump();
 
