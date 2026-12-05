@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show SelectedContent;
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import '../../models/message.dart';
 import '../../services/group/group_task_status.dart';
@@ -46,14 +47,37 @@ String resolveMessageCopyText(
   return GroupTaskStatusParser.strip(fullContent);
 }
 
+/// 浮层的一次性摘除句柄。
+///
+/// [OverlayEntry.mounted] 看的是浮层 widget 是否已在树上，插入后到首帧构建
+/// 之间为 false、remove() 之后又仍有一帧为 true，两个方向都不能作为
+/// 「是否已摘除」的判据。菜单动作与宿主的滚动收起可能摘同一个浮层，这里
+/// 用一次性标记保证幂等、且与调用顺序无关。
+class MessageMenuHandle {
+  MessageMenuHandle(this._entry);
+
+  OverlayEntry? _entry;
+
+  bool get mounted => _entry != null;
+
+  /// 摘除浮层；返回本次调用是否真的摘掉了（重复调用返回 false）。
+  bool remove() {
+    final entry = _entry;
+    if (entry == null) return false;
+    _entry = null;
+    entry.remove();
+    return true;
+  }
+}
+
 /// Shows a WeChat-style floating context menu anchored to [anchorRect].
 ///
 /// 一级横排只放高频操作；排障与单条存指令收在「更多」二级面板里，切换时
 /// 浮层不销毁，选区不会丢失。[anchorTapPosition] 是长按/右键的触点，气泡
 /// 过大时改用它就近锚定，避免菜单被 clamp 到屏幕最顶/最底。
 ///
-/// Returns the [OverlayEntry] so the caller can dismiss it.
-OverlayEntry showMessageContextMenu(
+/// Returns a [MessageMenuHandle] so the caller can dismiss it.
+MessageMenuHandle showMessageContextMenu(
   BuildContext context, {
   required Message message,
   required Rect anchorRect,
@@ -64,6 +88,11 @@ OverlayEntry showMessageContextMenu(
   VoidCallback? onViewTrace,
   void Function(String content)? onDistillInstruction,
   VoidCallback? onDismiss,
+
+  /// 在摘浮层之前通知宿主。宿主的滚动监听必须此刻就停：afterClose 里引用
+  /// 回复 / 打开编辑器可能同步移动消息列表，浮层若被滚动监听再摘一次，
+  /// 幂等句柄之外还会多走一次收起分支。
+  VoidCallback? onWillClose,
   void Function(Rect panelRect)? onPanelBoundsChanged,
   SelectedContent? Function()? getSelectedContent,
   JadeSlipConvertRequest? onConvertToJadeSlip,
@@ -76,18 +105,22 @@ OverlayEntry showMessageContextMenu(
 
   Message currentMessage() => getMessage?.call() ?? message;
 
-  OverlayEntry? menuEntry;
+  late final MessageMenuHandle menuHandle;
 
   void closeMenu({VoidCallback? afterClose}) {
-    // 先摘浮层再执行回调：afterClose 若同步销毁宿主（pushReplacement、
-    // 切会话），宿主 dispose 已经 remove 过一次，这里不能重复 remove，
-    // 也不能在已卸载的 State 上再 setState。
-    if (menuEntry?.mounted ?? false) {
-      menuEntry!.remove();
+    // 先摘浮层：afterClose 里的同步滚动不该再让浮层被摘第二次。
+    final removed = menuHandle.remove();
+    // 浮层已被滚动 / 外部轻点摘掉时（removed=false），这是迟到的一代：
+    // 动作照常执行（用户确实点了按钮），但不再通知宿主停监听 / 收尾，
+    // 免得干扰已经开始的下一代菜单。
+    // onWillClose / afterClose 都可能抛异常（宿主副作用、导航断言），
+    // 动作与宿主状态仍要在 finally 里收尾。
+    try {
+      if (removed) onWillClose?.call();
+      afterClose?.call();
+    } finally {
+      if (removed) onDismiss?.call();
     }
-    menuEntry = null;
-    afterClose?.call();
-    onDismiss?.call();
   }
 
   void copyText() {
@@ -116,8 +149,9 @@ OverlayEntry showMessageContextMenu(
 
   void copyDiagnostics() {
     // 只带 ID 与构建号，不带聊天正文：用户把这段贴给 Agent 即可定位回合。
-    final text = DiagnosticContext.fromMessage(currentMessage(), channelId: channelId)
-        .toCopyText(DiagnosticLogService.instance.identity);
+    final text =
+        DiagnosticContext.fromMessage(currentMessage(), channelId: channelId)
+            .toCopyText(DiagnosticLogService.instance.identity);
     Clipboard.setData(ClipboardData(text: text));
     showTopToast(
       context,
@@ -130,7 +164,8 @@ OverlayEntry showMessageContextMenu(
   Future<void> packageDiagnostics() async {
     // 直接从有问题的那条消息出包，context.json 自动带上会话与消息 ID，
     // 用户不必再描述「是哪个对话」。
-    final ctx = DiagnosticContext.fromMessage(currentMessage(), channelId: channelId);
+    final ctx =
+        DiagnosticContext.fromMessage(currentMessage(), channelId: channelId);
     showTopToast(
       context,
       menuL10n.diag_bundleWorking,
@@ -226,7 +261,7 @@ OverlayEntry showMessageContextMenu(
     if (diagnosticActions.isNotEmpty) diagnosticActions,
   ];
 
-  menuEntry = OverlayEntry(
+  final entry = OverlayEntry(
     builder: (overlayContext) => _MessageFloatingMenuOverlay(
       anchorRect: anchorRect,
       anchorTapPosition: anchorTapPosition,
@@ -238,9 +273,9 @@ OverlayEntry showMessageContextMenu(
     ),
   );
 
-  final overlayState = Overlay.of(context, rootOverlay: true);
-  overlayState.insert(menuEntry!);
-  return menuEntry!;
+  menuHandle = MessageMenuHandle(entry);
+  Overlay.of(context, rootOverlay: true).insert(entry);
+  return menuHandle;
 }
 
 /// WeChat-style dark floating toolbar with a downward arrow.
@@ -284,6 +319,9 @@ class _MessageFloatingMenuOverlayState
           if (!mounted) return;
           _reportBounds(retries: retries - 1);
         });
+        // 回调本身不申请帧；面板首帧没尺寸时没有别的脏帧，重试会永远挂着，
+        // 宿主的 _menuPanelRect 就一直是 null。
+        SchedulerBinding.instance.scheduleFrame();
       }
       return;
     }
@@ -307,7 +345,8 @@ class _MessageFloatingMenuOverlayState
   static const _groupDividerHeight = 1.0;
 
   Rect _effectiveAnchor(double screenHeight, EdgeInsets padding) {
-    final usableHeight = math.max(0.0, screenHeight - padding.top - padding.bottom);
+    final usableHeight =
+        math.max(0.0, screenHeight - padding.top - padding.bottom);
     final tap = widget.anchorTapPosition;
     final oversized = widget.anchorRect.height > usableHeight * 0.45 ||
         widget.anchorRect.top < padding.top ||
@@ -364,9 +403,8 @@ class _MessageFloatingMenuOverlayState
           ? (_longestLabelWidth(context, primary) + 32)
               .clamp(140.0, maxMenuWidth)
           : horizontalWidth;
-      barHeight = vertical
-          ? primary.length * _verticalItemHeight
-          : _menuBarHeight;
+      barHeight =
+          vertical ? primary.length * _verticalItemHeight : _menuBarHeight;
     }
 
     final effectiveAnchor = _effectiveAnchor(screenSize.height, padding);
@@ -374,7 +412,8 @@ class _MessageFloatingMenuOverlayState
     var left = anchorCenterX - menuWidth / 2;
     left = left.clamp(
       horizontalMargin,
-      math.max(horizontalMargin, screenSize.width - menuWidth - horizontalMargin),
+      math.max(
+          horizontalMargin, screenSize.width - menuWidth - horizontalMargin),
     );
 
     final usableHeight =
@@ -413,8 +452,8 @@ class _MessageFloatingMenuOverlayState
     // clamp 之后按整块锚矩形的实际落位判断是否重叠；重叠时隐藏箭头，
     // 免得画出一个指向面板内部 / 面板外的错误方向。
     final panelBottom = top + panelHeight;
-    final overlapsAnchor = effectiveAnchor.bottom > top &&
-        effectiveAnchor.top < panelBottom;
+    final overlapsAnchor =
+        effectiveAnchor.bottom > top && effectiveAnchor.top < panelBottom;
     final arrowVisible = !overlapsAnchor &&
         (showAbove
             ? panelBottom <= effectiveAnchor.top
@@ -460,9 +499,8 @@ class _MessageFloatingMenuOverlayState
     final column = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: arrowOnTop
-          ? [arrowWidget, menuWidget]
-          : [menuWidget, arrowWidget],
+      children:
+          arrowOnTop ? [arrowWidget, menuWidget] : [menuWidget, arrowWidget],
     );
 
     // MediaQuery（窗口缩放 / 旋转 / 键盘）变化会让 left/top/width 重排；
@@ -510,7 +548,8 @@ class _MessageFloatingMenuOverlayState
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: Row(
                   children: [
-                    const Icon(Icons.chevron_left, size: 18, color: Colors.white70),
+                    const Icon(Icons.chevron_left,
+                        size: 18, color: Colors.white70),
                     const SizedBox(width: 4),
                     Text(
                       widget.backLabel,
