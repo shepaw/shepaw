@@ -75,7 +75,12 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
   static const Duration _previewHideDelay = Duration(milliseconds: 120);
   static const Duration _scrubThrottle = Duration(milliseconds: 50);
   static const double _hotZoneWidth = 28.0;
-  static const double _hitZoneWidth = 28.0;
+  static const double _restHitZoneWidth = 16.0;
+  static const double _activeHitZoneWidth = 28.0;
+
+  /// Visible ticks start here so the rail is not flush with the chat pane
+  /// edge, while the longest resting tick still ends inside the 16px gutter.
+  static const double _tickOriginX = 6.0;
   static const double _olderHintHeight = 14.0;
   static const double _newerHintHeight = 14.0;
 
@@ -96,6 +101,7 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
 
   String _navKey = '';
   List<ChatNavEntry> _fullEntries = const <ChatNavEntry>[];
+  Map<int, int> _entryIndexByRawDisplayIndex = const <int, int>{};
   final Map<String, int> _fullEntryIndexById = <String, int>{};
   final Map<String, int> _visibleEntryIndexById = <String, int>{};
   final Map<String, String> _previewCache = <String, String>{};
@@ -187,6 +193,7 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
       _fullEntries,
       isAtBottom: widget.isAtBottom(positions),
       reverse: widget.reverse,
+      entryIndexByRawDisplayIndex: _entryIndexByRawDisplayIndex,
     );
   }
 
@@ -203,6 +210,7 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
   void _resetForChannel() {
     _navKey = '';
     _fullEntries = <ChatNavEntry>[];
+    _entryIndexByRawDisplayIndex = const <int, int>{};
     _visibleEntries = <ChatNavEntry>[];
     _fullEntryIndexById.clear();
     _visibleEntryIndexById.clear();
@@ -265,10 +273,10 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
 
   ChatNavEntry _patchedStreamingEntry(ChatNavEntry entry, Message live) {
     final charCount = live.type == MessageType.text
-        ? chatNavDisplayContent(
+        ? chatNavDisplayCharCount(
             live,
             metadataRevision: widget.metadataRevision,
-          ).length
+          )
         : live.content.length;
     return entry.copyWith(
       sourceMessage: live,
@@ -293,6 +301,7 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
     final previousShowPreview = _showPreview;
     _navKey = index.structuralKey;
     _fullEntries = List<ChatNavEntry>.from(index.entries);
+    _entryIndexByRawDisplayIndex = index.entryIndexByRawDisplayIndex;
     _fullEntryIndexById
       ..clear()
       ..addAll(_entryIndexById(_fullEntries));
@@ -477,7 +486,7 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
               clipBehavior: Clip.none,
               children: [
                 Positioned(
-                  left: 4,
+                  left: 0,
                   top: trackTop,
                   width: _hotZoneWidth,
                   height: trackHeight,
@@ -528,51 +537,61 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
         // list gestures. Only the narrow left strip below is hit-testable.
         Positioned.fill(
           child: IgnorePointer(
-            child: ValueListenableBuilder<int>(
-              valueListenable: _paintTick,
-              builder: (context, _, __) {
-                // Streaming chunks patch _visibleEntries in place; only this
-                // painter needs the updated sourceMessage/isLongMessage state.
-                final liveEntries = _visibleEntries.isNotEmpty
-                    ? _visibleEntries
-                    : entries;
-                final livePointerIndex = _currentPointerIndex < 0
-                    ? -1.0
-                    : _currentPointerIndex
-                        .clamp(0.0, liveEntries.length - 1.0);
-                return CustomPaint(
-                  key: const Key('chat_minimap_painter'),
-                  painter: ChatMinimapPainter(
-                    entries: liveEntries,
-                    activeIndex: compression.activeIndex,
-                    pointerIndex: livePointerIndex,
-                    hoverProgress: _hoverController.value,
-                    contentTop: contentTop,
-                    pitch: pitch,
-                    trackHeight: trackHeight,
-                    showOlderDots: showOlderDots,
-                    showNewerDots: showNewerDots,
-                    olderDotsHovered: _hoveredOlderHint,
-                    isDark: isDark,
-                  ),
-                  child: const SizedBox.expand(),
-                );
-              },
+            child: RepaintBoundary(
+              child: ValueListenableBuilder<int>(
+                valueListenable: _paintTick,
+                builder: (context, _, __) {
+                  // Streaming chunks patch _visibleEntries in place; only this
+                  // painter needs the updated sourceMessage/isLongMessage state.
+                  final liveEntries = _visibleEntries.isNotEmpty
+                      ? _visibleEntries
+                      : entries;
+                  final livePointerIndex = _currentPointerIndex < 0
+                      ? -1.0
+                      : _currentPointerIndex
+                          .clamp(0.0, liveEntries.length - 1.0);
+                  return CustomPaint(
+                    key: const Key('chat_minimap_painter'),
+                    painter: ChatMinimapPainter(
+                      entries: liveEntries,
+                      activeIndex: compression.activeIndex,
+                      pointerIndex: livePointerIndex,
+                      hoverProgress: _hoverController.value,
+                      contentTop: contentTop,
+                      pitch: pitch,
+                      trackHeight: trackHeight,
+                      showOlderDots: showOlderDots,
+                      showNewerDots: showNewerDots,
+                      olderDotsHovered: _hoveredOlderHint,
+                      isDark: isDark,
+                      tickOriginX: _tickOriginX,
+                    ),
+                    child: const SizedBox.expand(),
+                  );
+                },
+              ),
             ),
           ),
         ),
+        // At rest, keep the hit zone strictly inside the default 16px list
+        // padding so bubbles and avatars at x>=16 are never blocked. Once
+        // hovering or scrubbing, expand to cover the fisheye peak.
         Positioned(
           left: 0,
           top: 0,
           bottom: 0,
-          width: _hitZoneWidth,
+          width: (_isHovering || _scrubbing || _showPreview)
+              ? _activeHitZoneWidth
+              : _restHitZoneWidth,
           child: MouseRegion(
             key: const Key('chat_minimap_hot_zone'),
             cursor: SystemMouseCursors.click,
             onEnter: (event) {
+              final wasHovering = _isHovering;
               _isHovering = true;
               _previewHideTimer?.cancel();
               _updatePointer(event.localPosition.dy);
+              if (!wasHovering && mounted) setState(() {});
             },
             onHover: (event) {
               _isHovering = true;
@@ -582,6 +601,7 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
             onExit: (_) {
               _isHovering = false;
               _schedulePreviewHide();
+              if (!_showPreview && !_scrubbing && mounted) setState(() {});
             },
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -938,6 +958,10 @@ class ChatMinimapPainter extends CustomPainter {
   final bool olderDotsHovered;
   final bool isDark;
 
+  /// Left edge of every tick. Desktop insets this so the rail sits off the
+  /// pane border; mobile keeps the ticks inside its narrower rail.
+  final double tickOriginX;
+
   const ChatMinimapPainter({
     required this.entries,
     required this.activeIndex,
@@ -950,6 +974,7 @@ class ChatMinimapPainter extends CustomPainter {
     required this.showNewerDots,
     required this.olderDotsHovered,
     required this.isDark,
+    this.tickOriginX = 2.0,
   });
 
   @override
@@ -969,7 +994,7 @@ class ChatMinimapPainter extends CustomPainter {
       final color = _colorFor(entry, isActive, effect);
       final paint = Paint()..color = color;
       final radius = Radius.circular(height / 2);
-      const x = 2.0;
+      final x = tickOriginX;
 
       if (entry.kind == ChatNavEntryKind.collapsedReplies) {
         final segmentWidth = math.max(1.0, (width - 2.0) / 2);
@@ -1020,7 +1045,7 @@ class ChatMinimapPainter extends CustomPainter {
     final paint = Paint()..color = color;
     for (var i = 0; i < 3; i++) {
       canvas.drawCircle(
-        Offset(3.0 + i * 3.0, y),
+        Offset(tickOriginX + i * 3.0, y),
         diameter / 2,
         paint,
       );
@@ -1028,27 +1053,30 @@ class ChatMinimapPainter extends CustomPainter {
   }
 
   _TickStyle _styleFor(ChatNavEntry entry, bool isActive) {
+    // Resting widths stay inside the 16px gutter when drawn at tickOriginX 6
+    // (6 + 8 = 14). Hover peaks may extend through the track; the hit zone
+    // grows to cover them only while the pointer is on the rail.
     if (isActive) {
       return const _TickStyle(
-        width: 14,
+        width: 8,
         height: 3,
-        peakWidth: 24,
+        peakWidth: 22,
         peakHeight: 3.5,
       );
     }
     if (entry.isStreaming) {
       return const _TickStyle(
-        width: 10,
+        width: 8,
         height: 2.5,
-        peakWidth: 22,
+        peakWidth: 20,
         peakHeight: 3,
       );
     }
     if (entry.kind == ChatNavEntryKind.collapsedReplies) {
       return const _TickStyle(
-        width: 8,
+        width: 6,
         height: 2,
-        peakWidth: 18,
+        peakWidth: 16,
         peakHeight: 3,
       );
     }
@@ -1062,16 +1090,16 @@ class ChatMinimapPainter extends CustomPainter {
     }
     if (entry.isMyMessage) {
       return const _TickStyle(
-        width: 10,
+        width: 8,
         height: 2.5,
-        peakWidth: 22,
+        peakWidth: 20,
         peakHeight: 3,
       );
     }
     return const _TickStyle(
-      width: 6,
+      width: 5,
       height: 2,
-      peakWidth: 18,
+      peakWidth: 16,
       peakHeight: 3,
     );
   }
@@ -1116,7 +1144,8 @@ class ChatMinimapPainter extends CustomPainter {
         oldDelegate.showOlderDots != showOlderDots ||
         oldDelegate.showNewerDots != showNewerDots ||
         oldDelegate.olderDotsHovered != olderDotsHovered ||
-        oldDelegate.isDark != isDark;
+        oldDelegate.isDark != isDark ||
+        oldDelegate.tickOriginX != tickOriginX;
   }
 }
 
@@ -1148,7 +1177,7 @@ class _PreviewLayoutDelegate extends SingleChildLayoutDelegate {
 
   @override
   Offset getPositionForChild(Size size, Size childSize) {
-    const left = 36.0;
+    const left = 32.0;
     final maxTop = math.max(8.0, size.height - childSize.height - 8.0);
     final top = (targetY - childSize.height / 2)
         .clamp(8.0, maxTop)
