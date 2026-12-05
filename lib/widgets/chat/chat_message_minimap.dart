@@ -2,6 +2,11 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show Listenable, ValueListenable;
+import 'package:flutter/gestures.dart'
+    show
+        PointerPanZoomStartEvent,
+        TapGestureRecognizer,
+        VerticalDragGestureRecognizer;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
@@ -636,6 +641,12 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
         // At rest, keep the hit zone strictly inside the default 16px list
         // padding so bubbles and avatars at x>=16 are never blocked. Once
         // hovering or scrubbing, expand to cover the fisheye peak.
+        //
+        // Hit-testing stays translucent and the drag recognizer rejects
+        // trackpad pan-zoom events (matching Flutter's Scrollbar), so mouse
+        // wheel and trackpad two-finger scrolling over the rail reach the
+        // message list behind it in the same direction as over bubbles, while
+        // clicks and pointer drags still win the arena for minimap scrubbing.
         Positioned(
           left: 0,
           top: 0,
@@ -646,6 +657,8 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
           child: MouseRegion(
             key: const Key('chat_minimap_hot_zone'),
             cursor: SystemMouseCursors.click,
+            opaque: false,
+            hitTestBehavior: HitTestBehavior.translucent,
             onEnter: (event) {
               final wasHovering = _isHovering;
               _isHovering = true;
@@ -665,13 +678,34 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
               _scheduleRailHide();
               if (!_showPreview && !_scrubbing && mounted) setState(() {});
             },
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapUp: _handleTapUp,
-              onVerticalDragStart: _handleDragStart,
-              onVerticalDragUpdate: _handleDragUpdate,
-              onVerticalDragEnd: (_) => _finishScrub(),
-              onVerticalDragCancel: _cancelScrub,
+            child: RawGestureDetector(
+              behavior: HitTestBehavior.translucent,
+              gestures: <Type, GestureRecognizerFactory>{
+                TapGestureRecognizer:
+                    GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                  () => TapGestureRecognizer(debugOwner: this),
+                  (TapGestureRecognizer instance) {
+                    instance
+                      ..onTapUp = _handleTapUp
+                      ..gestureSettings =
+                          MediaQuery.maybeGestureSettingsOf(context);
+                  },
+                ),
+                _MinimapVerticalDragGestureRecognizer:
+                    GestureRecognizerFactoryWithHandlers<
+                        _MinimapVerticalDragGestureRecognizer>(
+                  () => _MinimapVerticalDragGestureRecognizer(debugOwner: this),
+                  (_MinimapVerticalDragGestureRecognizer instance) {
+                    instance
+                      ..onStart = _handleDragStart
+                      ..onUpdate = _handleDragUpdate
+                      ..onEnd = _handleDragEnd
+                      ..onCancel = _cancelScrub
+                      ..gestureSettings =
+                          MediaQuery.maybeGestureSettingsOf(context);
+                  },
+                ),
+              },
               child: const SizedBox.expand(),
             ),
           ),
@@ -938,6 +972,8 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
     if (!_scrubbing) return;
     _updatePointer(details.localPosition.dy, scrub: true);
   }
+
+  void _handleDragEnd(DragEndDetails _) => _finishScrub();
 
   void _finishScrub() => _endScrub(select: true);
 
@@ -1263,4 +1299,20 @@ class _PreviewLayoutDelegate extends SingleChildLayoutDelegate {
   @override
   bool shouldRelayout(covariant _PreviewLayoutDelegate oldDelegate) =>
       oldDelegate.targetY != targetY;
+}
+
+/// Vertical drag recognizer for minimap scrubbing that ignores trackpad
+/// pan-zoom gestures (two-finger scrolling).
+///
+/// Trackpad scrolling delivers [PointerPanZoomStartEvent] /
+/// [PointerPanZoomUpdateEvent] whose pan delta represents content movement,
+/// opposite to thumb scrubbing. Rejecting pan-zoom matches Flutter's
+/// `Scrollbar` thumb recognizer and lets the message list behind the rail
+/// handle trackpad scrolling in the same direction as over message bubbles.
+class _MinimapVerticalDragGestureRecognizer
+    extends VerticalDragGestureRecognizer {
+  _MinimapVerticalDragGestureRecognizer({super.debugOwner});
+
+  @override
+  bool isPointerPanZoomAllowed(PointerPanZoomStartEvent event) => false;
 }
