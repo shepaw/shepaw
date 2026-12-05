@@ -199,6 +199,19 @@ class PeerConnection {
   static const Set<String> _controlTypes = {
     'agent_list_req',
     'agent_list_resp',
+    // Uplink 管理面：提供方「加入其他主机」与宿主方储物袋策略都要走 control 流，
+    // 不在名单里会被静默丢弃，请求方只能等到超时。
+    'uplink_list_req',
+    'uplink_list_resp',
+    'uplink_join_req',
+    'uplink_join_resp',
+    'uplink_update_req',
+    'uplink_update_resp',
+    'uplink_remove_req',
+    'uplink_remove_resp',
+    'uplink_status_changed',
+    'worker_policy_set_req',
+    'worker_policy_set_resp',
     'agent_manage_req',
     'agent_manage_resp',
     'fs_browse_req',

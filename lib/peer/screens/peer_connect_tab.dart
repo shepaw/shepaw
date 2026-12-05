@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../l10n/app_localizations.dart';
@@ -5,6 +7,7 @@ import '../../utils/platform_utils.dart';
 import '../models/paired_peer.dart';
 import 'peer_manual_input_screen.dart';
 import 'peer_scan_screen.dart';
+import 'uplinks_screen.dart';
 
 /// 「设备配对 → 我连它」的入口列表。
 ///
@@ -54,6 +57,13 @@ class PeerConnectTab extends StatelessWidget {
           title: l10n.peerConnect_pasteTitle,
           subtitle: l10n.peerConnect_pasteSubtitle,
           onTap: () => _paste(context),
+        ),
+        const SizedBox(height: 8),
+        _ConnectTile(
+          icon: Icons.hub_outlined,
+          title: '加入其他主机',
+          subtitle: '把本机 Agent 共享给其他主机并管理已加入的主机',
+          onTap: () => unawaited(UplinksScreen.show(context)),
         ),
         const SizedBox(height: 24),
         _buildGuideCard(context, l10n),
