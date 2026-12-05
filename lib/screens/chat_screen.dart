@@ -4386,8 +4386,23 @@ class _ChatScreenState extends State<ChatScreen>
     final hasCustomLeading = widget.showBackButton && widget.onClose != null;
     final hasLeading = hasCustomLeading ||
         (!widget.embedded && Navigator.of(context).canPop());
+    // 桌面中栏和聊天区之间原先有 12px 空隙。收掉这段空隙后，导航条左移
+    // 同样的距离；标题、气泡和输入框补回 12px，屏幕上的位置不变。
+    final paneInset = isDesktop && widget.embedded ? 12.0 : 0.0;
+    Widget inset(Widget child) {
+      if (paneInset == 0) return child;
+      return Padding(
+        padding: EdgeInsets.only(left: paneInset),
+        child: child,
+      );
+    }
+
     return Scaffold(
-      appBar: AppBar(
+      appBar: PreferredSize(
+        preferredSize: const Size.fromHeight(kToolbarHeight),
+        child: Padding(
+          padding: EdgeInsets.only(left: paneInset),
+          child: AppBar(
         elevation: 0,
         scrolledUnderElevation: 0.5,
         automaticallyImplyLeading: !widget.embedded,
@@ -4437,6 +4452,8 @@ class _ChatScreenState extends State<ChatScreen>
           if (!_showPinnedPanel) _buildChatMoreButton(l10n),
         ],
       ),
+        ),
+      ),
       // 触屏设备全区域左滑（向右边缘滑）打开右侧抽屉，跟手模式：识别成功
       // 后抽屉与聊天页同步跟随手指（见 _onOpenGesture*）；垂直主导的滑动
       // 让位给消息列表滚动，不影响上下滑动（与主页左侧抽屉同款手势逻辑）。
@@ -4478,7 +4495,7 @@ class _ChatScreenState extends State<ChatScreen>
           children: [
             // 流程来源横幅只依赖消息 metadata；放在局部 AnimatedBuilder 里，
             // 不必让 metadata revision 触发整个 Scaffold 重建。
-            AnimatedBuilder(
+            inset(AnimatedBuilder(
               animation: c.contentListenable,
               builder: (context, _) {
                 final origin = c.isGroupMode
@@ -4494,9 +4511,9 @@ class _ChatScreenState extends State<ChatScreen>
                     ? const SizedBox.shrink()
                     : FlowSessionBanner(origin: origin);
               },
-            ),
+            )),
             // She config banner — shown when She has no LLM model configured
-            if (_sheNeedsConfig) _buildSheConfigBanner(),
+            if (_sheNeedsConfig) inset(_buildSheConfigBanner()),
 
             // Message list
             Expanded(
@@ -4688,6 +4705,7 @@ class _ChatScreenState extends State<ChatScreen>
                                   streamingScrollAnchor: _streamingScrollAnchor,
                                   scrollOffsetController:
                                       _scrollOffsetController,
+                                  leftPadding: 16 + paneInset,
                                   navIndex: navIndex,
                                 ),
                             ),
@@ -4775,10 +4793,10 @@ class _ChatScreenState extends State<ChatScreen>
 
             // Voice record overlay
             if (_isRecording)
-              VoiceRecordOverlay(
+              inset(VoiceRecordOverlay(
                 audioRecordingService: _audioRecordingService,
                 isCancelZone: _isCancelZone,
-              ),
+              )),
 
             // 主机在等用户处理的提问 / 审批卡：停靠在输入框上方，处理完才收起。
             // 卡片状态在消息 metadata 里，外层结构快照不跟它，跟列表一样
@@ -4792,7 +4810,7 @@ class _ChatScreenState extends State<ChatScreen>
                   channelId: c.currentChannelId,
                 );
                 if (docked == null) return const SizedBox.shrink();
-                return PendingInteractionDock(
+                return inset(PendingInteractionDock(
                   key: ValueKey(docked.message.id),
                   interaction: docked,
                   isAgentOffline: !c.isAgentOnline,
@@ -4824,7 +4842,7 @@ class _ChatScreenState extends State<ChatScreen>
                       c.handleMultiSelectSubmitted(msg, sid, oids, summary),
                   onFileUploadSubmitted: (msg, uid, files, summary) =>
                       c.handleFileUploadSubmitted(msg, uid, files, summary),
-                );
+                ));
               },
             ),
 
@@ -4832,11 +4850,11 @@ class _ChatScreenState extends State<ChatScreen>
             if (c.replyingToMessage != null &&
                 !c.isViewingGroupBoundMemberSession &&
                 !c.isViewingSheBoundSession)
-              ChatReplyPreview(
+              inset(ChatReplyPreview(
                 replyingTo: c.replyingToMessage!,
                 quoteText: c.replyQuoteText,
                 onCancel: () => c.cancelReply(),
-              ),
+              )),
 
             // 唯一的主机会话队列面板：只读提示与可编辑队列已合并。
             // 它自己订阅 SessionRuntimeMirror，状态一变同帧重画。
@@ -4855,7 +4873,7 @@ class _ChatScreenState extends State<ChatScreen>
                         channelId: c.currentChannelId,
                       ) !=
                       null;
-                  return ChatQueuePanel(
+                  return inset(ChatQueuePanel(
                     key: ValueKey('queue_${c.currentChannelId}'),
                     items: c.messageQueue,
                     state: c.sessionState,
@@ -4873,18 +4891,18 @@ class _ChatScreenState extends State<ChatScreen>
                         c.reorderQueuedMessage(id, targetIndex),
                     onWithdraw: (id) => c.withdrawQueuedMessage(id),
                     onWithdrawAsync: (id) => c.withdrawQueuedMessageAsync(id),
-                  );
+                  ));
                 },
               ),
 
             // Bound sessions (group member / She relay): input disabled +
             // jump to the linked source conversation.
             if (c.isViewingGroupBoundMemberSession)
-              _buildGroupBoundSessionBar(c)
+              inset(_buildGroupBoundSessionBar(c))
             else if (c.isViewingSheBoundSession)
-              _buildSheBoundSessionBar(c)
+              inset(_buildSheBoundSessionBar(c))
             else
-              ChatInputArea(
+              inset(ChatInputArea(
                 key: _chatInputKey,
                 messageController: _messageController,
                 textFieldFocusNode: _textFieldFocusNode,
@@ -4946,7 +4964,7 @@ class _ChatScreenState extends State<ChatScreen>
                   return PeerAgentClientService.instance
                       .getSlashCommands(c.agentId!);
                 },
-              ),
+              )),
 
             // Mobile emoji picker panel (desktop uses a floating popover
             // anchored to the emoji button inside ChatInputArea).
