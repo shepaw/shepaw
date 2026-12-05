@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
-import 'package:flutter/gestures.dart' show LongPressGestureRecognizer;
+import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
@@ -14,8 +14,8 @@ import 'chat_nav_entry.dart';
 /// Stable keys for the overlay's Stack children and for widget tests.
 ///
 /// They are owned by this widget, not injected by ChatScreen: adding the rail
-/// and preview to the Stack during a long press must not reuse the edge strip's
-/// Element (and dispose its in-flight [LongPressGestureRecognizer]).
+/// and preview to the Stack during a touch must not reuse the edge strip's
+/// Element.
 const Key chatMobileMinimapEdgeKey =
     ValueKey<String>('chat_mobile_minimap_edge');
 const Key chatMobileMinimapRailKey =
@@ -24,14 +24,14 @@ const Key chatMobileMinimapRailKey =
 const Key _chatMobileMinimapPreviewSlotKey =
     ValueKey<String>('chat_mobile_minimap_preview_slot');
 
-const double _edgeWidth = 18.0;
+const double _edgeWidth = 44.0;
 
 /// Touch-first phase-two minimap for mobile chat.
 ///
-/// There is no hover state. A manual scroll of the message list reveals the
-/// left rail; it stays up briefly after the list stops, and stays up while a
-/// finger is on it. A tap jumps to that tick. A long-press drag only moves
-/// the highlight until the finger lifts.
+/// A manual scroll of the message list reveals the left rail. Touching the
+/// rail cancels the hide countdown immediately; lifting the finger starts a
+/// fresh linger, so a tap does not dismiss it. A vertical drag on the rail
+/// lengthens the active tick the same way desktop hover does.
 ///
 /// The rail sits within the message list's default 16px left padding (ticks
 /// span x=2..14), so ChatScreen does not shift bubbles or reserve extra margin
@@ -84,10 +84,8 @@ class _MobileChatMessageMinimapState
   static const double _expandedRailWidth = 28.0;
   static const double _olderHintHeight = 14.0;
   static const double _newerHintHeight = 14.0;
-  static const Duration _longPressDelay = Duration(milliseconds: 320);
 
   bool _interacting = false;
-  bool _didDrag = false;
   bool _olderHintActive = false;
   bool _hasMoreOlder = false;
   double _olderHintHitHeight = 0;
@@ -124,6 +122,10 @@ class _MobileChatMessageMinimapState
   /// passes with no finger on it and no further scrolling.
   bool _shown = false;
   Timer? _hideTimer;
+  int? _activePointer;
+  Offset? _pointerOrigin;
+  bool _horizontalYield = false;
+  bool _engaged = false;
 
   @override
   void initState() {
@@ -444,10 +446,8 @@ class _MobileChatMessageMinimapState
     );
   }
 
-  /// A translucent long-press recognizer joins the gesture arena without
-  /// blocking the message list or the drawer detector's hit-test path. Before
-  /// the 320ms deadline, moving past the recognizer's touch slop rejects it,
-  /// so ordinary scrolls and swipes win as they did before this widget existed.
+  /// Wide enough to grab with a thumb once the rail is visible. A touch here
+  /// owns vertical movement immediately, so the list does not steal the drag.
   Widget _edgeStrip(double edgeLeft) {
     return Positioned(
       key: chatMobileMinimapEdgeKey,
@@ -455,42 +455,67 @@ class _MobileChatMessageMinimapState
       top: 0,
       bottom: 0,
       width: _edgeWidth,
-      child: RawGestureDetector(
-        behavior: HitTestBehavior.translucent,
-        gestures: <Type, GestureRecognizerFactory>{
-          LongPressGestureRecognizer:
-              GestureRecognizerFactoryWithHandlers<
-                  LongPressGestureRecognizer>(
-            () => LongPressGestureRecognizer(duration: _longPressDelay),
-            (instance) {
-              instance.onLongPressStart = (details) {
-                _hideTimer?.cancel();
-                _activateInteraction(
-                  _trackLocalY(details.localPosition.dy),
-                );
-              };
-              instance.onLongPressMoveUpdate = (details) {
-                _didDrag = true;
-                // Highlight and preview follow the finger. The list waits
-                // until the finger lifts.
-                _updatePointer(_trackLocalY(details.localPosition.dy));
-              };
-              instance.onLongPressEnd = (details) {
-                _updatePointer(_trackLocalY(details.localPosition.dy));
-                _finishInteraction(select: true);
-              };
-              instance.onLongPressCancel = () =>
-                  _finishInteraction(select: false);
-            },
-          ),
-        },
-        child: GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTapUp: _handleTapUp,
-          child: const SizedBox.expand(),
-        ),
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: _onPointerDown,
+        onPointerMove: _onPointerMove,
+        onPointerUp: _onPointerUp,
+        onPointerCancel: _onPointerCancel,
+        child: const SizedBox.expand(),
       ),
     );
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    if (_activePointer != null) return;
+    _activePointer = event.pointer;
+    _pointerOrigin = event.localPosition;
+    _horizontalYield = false;
+    _hideTimer?.cancel();
+    _beginTouch(_trackLocalY(event.localPosition.dy));
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    if (event.pointer != _activePointer || _pointerOrigin == null) return;
+    if (_horizontalYield) return;
+    final delta = event.localPosition - _pointerOrigin!;
+    if (delta.dx.abs() > kTouchSlop && delta.dx.abs() > delta.dy.abs()) {
+      _horizontalYield = true;
+      _finishInteraction(select: false);
+      return;
+    }
+    if (delta.dy.abs() > kTouchSlop) {
+      _engageIfNeeded();
+    }
+    if (_interacting) {
+      _updatePointer(_trackLocalY(event.localPosition.dy));
+    }
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    if (event.pointer != _activePointer) return;
+    _activePointer = null;
+    _pointerOrigin = null;
+    if (_horizontalYield) {
+      _horizontalYield = false;
+      _scheduleHide();
+      return;
+    }
+    if (_interacting) {
+      _engageIfNeeded();
+      _updatePointer(_trackLocalY(event.localPosition.dy));
+      _finishInteraction(select: true);
+    } else {
+      _scheduleHide();
+    }
+  }
+
+  void _onPointerCancel(PointerCancelEvent event) {
+    if (event.pointer != _activePointer) return;
+    _activePointer = null;
+    _pointerOrigin = null;
+    _horizontalYield = false;
+    _finishInteraction(select: false);
   }
 
   Widget _buildPreview(
@@ -619,7 +644,7 @@ class _MobileChatMessageMinimapState
     _olderHintActive = false;
   }
 
-  void _activateInteraction(double localDy) {
+  void _beginTouch(double localDy) {
     if (_interacting || widget.navIndex.entries.length < 3) return;
     final activeFullIndex = _resolveActiveIndex();
     _hasMoreOlder = widget.hasMoreOlderMessages.value;
@@ -628,24 +653,26 @@ class _MobileChatMessageMinimapState
       activeFullIndex: activeFullIndex,
     );
     if (layout == null || _visibleEntries.length < 3) return;
-    _didDrag = false;
+    _engaged = false;
     _interacting = true;
     _frozenActiveFullIndex = activeFullIndex;
-    widget.onEngageUserScrolledUp();
     _hideTimer?.cancel();
     if (mounted) setState(() {});
-    // Summoning the rail must not move the list. A later drag only updates
-    // the highlight; the list moves on release.
     _updatePointer(localDy);
+  }
+
+  void _engageIfNeeded() {
+    if (_engaged) return;
+    _engaged = true;
+    widget.onEngageUserScrolledUp();
   }
 
   void _finishInteraction({required bool select}) {
     if (!_interacting) return;
     final entry = _activeEntry;
     final olderHint = _olderHintActive;
-    final didDrag = _didDrag;
     _interacting = false;
-    _didDrag = false;
+    _engaged = false;
     _frozenActiveFullIndex = -1;
     _clearActiveTarget();
     if (select) {
@@ -656,36 +683,14 @@ class _MobileChatMessageMinimapState
           // Local truncation dots have no remote page to load.
           widget.onSelectEntry(_visibleEntries.first);
         }
-      } else if (entry != null && didDrag) {
-        // The list stays put while the finger moves. Release is the only
-        // moment it jumps to the tick under the finger. A stationary long
-        // press only summons the rail.
+      } else if (entry != null) {
+        // A tap and the end of a drag both jump here. The linger timer is
+        // restarted below, so lifting the finger does not dismiss the rail.
         widget.onSelectEntry(entry);
       }
     }
     if (widget.scrollActive.value) {
       _activeFullIndex = _resolveActiveIndex();
-    }
-    _scheduleHide();
-    if (mounted) setState(() {});
-  }
-
-  void _handleTapUp(TapUpDetails details) {
-    _hideTimer?.cancel();
-    _updatePointer(_trackLocalY(details.localPosition.dy));
-    final entry = _activeEntry;
-    final olderHint = _olderHintActive;
-    _activeEntry = null;
-    _activeEntryIndex = null;
-    _olderHintActive = false;
-    if (olderHint) {
-      if (_hasMoreOlder) {
-        widget.onLoadOlder();
-      } else if (_visibleEntries.isNotEmpty) {
-        widget.onSelectEntry(_visibleEntries.first);
-      }
-    } else if (entry != null) {
-      widget.onSelectEntry(entry);
     }
     _scheduleHide();
     if (mounted) setState(() {});
