@@ -186,7 +186,7 @@ class AgentModelPicker extends StatelessWidget {
         ),
         const SizedBox(height: 10),
         body,
-        if (isShe && controller.peerLinkUp) ...[
+        if (isShe && !controller.sheUsingEngine && controller.peerLinkUp) ...[
           const SizedBox(height: 8),
           Align(
             alignment: AlignmentDirectional.centerStart,

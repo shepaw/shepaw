@@ -524,30 +524,7 @@ class _AgentEditScreenState extends State<AgentEditScreen> {
               ),
               const Divider(height: 24),
             ],
-            if (_runtime.kind == AgentDetailKind.she &&
-                _runtime.sheBackend?.mode == 'engine')
-              Theme(
-                data: Theme.of(context)
-                    .copyWith(dividerColor: Colors.transparent),
-                child: ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  childrenPadding: const EdgeInsets.only(top: 8),
-                  title: Text(
-                    Localizations.localeOf(context).languageCode == 'zh'
-                        ? '直连 API 模型目录（仅直连 API / 自动模式生效）'
-                        : 'Direct API models (used in Direct API / Auto mode)',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                  ),
-                  children: [
-                    AgentModelPicker(
-                        controller: _runtime, onFailure: _onModelFailure),
-                  ],
-                ),
-              )
-            else
-              AgentModelPicker(controller: _runtime, onFailure: _onModelFailure),
+            AgentModelPicker(controller: _runtime, onFailure: _onModelFailure),
             if (_caps.showModeAndSync) ...[
               const Divider(height: 24),
               AgentModePicker(controller: _runtime, onFailure: _onModeFailure),

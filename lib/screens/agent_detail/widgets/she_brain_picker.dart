@@ -2,14 +2,15 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../../peer/host_she_turn.dart';
 import '../../../peer/services/peer_agent_client_service.dart';
 import '../agent_detail_kind.dart';
 import '../agent_runtime_controller.dart';
 
 /// 惜宝推理大脑选择器（自动 / 本机引擎 / 直连 API）。
 ///
-/// 仅在主机惜宝（`AgentDetailKind.she`）的运行设置里展示，让 0 API Key 用户也能
-/// 直接选用本机已安装的 Claude Code / Codex / Cursor / Gemini 作为惜宝大脑。
+/// 仅在主机惜宝（`AgentDetailKind.she`）的运行设置里展示，列出主机上实际可用的
+/// 本机 ACP 引擎，让用户可直接选用本机已安装的引擎作为惜宝大脑。
 class SheBrainPicker extends StatelessWidget {
   const SheBrainPicker({
     super.key,
@@ -94,8 +95,8 @@ class SheBrainPicker extends StatelessWidget {
                       final picked = _pickDefaultEngineId(state);
                       if (picked == null) {
                         onError(isZh
-                            ? '当前没有可用的本机引擎，请先安装并登录 Claude Code / Codex / Cursor / Gemini'
-                            : 'No supported local engine found.');
+                            ? '当前主机上没有可用的本机引擎，请先在「引擎管理」安装并登录任意引擎'
+                            : 'No available local engine found on this host.');
                         return;
                       }
                       unawaited(_apply(mode: 'engine', engineId: picked));
@@ -104,29 +105,60 @@ class SheBrainPicker extends StatelessWidget {
                     }
                   },
           ),
-          if (state.mode == 'engine' ||
-              (state.mode == 'auto' && state.candidates.isNotEmpty)) ...[
-            const SizedBox(height: 12),
-            ...state.candidates.map(
-              (candidate) => _CandidateTile(
-                candidate: candidate,
-                selected: state.mode == 'engine' &&
-                    state.engineId == candidate.id,
-                effective: state.isEffectiveEngine &&
-                    state.effectiveEngineId == candidate.id,
-                busy: busy,
-                isZh: isZh,
-                onTap: !candidate.available || busy
-                    ? null
-                    : () => unawaited(
-                          _apply(mode: 'engine', engineId: candidate.id),
-                        ),
-              ),
-            ),
-          ],
+          ..._buildCandidateSection(context, state, busy, isZh, scheme),
         ],
       ],
     );
+  }
+
+  List<Widget> _buildCandidateSection(
+    BuildContext context,
+    SheBackendState state,
+    bool busy,
+    bool isZh,
+    ColorScheme scheme,
+  ) {
+    final availableCandidates = [
+      for (final c in state.candidates)
+        if (c.available ||
+            (state.mode == 'engine' && state.engineId == c.id))
+          c,
+    ];
+    final showSection = state.mode == 'engine' ||
+        (state.mode == 'auto' && availableCandidates.isNotEmpty);
+    if (!showSection) return const [];
+    if (availableCandidates.isEmpty) {
+      return [
+        const SizedBox(height: 10),
+        Text(
+          isZh
+              ? '当前主机上没有可用的本机引擎，请先在「引擎管理」中安装并登录。'
+              : 'No available local engines on this host. Install and sign in via Engine Management.',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+        ),
+      ];
+    }
+    return [
+      const SizedBox(height: 12),
+      ...availableCandidates.map(
+        (candidate) => _CandidateTile(
+          candidate: candidate,
+          selected:
+              state.mode == 'engine' && state.engineId == candidate.id,
+          effective: state.isEffectiveEngine &&
+              state.effectiveEngineId == candidate.id,
+          busy: busy,
+          isZh: isZh,
+          onTap: !candidate.available || busy
+              ? null
+              : () => unawaited(
+                    _apply(mode: 'engine', engineId: candidate.id),
+                  ),
+        ),
+      ),
+    ];
   }
 
   String? _pickDefaultEngineId(SheBackendState state) {
@@ -136,6 +168,9 @@ class SheBrainPicker extends StatelessWidget {
     }
     for (final c in state.candidates) {
       if (c.isReady) return c.id;
+    }
+    for (final c in state.candidates) {
+      if (c.isInstalled) return c.id;
     }
     for (final c in state.candidates) {
       if (c.available) return c.id;
@@ -163,14 +198,25 @@ class _EffectiveBadge extends StatelessWidget {
   final SheBackendState state;
   final bool isZh;
 
+  String _effectiveEngineName() {
+    final id = state.effectiveEngineId;
+    if (id == null || id.isEmpty) {
+      return isZh ? '本机引擎' : 'Engine';
+    }
+    for (final c in state.candidates) {
+      if (c.id == id && c.name.isNotEmpty) return c.name;
+    }
+    return sheEngineDisplayName(id);
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final (String label, Color bg, Color fg) = switch (state.effectiveKind) {
       'engine' => (
           isZh
-              ? '当前：${state.effectiveEngineId ?? "本机引擎"}'
-              : 'Active: ${state.effectiveEngineId ?? "Engine"}',
+              ? '当前：${_effectiveEngineName()}'
+              : 'Active: ${_effectiveEngineName()}',
           scheme.primaryContainer,
           scheme.onPrimaryContainer,
         ),
@@ -221,6 +267,8 @@ class _CandidateTile extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final (String badge, Color badgeColor) = switch (candidate.readiness) {
       'ready' => (isZh ? '已就绪' : 'Ready', Colors.green.shade700),
+      'installed' => (isZh ? '已安装' : 'Installed', scheme.onSurfaceVariant),
+      'on_demand' => (isZh ? '按需安装' : 'On demand', scheme.outline),
       'needs_login' => (isZh ? '需登录' : 'Needs login', Colors.orange.shade800),
       'needs_runtime' => (
           isZh ? '缺 Node.js' : 'Needs Node',

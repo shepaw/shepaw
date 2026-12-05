@@ -303,8 +303,11 @@ class ChatInputAreaState extends State<ChatInputArea> {
   ModelDefinition? _mainModelDef;
   bool _mainModelAvailable = false;
 
-  /// 主机惜宝：菜单用储物袋里那一份名单，各端相同。
+  /// 主机惜宝：菜单由主机返回（直连 API 时为储物袋名单，启用本机引擎时为该引擎可用模型）。
   bool _hostSheModel = false;
+
+  /// 主机惜宝当前是否启用了本机第三方引擎（true 时模型切换走 `agent_models_set_req`，不显示添加 API 模型入口）。
+  bool _hostSheEngineModel = false;
 
   /// 电脑把储物袋里的模型名补上时，避免同一次打开补两遍。
   bool _sheCatalogMigrating = false;
@@ -510,6 +513,7 @@ class ChatInputAreaState extends State<ChatInputArea> {
       _mainModelDef = null;
       _mainModelAvailable = false;
       _hostSheModel = false;
+      _hostSheEngineModel = false;
       _peerModels = const [];
       _currentPeerModel = null;
       _peerModelsSwitchable = true;
@@ -680,22 +684,28 @@ class ChatInputAreaState extends State<ChatInputArea> {
     }
     if (!mounted || token != _controlsToken || agent == null) return;
     if (relaysHostSheTurn(agent)) {
+      final agentUsesEngine = sheUsesLocalEngine(agent);
+      PeerModelsList? cached;
       try {
-        final cached =
+        cached =
             await PeerAgentClientService.instance.cachedModels(agent.id);
-        if (!mounted || token != _controlsToken) return;
-        if (cached != null && cached.models.isNotEmpty) {
-          setState(() {
-            _hostSheModel = true;
-            _mainModelAvailable = true;
-            _peerModels = cached.models;
-            _currentPeerModel = cached.current;
-            _peerModelsSwitchable = cached.switchable;
-            _peerModelOptionValues = cached.optionValues;
-          });
-        }
       } catch (_) {}
       if (!mounted || token != _controlsToken) return;
+      if (cached != null) {
+        final models = cached;
+        setState(() {
+          _hostSheModel = true;
+          _hostSheEngineModel = models.backendKind != null
+              ? models.isEngineBackend
+              : agentUsesEngine;
+          _mainModelAvailable = true;
+          _peerModels = models.models;
+          _currentPeerModel = models.current;
+          _peerModelsSwitchable = models.switchable;
+          _peerModelOptionValues = models.optionValues;
+        });
+        return;
+      }
       await _refreshPeerModels(agent, token);
       return;
     }
@@ -768,6 +778,11 @@ class ChatInputAreaState extends State<ChatInputArea> {
       _currentPeerModel = outcome.list.current;
       _peerModelsSwitchable = outcome.list.switchable;
       _peerModelOptionValues = outcome.list.optionValues;
+      if (_hostSheModel) {
+        _hostSheEngineModel = outcome.list.backendKind != null
+            ? outcome.list.isEngineBackend
+            : sheUsesLocalEngine(agent);
+      }
     });
     return true;
   }
@@ -833,7 +848,9 @@ class ChatInputAreaState extends State<ChatInputArea> {
 
   /// 模型 chip 点不开菜单时的原因。不可切换优先于离线。
   bool _blockPeerModelSwitch() {
-    if (_hostSheModel || _peerModels.isEmpty) return false;
+    if ((_hostSheModel && !_hostSheEngineModel) || _peerModels.isEmpty) {
+      return false;
+    }
     if (!_peerModelsSwitchable) {
       _toastModelConfiguredOnComputer();
       return true;
@@ -888,6 +905,7 @@ class ChatInputAreaState extends State<ChatInputArea> {
     final def = id == null ? null : ModelRegistry.instance.getById(id);
     setState(() {
       _hostSheModel = false;
+      _hostSheEngineModel = false;
       _mainModelAvailable = true;
       _mainModelDef = def;
     });
@@ -1731,8 +1749,10 @@ class ChatInputAreaState extends State<ChatInputArea> {
   }
 
   String _peerModelChipLabel(AppLocalizations l10n) {
-    final model = _findPeerModel(_currentPeerModel ?? '');
-    final name = model?.displayName ?? l10n.chat_mainModelUnset;
+    final current = _currentPeerModel ?? '';
+    final model = _findPeerModel(current);
+    final name = model?.displayName ??
+        (current.isNotEmpty ? current : l10n.chat_mainModelUnset);
     final effort = PeerModelsList(
       models: _peerModels,
       current: _currentPeerModel,
@@ -1749,12 +1769,16 @@ class ChatInputAreaState extends State<ChatInputArea> {
     return null;
   }
 
-  /// 惜宝的可选模型只有储物袋里那一份，电脑和手机读到的是同一份。
+  /// 惜宝的可选模型由主机决定：直连 API 模式返回储物袋名单，启用本机引擎时返回该引擎可用模型。
   ///
-  /// 电脑上如果给同一条模型起过名字，补进储物袋，手机就能看到这个名字。
+  /// 直连 API 模式下，电脑上如果给同一条模型起过名字，补进储物袋，手机就能看到这个名字。
   Future<void> _loadHostSheModels(RemoteAgent agent, int token) async {
     final peerId = agent.sourcePeerId;
     final remoteAgentId = hostSheTurnAgentId(agent);
+    final agentUsesEngine = sheUsesLocalEngine(agent);
+    final connected = peerId != null &&
+        peerId.isNotEmpty &&
+        PeerConnectionManager.instance.connectedPeerIds.contains(peerId);
     PeerModelsList? cachedModels;
     if (_peerModels.isEmpty) {
       try {
@@ -1765,10 +1789,14 @@ class ChatInputAreaState extends State<ChatInputArea> {
     if (!mounted || token != _controlsToken) return;
     setState(() {
       _hostSheModel = true;
+      _hostSheEngineModel = cachedModels?.backendKind != null
+          ? cachedModels!.isEngineBackend
+          : agentUsesEngine;
       _mainModelAvailable = true;
       _mainModelDef = null;
       _peerId = peerId;
       _remoteAgentId = remoteAgentId;
+      _peerControlsOffline = !connected;
       if (cachedModels != null && cachedModels.models.isNotEmpty) {
         _peerModels = cachedModels.models;
         _currentPeerModel = cachedModels.current;
@@ -1784,9 +1812,9 @@ class ChatInputAreaState extends State<ChatInputArea> {
             PeerAgentModel(
               value: fallbackModel,
               displayName: fallbackModel,
-              description: fallbackModel,
-              baseUrl: fallbackBase,
-              hasApiKey: true,
+              description: _hostSheEngineModel ? '' : fallbackModel,
+              baseUrl: _hostSheEngineModel ? '' : fallbackBase,
+              hasApiKey: !_hostSheEngineModel,
             ),
           ];
           _currentPeerModel = fallbackModel;
@@ -1808,7 +1836,9 @@ class ChatInputAreaState extends State<ChatInputArea> {
       final again = await _refreshPeerModels(agent, token);
       if (!mounted || token != _controlsToken || !again) return;
     }
-    await _applyLocalNamesToCatalog(agent, peerId, token);
+    if (!_hostSheEngineModel) {
+      await _applyLocalNamesToCatalog(agent, peerId, token);
+    }
   }
 
   bool get _isPhoneClient => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
@@ -1888,8 +1918,9 @@ class ChatInputAreaState extends State<ChatInputArea> {
   }
 
   /// 切上游模型：与会话模式一样按会话下发（sessionId），失败回退显示。
+  /// 惜宝在直连 API 模式下走储物袋目录（`she_model_set_req`），使用本机引擎时走通用 `agent_models_set_req`。
   Future<void> _setPeerModel(String value) async {
-    if (_hostSheModel) {
+    if (_hostSheModel && !_hostSheEngineModel) {
       await _selectSheCatalog(value);
       return;
     }
@@ -2009,6 +2040,14 @@ class ChatInputAreaState extends State<ChatInputArea> {
       hostShe: _hostSheModel,
       hasPeerModels: _peerModels.isNotEmpty,
     );
+    if (!useRegistry && _peerModels.isEmpty && _hostSheEngineModel) {
+      if (_peerControlsOffline) {
+        _toastPeerOffline();
+      } else {
+        _toastModelConfiguredOnComputer();
+      }
+      return;
+    }
     final defs = ModelRegistry.instance.definitions;
     if (useRegistry && defs.isEmpty) {
       if (_hostSheModel) {
@@ -2053,7 +2092,7 @@ class ChatInputAreaState extends State<ChatInputArea> {
                 colorScheme: colorScheme,
               ),
             ),
-          if (_hostSheModel)
+          if (_hostSheModel && !_hostSheEngineModel)
             PopupMenuItem<String>(
               value: _addModelSentinel,
               child: Row(

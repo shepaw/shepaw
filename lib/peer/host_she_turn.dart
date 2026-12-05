@@ -151,20 +151,55 @@ String? sheBackendLabel(RemoteAgent? agent, {required bool isZh}) {
   return null;
 }
 
-String _friendlyEngineName(String engineId) {
+/// 引擎 id 对应的可读展示名。
+String sheEngineDisplayName(String engineId) {
   switch (engineId) {
     case 'claude-code':
       return 'Claude Code';
+    case 'tclaude':
+      return 'TClaude';
+    case 'claude-internal':
+      return 'Claude Internal';
     case 'codex':
       return 'Codex';
+    case 'tcodex':
+      return 'TCodex';
     case 'cursor':
       return 'Cursor';
     case 'gemini':
       return 'Gemini CLI';
+    case 'gemini-internal':
+      return 'Gemini Internal';
+    case 'codebuddy':
+      return 'CodeBuddy Code';
+    case 'kimi':
+      return 'Kimi CLI';
+    case 'opencode':
+      return 'OpenCode';
+    case 'openclaw':
+      return 'OpenClaw';
+    case 'qoder':
+      return 'Qoder';
+    case 'qwen-code':
+      return 'Qwen Code';
+    case 'copilot':
+      return 'GitHub Copilot';
+    case 'kiro':
+      return 'Kiro';
+    case 'knot':
+      return 'Knot';
+    case 'hermes':
+      return 'Hermes';
+    case 'zcode':
+      return 'ZCode';
+    case 'pi':
+      return 'Pi';
     default:
       return engineId.isEmpty ? 'ACP' : engineId;
   }
 }
+
+String _friendlyEngineName(String engineId) => sheEngineDisplayName(engineId);
 
 /// 电脑上的本机名单还没进储物袋时，由这台电脑补进去一次。
 ///

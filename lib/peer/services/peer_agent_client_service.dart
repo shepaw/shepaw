@@ -1381,12 +1381,23 @@ class PeerModelsList {
   final bool switchable;
   final Map<String, String> optionValues;
 
+  /// 惜宝模型列表来源：`'engine'`（本机 ACP 引擎模型）或 `'api'`（直连 API 储物袋目录）；
+  /// 普通第三方 Agent 或旧主机不带此字段，为 null。
+  final String? backendKind;
+
+  /// 当 [backendKind] 为 `'engine'` 时的本机引擎 id。
+  final String? engineId;
+
   const PeerModelsList({
     required this.models,
     this.current,
     this.switchable = true,
     this.optionValues = const {},
+    this.backendKind,
+    this.engineId,
   });
+
+  bool get isEngineBackend => backendKind == 'engine';
 
   /// 当前模型该参数的生效值：覆盖值优先，否则用模型默认值。
   /// 当前模型不支持这个参数时返回 null。
@@ -1433,11 +1444,21 @@ class PeerModelsList {
         .whereType<PeerAgentModel>()
         .toList();
     final current = data['current'];
+    final rawBackendKind = data['backend_kind'];
+    final backendKind = rawBackendKind is String && rawBackendKind.trim().isNotEmpty
+        ? rawBackendKind.trim()
+        : null;
+    final rawEngineId = data['engine_id'];
+    final engineId = rawEngineId is String && rawEngineId.trim().isNotEmpty
+        ? rawEngineId.trim()
+        : null;
     return PeerModelsList(
       models: models,
       current: current is String ? current : null,
       switchable: data['switchable'] != false,
       optionValues: _optionValuesOf(data['option_values']),
+      backendKind: backendKind,
+      engineId: engineId,
     );
   }
 
@@ -1446,6 +1467,8 @@ class PeerModelsList {
         'current': current,
         'switchable': switchable,
         'option_values': optionValues,
+        if (backendKind != null) 'backend_kind': backendKind,
+        if (engineId != null) 'engine_id': engineId,
       };
 }
 
@@ -1724,7 +1747,9 @@ class PeerEngineEntry {
   /// 命令不在主机上时，主机给出的原因。可用时为空。
   final String unavailableReason;
 
-  /// 分级就绪态：`ready` | `needs_login` | `needs_runtime` | `not_installed`。
+  /// 分级就绪态：`ready` | `installed` | `on_demand` | `needs_login` | `needs_runtime` | `not_installed`。
+  /// `installed` 表示命令在但主机没有该引擎的凭证探测，登录态未验证（不是「需登录」）；
+  /// `on_demand` 表示包还没落地、首次使用时由 npx 拉取（通用目录可选，不进惜宝大脑候选）。
   final String readiness;
 
   /// 未就绪（含待登录）时的可读原因。
@@ -1855,6 +1880,8 @@ class SheBackendCandidate {
   });
 
   bool get isReady => readiness == 'ready';
+  /// 已安装但没有本地凭证探测，可手动选用，不进 Auto 自动挑选。
+  bool get isInstalled => readiness == 'installed';
   bool get needsLogin => readiness == 'needs_login';
   bool get needsRuntime => readiness == 'needs_runtime';
 
@@ -5846,6 +5873,8 @@ class PeerAgentClientService {
       ),
     );
     PeerConnectionManager.instance.notifyPeerListChanged();
+    // 切换大脑或换引擎后立即刷新惜宝模型列表，让聊天页模型选择器同步展示新后端的可用模型。
+    unawaited(fetchModels(peerId: peerId, remoteAgentId: SheService.sheId));
   }
 
   Future<void> _rememberHostSheModel(
@@ -5856,6 +5885,9 @@ class PeerAgentClientService {
       'peer://$peerId/${SheService.sheId}',
     );
     if (existing == null) return;
+    final prevBackend = existing.metadata['she_backend'];
+    final prevKind = prevBackend is Map ? prevBackend['kind'] : null;
+    final prevEngine = prevBackend is Map ? prevBackend['engine_id'] : null;
     final metadata = Map<String, dynamic>.from(existing.metadata);
     applyHostSheModelMetadata(metadata, data);
     await _db.updateRemoteAgent(
@@ -5865,6 +5897,12 @@ class PeerAgentClientService {
       ),
     );
     PeerConnectionManager.instance.notifyPeerListChanged();
+    final nextBackend = metadata['she_backend'];
+    final nextKind = nextBackend is Map ? nextBackend['kind'] : null;
+    final nextEngine = nextBackend is Map ? nextBackend['engine_id'] : null;
+    if (prevKind != nextKind || prevEngine != nextEngine) {
+      unawaited(fetchModels(peerId: peerId, remoteAgentId: SheService.sheId));
+    }
   }
 
   /// Switch the upstream model (`agent.models.setCurrent` relay).

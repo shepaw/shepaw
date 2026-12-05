@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/agent_node.dart';
 import '../../models/remote_agent.dart';
+import '../../peer/host_she_turn.dart';
 import '../../services/chat_navigation_service.dart';
 import '../../services/she_service.dart';
 import '../../storage/agent_storage_bag_opener.dart';
@@ -282,6 +283,11 @@ class _AgentDetailScreenState extends State<AgentDetailScreen> {
   }
 
   Widget _buildRuntimeCard(AppLocalizations l10n) {
+    final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final brainText = _runtime.kind == AgentDetailKind.she
+        ? (sheBackendLabel(_runtime.agent, isZh: isZh) ??
+            (_runtime.sheBackendLoading ? l10n.common_loading : null))
+        : null;
     final modelText = _runtime.modelsLoading && _runtime.models.isEmpty
         ? l10n.common_loading
         : _modelDisplayName() ?? l10n.chat_mainModelUnset;
@@ -302,6 +308,13 @@ class _AgentDetailScreenState extends State<AgentDetailScreen> {
               title: l10n.agentDetail_runtimeSection,
             ),
           ),
+          if (brainText != null)
+            AgentRuntimeSummaryRow(
+              icon: Icons.psychology_alt_outlined,
+              label: isZh ? '惜宝大脑' : 'She Brain',
+              value: brainText,
+              onTap: () => unawaited(_openEdit(section: AgentEditSection.runtime)),
+            ),
           AgentRuntimeSummaryRow(
             icon: Icons.memory_outlined,
             label: l10n.agentDetail_model,

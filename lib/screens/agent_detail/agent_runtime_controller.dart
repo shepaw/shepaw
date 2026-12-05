@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../models/remote_agent.dart';
 import '../../peer/engine_session_modes.dart';
+import '../../peer/host_she_turn.dart';
 import '../../peer/services/peer_agent_client_service.dart';
 import '../../peer/services/peer_connection.dart'
     show PeerConnectionEvent, PeerConnectionEventType;
@@ -19,6 +20,35 @@ enum AgentRuntimeIssue { none, peerOffline, notSwitchable, unsupported, fetchFai
 
 /// 一次写操作的结果。`null` = 成功，其余由 UI 提示。
 enum AgentActionFailure { notSwitchable, peerOffline, failed }
+
+/// 把「当前模型列表来源」与「惜宝后端状态」合成一个通道判定。
+///
+/// 模型列表和后端状态来自不同推送，跨端切换大脑时后者可能还停在旧值；
+/// 以与当前模型列表同源的 `modelsBackendKind` 为准，避免展示的列表和
+/// `selectModel` 的 RPC 通道分裂。抽成纯函数方便回归测试。
+@visibleForTesting
+bool sheUsingEngineFrom({
+  required bool isShe,
+  String? effectiveKind,
+  String? modelsBackendKind,
+  bool rowUsesEngine = false,
+}) {
+  if (!isShe) return false;
+  if (modelsBackendKind != null) return modelsBackendKind == 'engine';
+  if (effectiveKind != null) return effectiveKind == 'engine';
+  return rowUsesEngine;
+}
+
+/// 惜宝后端签名：只在真正跨端换大脑/换引擎时刷后端状态，避免
+/// `peerListChanged` 的其它通知把 `getSheBackend` 打成一圈 RPC。
+@visibleForTesting
+String sheBackendSignatureOf(Map<String, dynamic>? backend) {
+  if (backend == null) return '';
+  return '${backend['kind'] ?? ''}|'
+      '${backend['engine_id'] ?? ''}|'
+      '${backend['auto_selected'] ?? ''}|'
+      '${backend['engine_model'] ?? backend['model'] ?? ''}';
+}
 
 /// 详情页与编辑页共用的运行时状态：模型、模式、客户端会话同步、Soul 预览。
 ///
@@ -37,7 +67,9 @@ class AgentRuntimeController extends ChangeNotifier {
 
   StreamSubscription<PeerConnectionEvent>? _connSub;
   StreamSubscription<({String agentId, String kind})>? _metaSub;
+  StreamSubscription<void>? _peerListSub;
   bool _subscribed = false;
+  bool _disposed = false;
 
   // ── 模型 ────────────────────────────────────────────────────────────
   List<PeerAgentModel> _models = const [];
@@ -47,6 +79,7 @@ class AgentRuntimeController extends ChangeNotifier {
   bool _optionSwitching = false;
   bool _modelsSwitchable = true;
   Map<String, String> _modelOptionValues = const {};
+  String? _modelsBackendKind;
   AgentRuntimeIssue _modelsIssue = AgentRuntimeIssue.none;
 
   List<PeerAgentModel> get models => _models;
@@ -56,6 +89,17 @@ class AgentRuntimeController extends ChangeNotifier {
   bool get modelsSwitchable => _modelsSwitchable;
   Map<String, String> get modelOptionValues => _modelOptionValues;
   AgentRuntimeIssue get modelsIssue => _modelsIssue;
+
+  /// 惜宝当前是否正在使用本机 ACP 引擎（此时模型列表与切换均指向该引擎）。
+  ///
+  /// 优先以与当前 `_models` 列表同源的 `_modelsBackendKind` 为准，避免跨端切换大脑后
+  /// 列表已经更新但 `_sheBackend` 尚未刷新时，选模型误走直连 API 通道。
+  bool get sheUsingEngine => sheUsingEngineFrom(
+        isShe: kind == AgentDetailKind.she,
+        effectiveKind: _sheBackend?.effectiveKind,
+        modelsBackendKind: _modelsBackendKind,
+        rowUsesEngine: sheUsesLocalEngine(_agent),
+      );
 
   /// 模型带参数（Fast / Context …）时用 Cursor 面板，否则用下拉。
   bool get modelsParameterized => _models.any((m) => m.options.isNotEmpty);
@@ -142,12 +186,31 @@ class AgentRuntimeController extends ChangeNotifier {
           unawaited(refreshSessionSync());
       }
     });
+    if (kind == AgentDetailKind.she) {
+      _peerListSub = PeerConnectionManager.instance.peerListChanged.listen((_) {
+        if (_sheBackendSwitching) return;
+        unawaited(_syncSheBackendFromRow());
+      });
+    }
+  }
+
+  /// 跨端切换惜宝大脑后（主机推 `she_model` 写进本地库并触发 `peerListChanged`），
+  /// 同步刷新内存里的 `_agent` 与 `_sheBackend`，保持详情页和编辑页状态一致。
+  Future<void> _syncSheBackendFromRow() async {
+    final prev = sheBackendSignatureOf(sheBackendMetadata(_agent));
+    await refreshAgentRow();
+    if (_disposed) return;
+    if (prev != sheBackendSignatureOf(sheBackendMetadata(_agent))) {
+      await refreshSheBackend();
+    }
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _connSub?.cancel();
     _metaSub?.cancel();
+    _peerListSub?.cancel();
     super.dispose();
   }
 
@@ -215,6 +278,7 @@ class AgentRuntimeController extends ChangeNotifier {
           _sheBackend = res.state;
         }
         await refreshAgentRow();
+        await refreshModels(force: true);
         return null;
       }
       return res.error.isNotEmpty ? res.error : '切换失败';
@@ -234,6 +298,7 @@ class AgentRuntimeController extends ChangeNotifier {
     _currentModel = cached.current;
     _modelsSwitchable = cached.switchable;
     _modelOptionValues = cached.optionValues;
+    _modelsBackendKind = cached.backendKind;
     _modelsIssue =
         _models.isEmpty ? AgentRuntimeIssue.unsupported : AgentRuntimeIssue.none;
     _modelsLoading = false;
@@ -253,6 +318,7 @@ class AgentRuntimeController extends ChangeNotifier {
       _currentModel = cached.current;
       _modelsSwitchable = cached.switchable;
       _modelOptionValues = cached.optionValues;
+      _modelsBackendKind = cached.backendKind;
       _modelsIssue = _models.isEmpty && !peerLinkUp
           ? AgentRuntimeIssue.peerOffline
           : (_models.isEmpty ? AgentRuntimeIssue.unsupported : AgentRuntimeIssue.none);
@@ -265,6 +331,7 @@ class AgentRuntimeController extends ChangeNotifier {
         _currentModel = null;
         _modelsSwitchable = true;
         _modelOptionValues = const {};
+        _modelsBackendKind = null;
         _modelsIssue = AgentRuntimeIssue.peerOffline;
         _modelsLoading = false;
         notifyListeners();
@@ -289,13 +356,14 @@ class AgentRuntimeController extends ChangeNotifier {
     _currentModel = outcome.list.current;
     _modelsSwitchable = outcome.list.switchable;
     _modelOptionValues = outcome.list.optionValues;
+    _modelsBackendKind = outcome.list.backendKind;
     _modelsIssue =
         _models.isEmpty ? AgentRuntimeIssue.unsupported : AgentRuntimeIssue.none;
     _modelsLoading = false;
     notifyListeners();
   }
 
-  /// 选模型。惜宝走储物袋名单，其余走 `agent_models_set_req`。
+  /// 选模型。惜宝在直连 API 模式下走储物袋名单，其余（含惜宝使用本机引擎）走 `agent_models_set_req`。
   Future<AgentActionFailure?> selectModel(String value) async {
     if (value == _currentModel || _modelSwitching) return null;
     final peerId = _agent.sourcePeerId;
@@ -310,7 +378,7 @@ class AgentRuntimeController extends ChangeNotifier {
 
     final bool ok;
     final String? error;
-    if (kind == AgentDetailKind.she) {
+    if (kind == AgentDetailKind.she && !sheUsingEngine) {
       ok = await PeerAgentClientService.instance.setSheModel(
         peerId: peerId,
         catalogId: value,

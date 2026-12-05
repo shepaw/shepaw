@@ -173,5 +173,79 @@ void main() {
       expect(state.firstNeedsLoginCandidate?.id, 'claude-code');
       expect(state.candidates[1].isReady, isTrue);
     });
+    test('installed readiness does not trigger firstNeedsLoginCandidate', () {
+      final state = SheBackendState.fromJson({
+        'ok': true,
+        'mode': 'auto',
+        'effective': {'kind': 'unconfigured'},
+        'candidates': [
+          {
+            'id': 'codebuddy',
+            'name': 'CodeBuddy Code',
+            'available': true,
+            'readiness': 'installed',
+            'she_priority': 50,
+          },
+        ],
+      });
+
+      expect(state.candidates.single.readiness, 'installed');
+      expect(state.candidates.single.available, isTrue);
+      expect(state.candidates.single.isReady, isFalse);
+      expect(state.candidates.single.needsLogin, isFalse);
+      expect(state.firstNeedsLoginCandidate, isNull);
+    });
+  });
+
+  group('PeerModelsList backendKind and extended engine names', () {
+    test('parses and serializes engine backend metadata', () {
+      final list = PeerModelsList.fromJson({
+        'models': [
+          {'value': 'grok-4.7', 'display_name': 'Grok 4.7'},
+        ],
+        'current': 'grok-4.7',
+        'switchable': true,
+        'backend_kind': 'engine',
+        'engine_id': 'cursor',
+      });
+
+      expect(list.isEngineBackend, isTrue);
+      expect(list.backendKind, 'engine');
+      expect(list.engineId, 'cursor');
+      expect(list.current, 'grok-4.7');
+
+      final serialized = list.toJson();
+      expect(serialized['backend_kind'], 'engine');
+      expect(serialized['engine_id'], 'cursor');
+
+      final apiList = PeerModelsList.fromJson({
+        'models': const [],
+        'backend_kind': 'api',
+      });
+      expect(apiList.isEngineBackend, isFalse);
+      expect(apiList.backendKind, 'api');
+      expect(apiList.engineId, isNull);
+    });
+
+    test('renders friendly names for non-core host engines', () {
+      expect(sheEngineDisplayName('tclaude'), 'TClaude');
+      expect(sheEngineDisplayName('codebuddy'), 'CodeBuddy Code');
+      expect(sheEngineDisplayName('kimi'), 'Kimi CLI');
+      expect(sheEngineDisplayName('qoder'), 'Qoder');
+
+      final meta = <String, dynamic>{};
+      applyHostSheModelMetadata(meta, {
+        'has_main_model': true,
+        'model': 'claude-sonnet-4',
+        'backend': {
+          'kind': 'engine',
+          'engine_id': 'tclaude',
+          'auto_selected': false,
+        },
+      });
+      final she = _hostShe(meta);
+      expect(sheUsesLocalEngine(she), isTrue);
+      expect(sheBackendLabel(she, isZh: true), '本机 TClaude');
+    });
   });
 }
