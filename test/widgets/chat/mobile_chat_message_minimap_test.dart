@@ -6,7 +6,7 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shepaw/l10n/app_localizations.dart';
 import 'package:shepaw/models/message.dart';
 import 'package:shepaw/widgets/chat/chat_message_minimap.dart'
-    show ChatMinimapPainter;
+    show ChatMinimapPainter, chatMinimapRailLinger;
 import 'package:shepaw/widgets/chat/chat_nav_entry.dart';
 import 'package:shepaw/widgets/chat/mobile_chat_message_minimap.dart'
     show
@@ -168,40 +168,44 @@ ChatMinimapPainter _painter(WidgetTester tester) => tester
     .painter! as ChatMinimapPainter;
 
 void main() {
-  testWidgets('常态隐藏细轨，但保留长按边缘热区', (tester) async {
+  testWidgets('常态不显示导航条', (tester) async {
     final harness = _Harness();
     await tester.pumpWidget(harness.app());
-    expect(find.byKey(_Harness.edgeKey), findsOneWidget);
+    expect(find.byKey(_Harness.edgeKey), findsNothing);
     expect(find.byKey(_Harness.railKey), findsNothing);
   });
 
-  testWidgets('滚动可见时浮现细轨，滚动结束自动收起', (tester) async {
+  testWidgets('滚动可见，停下后停留再消失；滚动中不消失', (tester) async {
     final harness = _Harness();
     await tester.pumpWidget(harness.app(scrolling: true));
     expect(find.byKey(_Harness.railKey), findsOneWidget);
     harness.scrollActive.value = false;
     await tester.pump();
+    expect(find.byKey(_Harness.railKey), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.byKey(_Harness.railKey), findsOneWidget);
+    harness.scrollActive.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1200));
+    expect(find.byKey(_Harness.railKey), findsOneWidget);
+    harness.scrollActive.value = false;
+    await tester.pump();
+    await tester.pump(chatMinimapRailLinger);
     expect(find.byKey(_Harness.railKey), findsNothing);
   });
 
-  testWidgets('短按边缘不弹出索引条也不触发跳转', (tester) async {
+  testWidgets('未滚动时没有可点的导航条', (tester) async {
     final harness = _Harness();
     await tester.pumpWidget(harness.app());
-    final center = tester.getCenter(find.byKey(_Harness.edgeKey));
-    final gesture = await tester.startGesture(center);
-    await tester.pump(const Duration(milliseconds: 100));
-    await gesture.up();
-    await tester.pump();
+    expect(find.byKey(_Harness.edgeKey), findsNothing);
     expect(find.byKey(_Harness.railKey), findsNothing);
     expect(harness.selected, isEmpty);
-    expect(harness.scrubbed, isEmpty);
-    expect(harness.engageCalls, 0);
   });
 
   testWidgets('长按只呼出索引条与预览，不立即跳转；拖动后松手精确跳转',
       (tester) async {
     final harness = _Harness();
-    await tester.pumpWidget(harness.app());
+    await tester.pumpWidget(harness.app(scrolling: true));
     final center = tester.getCenter(find.byKey(_Harness.edgeKey));
     final gesture = await tester.startGesture(center);
     await tester.pump(const Duration(milliseconds: 340));
@@ -232,13 +236,13 @@ void main() {
         .clamp(0, painterBeforeRelease.entries.length - 1);
     expect(harness.selected.single.messageId,
         painterBeforeRelease.entries[index].messageId);
-    expect(find.byKey(_Harness.railKey), findsNothing);
+    expect(find.byKey(_Harness.railKey), findsOneWidget);
     expect(find.byKey(const Key('chat_mobile_minimap_preview')), findsNothing);
   });
 
   testWidgets('顶部旧历史点触发加载更早而非选中消息', (tester) async {
     final harness = _Harness();
-    await tester.pumpWidget(harness.app(hasMoreOlder: true));
+    await tester.pumpWidget(harness.app(scrolling: true, hasMoreOlder: true));
     final center = tester.getCenter(find.byKey(_Harness.edgeKey));
     final gesture = await tester.startGesture(
       Offset(center.dx, 4),
@@ -258,7 +262,7 @@ void main() {
 
   testWidgets('局部截断的点回落到最早可见刻度，不误触发加载更早', (tester) async {
     final harness = _Harness();
-    await tester.pumpWidget(harness.app(count: 260));
+    await tester.pumpWidget(harness.app(scrolling: true, count: 260));
     final center = tester.getCenter(find.byKey(_Harness.edgeKey));
     final gesture = await tester.startGesture(Offset(center.dx, 50));
     await tester.pump(const Duration(milliseconds: 340));
@@ -275,7 +279,7 @@ void main() {
 
   testWidgets('进入顶部旧历史点后不再补发拖拽跳转', (tester) async {
     final harness = _Harness();
-    await tester.pumpWidget(harness.app(hasMoreOlder: true));
+    await tester.pumpWidget(harness.app(scrolling: true, hasMoreOlder: true));
     final center = tester.getCenter(find.byKey(_Harness.edgeKey));
     // Track starts at (600 - 512) / 2 = 44; the dots occupy y=44..58.
     final gesture = await tester.startGesture(Offset(center.dx, 120));
@@ -298,7 +302,7 @@ void main() {
   testWidgets('边缘热区让位给列表纵向滚动', (tester) async {
     final harness = _Harness();
     await tester.pumpWidget(
-      harness.app(withUnderlay: true, withDrawer: true),
+      harness.app(scrolling: true, withUnderlay: true, withDrawer: true),
     );
     final center = tester.getCenter(find.byKey(_Harness.edgeKey));
     final gesture = await tester.startGesture(Offset(center.dx, 300));
@@ -321,7 +325,7 @@ void main() {
     for (final slow in <bool>[false, true]) {
       final harness = _Harness();
       await tester.pumpWidget(
-        harness.app(withUnderlay: true, withDrawer: true),
+        harness.app(scrolling: true, withUnderlay: true, withDrawer: true),
       );
       final center = tester.getCenter(find.byKey(_Harness.edgeKey));
       final gesture = await tester.startGesture(Offset(center.dx, 300));
@@ -346,20 +350,23 @@ void main() {
     }
   });
 
-  testWidgets('细轨可见时不拦截点按', (tester) async {
+  testWidgets('可见时点击刻度会跳转', (tester) async {
     final harness = _Harness();
     await tester.pumpWidget(harness.app(scrolling: true, withUnderlay: true));
     final railCenter = tester.getCenter(find.byKey(_Harness.railKey));
     await tester.tapAt(railCenter);
     await tester.pump();
-    expect(harness.selected, isEmpty);
+    expect(harness.selected, hasLength(1));
     expect(harness.scrubbed, isEmpty);
-    expect(harness.engageCalls, 0);
   });
 
   testWidgets('拖拽期间位置变化不滑动压缩窗口', (tester) async {
     final harness = _Harness();
-    await tester.pumpWidget(harness.app(count: 85, hasMoreOlder: true));
+    await tester.pumpWidget(harness.app(
+      scrolling: true,
+      count: 85,
+      hasMoreOlder: true,
+    ));
     await tester.pump();
     final center = tester.getCenter(find.byKey(_Harness.edgeKey));
     final gesture = await tester.startGesture(center);
@@ -389,7 +396,7 @@ void main() {
 
   testWidgets('长按拖拽被取消时只收起索引条，不提交跳转', (tester) async {
     final harness = _Harness();
-    await tester.pumpWidget(harness.app());
+    await tester.pumpWidget(harness.app(scrolling: true));
     final center = tester.getCenter(find.byKey(_Harness.edgeKey));
     final gesture = await tester.startGesture(center);
     await tester.pump(const Duration(milliseconds: 340));
@@ -400,13 +407,13 @@ void main() {
     await gesture.cancel();
     await tester.pump();
     expect(harness.selected, isEmpty);
-    expect(find.byKey(_Harness.railKey), findsNothing);
+    expect(find.byKey(_Harness.railKey), findsOneWidget);
     expect(find.byKey(const Key('chat_mobile_minimap_preview')), findsNothing);
   });
 
   testWidgets('多指触摸时只有第一根手指驱动索引条', (tester) async {
     final harness = _Harness();
-    await tester.pumpWidget(harness.app(withDrawer: true));
+    await tester.pumpWidget(harness.app(scrolling: true, withDrawer: true));
     final center = tester.getCenter(find.byKey(_Harness.edgeKey));
     final first = await tester.startGesture(center);
     await tester.pump();
@@ -430,7 +437,7 @@ void main() {
 
   testWidgets('长按不动直接松手只收起索引条，不提交跳转', (tester) async {
     final harness = _Harness();
-    await tester.pumpWidget(harness.app());
+    await tester.pumpWidget(harness.app(scrolling: true));
     final center = tester.getCenter(find.byKey(_Harness.edgeKey));
     final gesture = await tester.startGesture(center);
     await tester.pump(const Duration(milliseconds: 340));
@@ -439,14 +446,14 @@ void main() {
     await tester.pump();
     expect(harness.selected, isEmpty);
     expect(harness.scrubbed, isEmpty);
-    expect(find.byKey(_Harness.railKey), findsNothing);
+    expect(find.byKey(_Harness.railKey), findsOneWidget);
     expect(find.byKey(const Key('chat_mobile_minimap_preview')), findsNothing);
   });
 
   testWidgets('热区、细轨与预览卡都在左侧，细轨完全落在默认 16px 左留白内',
       (tester) async {
     final harness = _Harness();
-    await tester.pumpWidget(harness.app());
+    await tester.pumpWidget(harness.app(scrolling: true));
     final edgeRect = tester.getRect(find.byKey(_Harness.edgeKey));
     expect(edgeRect.left, 0);
     expect(edgeRect.right, lessThanOrEqualTo(20));
@@ -469,7 +476,10 @@ void main() {
   testWidgets('横屏左安全区下热区、细轨与预览卡避开左刘海', (tester) async {
     final harness = _Harness();
     await tester.pumpWidget(
-      harness.app(mediaPadding: const EdgeInsets.only(left: 44)),
+      harness.app(
+        scrolling: true,
+        mediaPadding: const EdgeInsets.only(left: 44),
+      ),
     );
     final edgeRect = tester.getRect(find.byKey(_Harness.edgeKey));
     expect(edgeRect.left, 44);
@@ -490,6 +500,7 @@ void main() {
   testWidgets('气泡长按菜单与左侧边缘长按各自生效、互不抢事件', (tester) async {
     final harness = _Harness();
     await tester.pumpWidget(harness.app(
+      scrolling: true,
       withUnderlay: true,
       withDrawer: true,
       withBubbleLongPress: true,
@@ -547,10 +558,10 @@ void main() {
     expect(_painter(tester).activeIndex, 2);
   });
 
-  testWidgets('条目不足三条时只保留热区', (tester) async {
+  testWidgets('条目不足三条时不显示导航条', (tester) async {
     final harness = _Harness();
-    await tester.pumpWidget(harness.app(count: 2));
-    expect(find.byKey(_Harness.edgeKey), findsOneWidget);
+    await tester.pumpWidget(harness.app(scrolling: true, count: 2));
+    expect(find.byKey(_Harness.edgeKey), findsNothing);
     expect(find.byKey(_Harness.railKey), findsNothing);
     expect(tester.takeException(), isNull);
   });

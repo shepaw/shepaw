@@ -12,6 +12,9 @@ import '../../models/message.dart';
 import '../../theme/app_theme.dart';
 import 'chat_nav_entry.dart';
 
+/// How long the rail stays after a manual scroll or a pointer leaves it.
+const Duration chatMinimapRailLinger = Duration(milliseconds: 1200);
+
 typedef ChatNavEntryCallback = void Function(ChatNavEntry entry);
 typedef ChatNavBottomResolver = bool Function(Iterable<ItemPosition> positions);
 
@@ -43,6 +46,10 @@ class ChatMessageMinimap extends StatefulWidget {
   final VoidCallback onLoadOlder;
   final ChatNavBottomResolver isAtBottom;
 
+  /// User-driven list scrolling. Null keeps the rail visible (tests). When
+  /// set, the rail appears while this is true and lingers briefly after.
+  final ValueListenable<bool>? scrollActive;
+
   const ChatMessageMinimap({
     super.key,
     required this.messages,
@@ -61,6 +68,7 @@ class ChatMessageMinimap extends StatefulWidget {
     required this.onEngageUserScrolledUp,
     required this.onLoadOlder,
     required this.isAtBottom,
+    this.scrollActive,
     this.channelId,
     this.reverse = true,
   });
@@ -115,6 +123,9 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
   double _currentPointerIndex = -1;
   int _activeFullIndex = -1;
   ItemPositionsListener? _attachedPositionsListener;
+  ValueListenable<bool>? _attachedScrollActive;
+  bool _railShown = true;
+  Timer? _railHideTimer;
 
   @override
   void initState() {
@@ -131,6 +142,10 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
     _pointerTicker = createTicker(_onPointerTick);
     widget.contentListenable.addListener(_onContentChanged);
     widget.streamingListenable.addListener(_onStreamingChanged);
+    if (widget.scrollActive != null) {
+      _railShown = widget.scrollActive!.value;
+      _attachScrollActive();
+    }
     _syncEntries();
     _activeFullIndex = _resolveActiveIndex();
     _attachPositionsListener();
@@ -155,6 +170,13 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
     if (oldWidget.itemPositionsListener != widget.itemPositionsListener) {
       _attachPositionsListener();
     }
+    if (oldWidget.scrollActive != widget.scrollActive) {
+      if (widget.scrollActive == null) {
+        _railHideTimer?.cancel();
+        _railShown = true;
+      }
+      _attachScrollActive();
+    }
     if (oldWidget.channelId != widget.channelId ||
         oldWidget.reverse != widget.reverse) {
       _resetForChannel();
@@ -169,6 +191,8 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
     widget.streamingListenable.removeListener(_onStreamingChanged);
     _attachedPositionsListener?.itemPositions
         .removeListener(_onPositionsChanged);
+    _attachedScrollActive?.removeListener(_onRailScrollActive);
+    _railHideTimer?.cancel();
     _previewHideTimer?.cancel();
     _scrubThrottleTimer?.cancel();
     _pointerTicker?.dispose();
@@ -183,6 +207,42 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
     _attachedPositionsListener = widget.itemPositionsListener;
     widget.itemPositionsListener.itemPositions
         .addListener(_onPositionsChanged);
+  }
+
+  void _attachScrollActive() {
+    _attachedScrollActive?.removeListener(_onRailScrollActive);
+    _attachedScrollActive = widget.scrollActive;
+    widget.scrollActive?.addListener(_onRailScrollActive);
+  }
+
+  void _onRailScrollActive() {
+    final active = widget.scrollActive?.value ?? true;
+    if (active) {
+      _railHideTimer?.cancel();
+      if (!_railShown && mounted) setState(() => _railShown = true);
+      return;
+    }
+    _scheduleRailHide();
+  }
+
+  /// Keep the rail up while the pointer is on it. Otherwise hide shortly
+  /// after the list stops.
+  void _scheduleRailHide() {
+    if (widget.scrollActive == null) return;
+    if (_isHovering || _scrubbing || (widget.scrollActive?.value ?? false)) {
+      _railHideTimer?.cancel();
+      return;
+    }
+    _railHideTimer?.cancel();
+    _railHideTimer = Timer(chatMinimapRailLinger, () {
+      if (!mounted) return;
+      if (_isHovering ||
+          _scrubbing ||
+          (widget.scrollActive?.value ?? false)) {
+        return;
+      }
+      setState(() => _railShown = false);
+    });
   }
 
   int _resolveActiveIndex() {
@@ -440,6 +500,7 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
             );
             final entries = compression.entries;
             if (entries.length < 3) return const SizedBox.shrink();
+            if (!_railShown) return const SizedBox.shrink();
 
             final showOlderDots =
                 hasMoreOlder || compression.hasOlderTruncation;
@@ -588,6 +649,7 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
             onEnter: (event) {
               final wasHovering = _isHovering;
               _isHovering = true;
+              _railHideTimer?.cancel();
               _previewHideTimer?.cancel();
               _updatePointer(event.localPosition.dy);
               if (!wasHovering && mounted) setState(() {});
@@ -600,6 +662,7 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
             onExit: (_) {
               _isHovering = false;
               _schedulePreviewHide();
+              _scheduleRailHide();
               if (!_showPreview && !_scrubbing && mounted) setState(() {});
             },
             child: GestureDetector(
@@ -862,6 +925,7 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
 
   void _handleDragStart(DragStartDetails details) {
     _previewHideTimer?.cancel();
+    _railHideTimer?.cancel();
     _scrubbing = true;
     _scrubThrottleTimer?.cancel();
     _scrubThrottleTimer = null;
@@ -889,7 +953,10 @@ class _ChatMessageMinimapState extends State<ChatMessageMinimap>
     // A canceled drag must not jump/highlight a message the user never chose.
     if (select && entry != null) widget.onSelectEntry(entry);
     _hoveredOlderHint = false;
-    if (!_isHovering) _schedulePreviewHide();
+    if (!_isHovering) {
+      _schedulePreviewHide();
+      _scheduleRailHide();
+    }
     // Re-enable active tracking only after the final selection is dispatched.
     if (mounted) _onPositionsChanged();
   }

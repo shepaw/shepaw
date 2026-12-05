@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -7,7 +8,7 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../theme/app_theme.dart';
-import 'chat_message_minimap.dart' show ChatMinimapPainter;
+import 'chat_message_minimap.dart' show ChatMinimapPainter, chatMinimapRailLinger;
 import 'chat_nav_entry.dart';
 
 /// Stable keys for the overlay's Stack children and for widget tests.
@@ -27,11 +28,10 @@ const double _edgeWidth = 18.0;
 
 /// Touch-first phase-two minimap for mobile chat.
 ///
-/// There is no hover state: a thin left-side rail is painted while the list is
-/// scrolling or while the user is scrubbing, and a long press on the left edge
-/// strip pins it in place. The rail and the preview are [IgnorePointer] — only
-/// the edge strip is interactive. A drag only moves the rail highlight and
-/// preview; the message list jumps when the finger lifts.
+/// There is no hover state. A manual scroll of the message list reveals the
+/// left rail; it stays up briefly after the list stops, and stays up while a
+/// finger is on it. A tap jumps to that tick. A long-press drag only moves
+/// the highlight until the finger lifts.
 ///
 /// The rail sits within the message list's default 16px left padding (ticks
 /// span x=2..14), so ChatScreen does not shift bubbles or reserve extra margin
@@ -118,10 +118,16 @@ class _MobileChatMessageMinimapState
   ValueListenable<bool>? _attachedScrollActive;
   ValueListenable<bool>? _attachedHasMoreOlder;
 
+  /// Rail stays after [scrollActive] drops, until [chatMinimapRailLinger]
+  /// passes with no finger on it and no further scrolling.
+  bool _shown = false;
+  Timer? _hideTimer;
+
   @override
   void initState() {
     super.initState();
     _hasMoreOlder = widget.hasMoreOlderMessages.value;
+    _shown = widget.scrollActive.value;
     _attachScrollActive();
     _attachHasMoreOlder();
     _attachPositionsListener();
@@ -136,6 +142,7 @@ class _MobileChatMessageMinimapState
     _attachedHasMoreOlder?.removeListener(_onHasMoreOlderChanged);
     _attachedPositionsListener?.itemPositions
         .removeListener(_onPositionsChanged);
+    _hideTimer?.cancel();
     super.dispose();
   }
 
@@ -192,10 +199,29 @@ class _MobileChatMessageMinimapState
 
   void _onScrollActiveChanged() {
     if (!mounted) return;
-    if (widget.scrollActive.value && !_interacting) {
-      _activeFullIndex = _resolveActiveIndex();
+    if (widget.scrollActive.value) {
+      _hideTimer?.cancel();
+      if (!_shown) {
+        if (!_interacting) _activeFullIndex = _resolveActiveIndex();
+        setState(() => _shown = true);
+      } else if (!_interacting) {
+        _activeFullIndex = _resolveActiveIndex();
+      }
+      return;
     }
-    setState(() {});
+    _scheduleHide();
+  }
+
+  void _scheduleHide() {
+    if (_interacting || widget.scrollActive.value) {
+      _hideTimer?.cancel();
+      return;
+    }
+    _hideTimer?.cancel();
+    _hideTimer = Timer(chatMinimapRailLinger, () {
+      if (!mounted || _interacting || widget.scrollActive.value) return;
+      setState(() => _shown = false);
+    });
   }
 
   void _onHasMoreOlderChanged() {
@@ -310,7 +336,6 @@ class _MobileChatMessageMinimapState
     final leftInset = MediaQuery.paddingOf(context).left;
     final edgeLeft = leftInset;
     final railLeft = leftInset;
-    final scrolling = widget.scrollActive.value;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -328,10 +353,9 @@ class _MobileChatMessageMinimapState
         _trackTop = math.max(0.0, (viewportHeight - trackHeight) / 2);
         _trackHeight = trackHeight;
 
-        // While idle, skip compression and painter work completely; keep the
-        // exact same Stack depth so entering a long press never disposes the
-        // in-flight LongPressGestureRecognizer on _edgeStrip.
-        final showRail = scrolling || _interacting;
+        // Shown while the list is being dragged and for a short linger after,
+        // and the whole time a finger is on the rail.
+        final showRail = _shown || _interacting;
         final _TrackLayout? layout;
         if (showRail) {
           final hasMoreOlder = widget.hasMoreOlderMessages.value;
@@ -394,7 +418,7 @@ class _MobileChatMessageMinimapState
                   ),
                 ),
               ),
-            _edgeStrip(edgeLeft),
+            if (layout != null) _edgeStrip(edgeLeft),
             if (layout != null &&
                 _interacting &&
                 (_olderHintActive || activeEntry != null))
@@ -431,8 +455,12 @@ class _MobileChatMessageMinimapState
                   LongPressGestureRecognizer>(
             () => LongPressGestureRecognizer(duration: _longPressDelay),
             (instance) {
-              instance.onLongPressStart = (details) =>
-                  _activateInteraction(_trackLocalY(details.localPosition.dy));
+              instance.onLongPressStart = (details) {
+                _hideTimer?.cancel();
+                _activateInteraction(
+                  _trackLocalY(details.localPosition.dy),
+                );
+              };
               instance.onLongPressMoveUpdate = (details) {
                 _didDrag = true;
                 // Highlight and preview follow the finger. The list waits
@@ -448,7 +476,11 @@ class _MobileChatMessageMinimapState
             },
           ),
         },
-        child: const SizedBox.expand(),
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTapUp: _handleTapUp,
+          child: const SizedBox.expand(),
+        ),
       ),
     );
   }
@@ -592,6 +624,7 @@ class _MobileChatMessageMinimapState
     _interacting = true;
     _frozenActiveFullIndex = activeFullIndex;
     widget.onEngageUserScrolledUp();
+    _hideTimer?.cancel();
     if (mounted) setState(() {});
     // Summoning the rail must not move the list. A later drag only updates
     // the highlight; the list moves on release.
@@ -625,6 +658,28 @@ class _MobileChatMessageMinimapState
     if (widget.scrollActive.value) {
       _activeFullIndex = _resolveActiveIndex();
     }
+    _scheduleHide();
+    if (mounted) setState(() {});
+  }
+
+  void _handleTapUp(TapUpDetails details) {
+    _hideTimer?.cancel();
+    _updatePointer(_trackLocalY(details.localPosition.dy));
+    final entry = _activeEntry;
+    final olderHint = _olderHintActive;
+    _activeEntry = null;
+    _activeEntryIndex = null;
+    _olderHintActive = false;
+    if (olderHint) {
+      if (_hasMoreOlder) {
+        widget.onLoadOlder();
+      } else if (_visibleEntries.isNotEmpty) {
+        widget.onSelectEntry(_visibleEntries.first);
+      }
+    } else if (entry != null) {
+      widget.onSelectEntry(entry);
+    }
+    _scheduleHide();
     if (mounted) setState(() {});
   }
 

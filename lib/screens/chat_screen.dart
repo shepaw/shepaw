@@ -246,10 +246,11 @@ class _ChatScreenState extends State<ChatScreen>
   int _navScrollGeneration = 0;
   bool _navControllerDisposed = false;
 
-  /// Drives the mobile minimap rail directly (ValueListenableBuilder inside the
-  /// widget); scroll notifications must not rebuild the whole chat screen.
+  /// True while the user is dragging or wheeling the message list. Both rails
+  /// listen and linger briefly after this drops, without rebuilding the screen.
   final ValueNotifier<bool> _mobileMinimapScrollActive =
       ValueNotifier<bool>(false);
+  Timer? _minimapWheelIdle;
 
   void _setMobileMinimapScrollActive(bool active) {
     if (!mounted) return;
@@ -560,6 +561,7 @@ class _ChatScreenState extends State<ChatScreen>
     _otherSessionsUnreadDebounce?.cancel();
     _hasOtherSessionsUnread.dispose();
     _mobileMinimapScrollActive.dispose();
+    _minimapWheelIdle?.cancel();
     _controller.removeListener(_onControllerChanged);
     _navControllerDisposed = true;
     _controller.dispose();
@@ -4559,7 +4561,17 @@ class _ChatScreenState extends State<ChatScreen>
                           onPointerUp: (_) => _isPointerDown = false,
                           onPointerCancel: (_) => _isPointerDown = false,
                           onPointerSignal: (event) {
-                            if (event is PointerScrollEvent) {
+                            if (event is PointerScrollEvent &&
+                                event.scrollDelta.dy.abs() > 0.5) {
+                              _setMobileMinimapScrollActive(true);
+                              _minimapWheelIdle?.cancel();
+                              _minimapWheelIdle = Timer(
+                                const Duration(milliseconds: 180),
+                                () {
+                                  if (!mounted || _isScrollActive) return;
+                                  _setMobileMinimapScrollActive(false);
+                                },
+                              );
                               // Wheel / trackpad scrolling upward visually: dy < 0.
                               if (event.scrollDelta.dy < -0.5) {
                                 _lastUserScrollDirection =
@@ -4577,7 +4589,11 @@ class _ChatScreenState extends State<ChatScreen>
                                   notification.metrics;
                               if (notification is ScrollStartNotification) {
                                 _isScrollActive = true;
-                                _setMobileMinimapScrollActive(true);
+                                // 手指、滚动条拖动，或非程序触发的滚轮，才唤出导航条。
+                                if (notification.dragDetails != null ||
+                                    !_isProgrammaticScrolling) {
+                                  _setMobileMinimapScrollActive(true);
+                                }
                                 if (notification.dragDetails != null &&
                                     _isProgrammaticScrolling) {
                                   _isProgrammaticScrolling = false;
@@ -4727,6 +4743,7 @@ class _ChatScreenState extends State<ChatScreen>
                         navIndex: navIndex,
                         metadataRevision: c.messageMetadataRevision,
                         channelId: c.currentChannelId,
+                        scrollActive: _mobileMinimapScrollActive,
                         onSelectEntry: (entry) =>
                             unawaited(_scrollToNavEntry(entry)),
                         onScrubEntry: _jumpToNavEntry,
