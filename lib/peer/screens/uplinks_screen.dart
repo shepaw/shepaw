@@ -8,6 +8,7 @@ import '../../models/agent_node.dart';
 import '../../models/remote_agent.dart';
 import '../../service_locator.dart' show getIt;
 import '../../services/local_database_service.dart';
+import '../../services/she_service.dart';
 import '../../storage/pouch_session.dart';
 import '../../utils/platform_utils.dart';
 import '../../widgets/qr_scanner_view.dart';
@@ -15,6 +16,22 @@ import '../models/pairing_payload.dart';
 import '../models/uplink.dart';
 import '../services/hub_uplink_service.dart';
 import '../widgets/peer_pairing_confirm_card.dart';
+
+/// 「加入其他主机」可勾选的本机 Agent：只认本机 Hub 的 peer 条目、不带节点
+/// 归属，且排除惜宝——她不在 agents.json 里，勾了也不会出现在 A 侧名册。
+List<RemoteAgent> shareableLocalAgents(
+  Iterable<RemoteAgent> all,
+  String hostId,
+) =>
+    [
+      for (final agent in all)
+        if (agent.protocol == ProtocolType.peer &&
+            agent.sourcePeerId == hostId &&
+            AgentNodeInfo.of(agent).nodeId == null &&
+            !SheService.isSheIdentity(agent.id, agent.metadata) &&
+            !SheService.isSheIdentity(agent.remoteAgentId))
+          agent,
+    ];
 
 /// 提供方 A 的「加入其他主机」管理页（设计 §E.2）。
 ///
@@ -277,7 +294,8 @@ class _UplinksScreenState extends State<UplinksScreen> {
             title: const Text('粘贴加入码'),
             subtitle: const Text('粘贴 shepaw://peer 链接'),
             trailing: const Icon(Icons.chevron_right),
-            onTap: _busy ? null : () => unawaited(_startJoin(_JoinSource.paste)),
+            onTap:
+                _busy ? null : () => unawaited(_startJoin(_JoinSource.paste)),
           ),
         ],
       ),
@@ -438,16 +456,13 @@ class _UplinkJoinPage extends StatefulWidget {
       }
       final all = await getIt<LocalDatabaseService>().getAllRemoteAgents();
       final agents = <_LocalAgent>[
-        for (final agent in all)
-          if (agent.protocol == ProtocolType.peer &&
-              agent.sourcePeerId == hostId &&
-              AgentNodeInfo.of(agent).nodeId == null)
-            _LocalAgent(
-              id: (agent.remoteAgentId?.trim().isNotEmpty ?? false)
-                  ? agent.remoteAgentId!.trim()
-                  : agent.id,
-              name: agent.name,
-            ),
+        for (final agent in shareableLocalAgents(all, hostId))
+          _LocalAgent(
+            id: (agent.remoteAgentId?.trim().isNotEmpty ?? false)
+                ? agent.remoteAgentId!.trim()
+                : agent.id,
+            name: agent.name,
+          ),
       ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
       return agents;
     } catch (_) {
@@ -768,7 +783,8 @@ class _UplinkCard extends StatelessWidget {
                   icon: Icons.bolt_outlined,
                   label: '活跃回合 ${uplink.activeTurns}',
                 ),
-                _InfoChip(icon: Icons.security_outlined, label: uplink.modeLabel),
+                _InfoChip(
+                    icon: Icons.security_outlined, label: uplink.modeLabel),
                 if (uplink.capabilities.isNotEmpty)
                   _InfoChip(
                     icon: Icons.extension_outlined,
@@ -832,8 +848,7 @@ class _UplinkCard extends StatelessWidget {
                 value: uplink.archiveExternal,
                 onChanged: busy
                     ? null
-                    : (value) =>
-                        _update(fp, () => {'archive_external': value}),
+                    : (value) => _update(fp, () => {'archive_external': value}),
               ),
               SwitchListTile(
                 title: const Text('共享 Soul'),
@@ -858,14 +873,14 @@ class _UplinkCard extends StatelessWidget {
                     DropdownButton<int>(
                       value: uplink.maxConcurrency,
                       items: [
-                        const DropdownMenuItem<int>(value: 0, child: Text('自动')),
+                        const DropdownMenuItem<int>(
+                            value: 0, child: Text('自动')),
                         for (final value in {
                           1,
                           2,
                           4,
                           8,
-                          if (uplink.maxConcurrency > 0)
-                            uplink.maxConcurrency,
+                          if (uplink.maxConcurrency > 0) uplink.maxConcurrency,
                         })
                           DropdownMenuItem<int>(
                             value: value,

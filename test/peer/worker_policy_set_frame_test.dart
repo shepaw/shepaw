@@ -36,6 +36,26 @@ void main() {
       );
     });
 
+    test('策略改成功后刷通讯录快照，没注册或刷失败都不影响已生效的策略', () async {
+      var refreshes = 0;
+      await refreshDirectoryAfterPolicyChange(
+        registered: true,
+        refresh: () async => refreshes++,
+      );
+      expect(refreshes, 1);
+
+      await refreshDirectoryAfterPolicyChange(
+        registered: false,
+        refresh: () async => refreshes++,
+      );
+      expect(refreshes, 1, reason: '没注册时不该调刷新');
+
+      await refreshDirectoryAfterPolicyChange(
+        registered: true,
+        refresh: () async => throw StateError('刷新失败'),
+      );
+    });
+
     test('只认对应连接、对应 request_id 的回包', () {
       const base = <String, dynamic>{
         'type': 'worker_policy_set_resp',

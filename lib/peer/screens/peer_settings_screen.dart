@@ -45,6 +45,19 @@ const List<({String value, String label, String hint})>
   ),
 ];
 
+/// 策略改成功后刷新通讯录快照。主机推来的 `agent_list_resp` 只更新名单本身，
+/// [ContactsDirectory] 的旧快照还会让退出重进设置页读回修改前的 pouch_access。
+/// 刷新失败也不能把已经生效的策略报成操作失败，所以异常就地吞掉。
+Future<void> refreshDirectoryAfterPolicyChange({
+  required bool registered,
+  required Future<void> Function() refresh,
+}) async {
+  if (!registered) return;
+  try {
+    await refresh();
+  } catch (_) {}
+}
+
 /// 策略帧固定发往本机已登录的主机；`node_id` 是工作节点指纹。
 Map<String, dynamic> buildWorkerPolicySetRequest({
   required String requestId,
@@ -314,6 +327,11 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
         _policyTouched = true;
         _policyBusy = false;
       });
+      // 不 await：别让通讯录刷新拖住控制帧订阅的收尾。
+      unawaited(refreshDirectoryAfterPolicyChange(
+        registered: getIt.isRegistered<ContactsDirectory>(),
+        refresh: () => getIt<ContactsDirectory>().refresh(),
+      ));
     } catch (error) {
       if (!mounted) return;
       setState(() => _policyBusy = false);

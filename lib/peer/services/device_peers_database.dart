@@ -89,7 +89,10 @@ class DevicePeersDatabase {
         trust_level TEXT NOT NULL DEFAULT 'owner',
         role TEXT,
         form TEXT,
-        platform TEXT
+        platform TEXT,
+        capabilities TEXT,
+        pouch_access TEXT,
+        host_mode TEXT
       )
     ''');
     final columns = await db.rawQuery('PRAGMA table_info(paired_peers)');
@@ -102,7 +105,17 @@ class DevicePeersDatabase {
         "ALTER TABLE paired_peers ADD COLUMN trust_level TEXT NOT NULL DEFAULT 'owner'",
       );
     }
-    for (final column in const ['role', 'form', 'platform']) {
+    // 名册同步下来的能力位 / 储物袋策略 / 主机形态也要落本地缓存，
+    // 否则 PairedPeer.toJson() 带上这三个键时 INSERT OR REPLACE 会直接抛
+    // "table paired_peers has no column named ..."。
+    for (final column in const [
+      'role',
+      'form',
+      'platform',
+      'capabilities',
+      'pouch_access',
+      'host_mode',
+    ]) {
       if (!columnNames.contains(column)) {
         await db.execute('ALTER TABLE paired_peers ADD COLUMN $column TEXT');
       }

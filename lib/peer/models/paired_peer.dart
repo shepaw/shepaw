@@ -320,9 +320,10 @@ class PairedPeer {
 
   /// 转换为 JSON（用于数据库存储 / 名单帧）
   ///
-  /// 设备级 SQLite 表没有新字段的列，所以只在值非默认时追加这三个键，
-  /// 老数据照旧能 `INSERT OR REPLACE`；能力位沿用 `public_key` 的写法存
-  /// JSON 字符串，[fromJson] 同时接受数组（线上名册帧）和字符串（本地行）。
+  /// 设备级 SQLite 表已有 capabilities / pouch_access / host_mode 三列
+  /// （旧库由 ALTER TABLE 补上），只在值非默认时追加这三个键，老数据照旧
+  /// 能 `INSERT OR REPLACE`；能力位沿用 `public_key` 的写法存 JSON 字符串，
+  /// [fromJson] 同时接受数组（线上名册帧）和字符串（本地行）。
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{
       'id': id,
