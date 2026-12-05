@@ -2,6 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
 import '../models/progress_step.dart';
+import 'bounded_expandable_body.dart';
+
+/// 展开后步骤列表的最高高度：一个回合调用几十次工具时，气泡不该长到几屏，
+/// 超出部分在折叠区内部滚动。
+const double kProgressStepsExpandedMaxHeight = 320;
 
 /// 气泡上方的多层折叠区：摘要行 → 步骤列表 → 单步详情（思考正文 / 工具入参与执行结果）。
 ///
@@ -219,6 +224,14 @@ class _ProgressStepsViewState extends State<ProgressStepsView> {
     }
   }
 
+  void _setExpanded(bool value) {
+    setState(() {
+      _userToggled = true;
+      _expanded = value;
+      _persistState();
+    });
+  }
+
   bool _stepExpanded(ProgressStep step) {
     final override = _stepOverride[step.id];
     if (override != null) return override;
@@ -247,11 +260,7 @@ class _ProgressStepsViewState extends State<ProgressStepsView> {
       mainAxisSize: MainAxisSize.min,
       children: [
         GestureDetector(
-          onTap: () => setState(() {
-            _userToggled = true;
-            _expanded = !_expanded;
-            _persistState();
-          }),
+          onTap: () => _setExpanded(!_expanded),
           behavior: HitTestBehavior.opaque,
           child: Padding(
             padding: EdgeInsets.only(bottom: _expanded ? 4 : 0),
@@ -284,33 +293,45 @@ class _ProgressStepsViewState extends State<ProgressStepsView> {
             ),
           ),
         ),
-        if (_expanded)
-          Padding(
-            padding: const EdgeInsets.only(left: 6),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final step in widget.steps)
-                  _StepRow(
-                    step: step,
-                    l10n: l10n,
-                    color: headerColor,
-                    isMyMessage: widget.isMyMessage,
-                    expanded: _stepExpanded(step),
-                    streaming: widget.isStreaming && step.isRunning,
-                    bodyBuilder: widget.bodyBuilder,
-                    onToggle: step.hasExpandableContent
-                        ? () => setState(() {
-                              _userToggled = true;
-                              _stepOverride[step.id] = !_stepExpanded(step);
-                              _persistState();
-                            })
-                        : null,
-                  ),
-              ],
+        if (_expanded) ...[
+          BoundedExpandableBody(
+            maxHeight: kProgressStepsExpandedMaxHeight,
+            followTail: widget.isStreaming,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final step in widget.steps)
+                    _StepRow(
+                      step: step,
+                      l10n: l10n,
+                      color: headerColor,
+                      isMyMessage: widget.isMyMessage,
+                      expanded: _stepExpanded(step),
+                      streaming: widget.isStreaming && step.isRunning,
+                      bodyBuilder: widget.bodyBuilder,
+                      onToggle: step.hasExpandableContent
+                          ? () => setState(() {
+                                _userToggled = true;
+                                _stepOverride[step.id] = !_stepExpanded(step);
+                                _persistState();
+                              })
+                          : null,
+                    ),
+                ],
+              ),
             ),
           ),
+          // 限高后表头在气泡顶部，用户可能正看着底部的回答；这里常驻一个
+          // 收起入口，不必滑回顶部就能再折起来。
+          CollapseBlockFooter(
+            color: chevronColor,
+            label: l10n.chat_queueCollapse,
+            onTap: () => _setExpanded(false),
+          ),
+        ],
       ],
     );
   }

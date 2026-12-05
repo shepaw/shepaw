@@ -5,6 +5,7 @@ import 'package:shepaw/l10n/app_localizations.dart';
 import 'package:shepaw/l10n/app_localizations_en.dart';
 import 'package:shepaw/l10n/app_localizations_zh.dart';
 import 'package:shepaw/models/progress_step.dart';
+import 'package:shepaw/widgets/bounded_expandable_body.dart';
 import 'package:shepaw/widgets/progress_steps_view.dart';
 
 const _steps = [
@@ -312,5 +313,99 @@ void main() {
     await tester.pump();
     expect(find.text('All tests passed!'), findsOneWidget);
     expect(find.text('1.68s'), findsOneWidget);
+  });
+
+  List<ProgressStep> manyToolSteps(int count, {bool lastRunning = false}) => [
+        for (var i = 0; i < count; i++)
+          ProgressStep(
+            id: 't-$i',
+            type: ProgressStepType.tool,
+            title: 'Tool $i',
+            toolKind: 'execute',
+            status: lastRunning && i == count - 1
+                ? ProgressStepStatus.running
+                : ProgressStepStatus.completed,
+          ),
+      ];
+
+  // 一个回合调用几十次工具时，展开区必须自己滚动，而不是把气泡撑到几屏高。
+  testWidgets('many tool calls scroll inside the bounded steps area',
+      (tester) async {
+    await tester.pumpWidget(
+        _host(steps: manyToolSteps(60), streaming: false));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('60 tool calls'));
+    await tester.pumpAndSettle();
+
+    final bounded = find.byType(BoundedExpandableBody);
+    expect(bounded, findsOneWidget);
+    expect(tester.getSize(bounded).height,
+        lessThanOrEqualTo(kProgressStepsExpandedMaxHeight + 0.5));
+    expect(find.byType(SingleChildScrollView), findsOneWidget);
+    expect(find.byType(Scrollbar), findsOneWidget);
+
+    final firstTop = tester.getRect(find.text('Tool 0')).top;
+    await tester.drag(bounded, const Offset(0, -200));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.text('Tool 0')).top, lessThan(firstTop - 100));
+  });
+
+  testWidgets('expanded steps can be folded again from the footer',
+      (tester) async {
+    await tester.pumpWidget(
+        _host(steps: manyToolSteps(60), streaming: false));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('60 tool calls'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(CollapseBlockFooter), findsOneWidget);
+    // 表头仍可收起，底部也常驻一个收起入口，不必滑回气泡顶部。
+    expect(find.byIcon(Icons.expand_more), findsOneWidget);
+    await tester.tap(find.text('Collapse'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(BoundedExpandableBody), findsNothing);
+    expect(find.text('Tool 59'), findsNothing);
+    expect(find.text('60 tool calls'), findsOneWidget);
+  });
+
+  testWidgets('streaming steps follow the latest step inside the bounded area',
+      (tester) async {
+    await tester.pumpWidget(_host(
+        steps: manyToolSteps(30, lastRunning: true), streaming: true));
+    await tester.pump();
+    await tester.pump();
+    final viewport = tester.getRect(find.byType(BoundedExpandableBody));
+    expect(tester.getRect(find.text('Tool 29')).bottom,
+        lessThanOrEqualTo(viewport.bottom + 1));
+
+    await tester.pumpWidget(_host(
+        steps: manyToolSteps(45, lastRunning: true), streaming: true));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.getRect(find.text('Tool 44')).bottom,
+        lessThanOrEqualTo(viewport.bottom + 1));
+  });
+
+  testWidgets('user scrolling up stops the streaming tail follow',
+      (tester) async {
+    await tester.pumpWidget(_host(
+        steps: manyToolSteps(30, lastRunning: true), streaming: true));
+    await tester.pump();
+    await tester.pump();
+    final bounded = find.byType(BoundedExpandableBody);
+    final viewport = tester.getRect(bounded);
+
+    await tester.drag(bounded, const Offset(0, 160));
+    await tester.pump();
+    await tester.pump();
+
+    await tester.pumpWidget(_host(
+        steps: manyToolSteps(45, lastRunning: true), streaming: true));
+    await tester.pump();
+    await tester.pump();
+    // 用户正在往上翻，新步骤不该把视线拽回底部。
+    expect(tester.getRect(find.text('Tool 44')).bottom,
+        greaterThan(viewport.bottom + 1));
   });
 }

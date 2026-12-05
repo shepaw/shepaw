@@ -1262,6 +1262,10 @@ class MessageBubble extends StatelessWidget {
       autoCollapseOnComplete: autoCollapse && hasAnswer,
       isStreaming: activelyRunningProgress,
       isMyMessage: isMyMessage,
+      maxExpandedHeight: hasProgressText
+          ? kProgressStepsExpandedMaxHeight
+          : null,
+      collapseLabel: AppLocalizations.of(context).chat_queueCollapse,
       child: progressChild,
     );
   }

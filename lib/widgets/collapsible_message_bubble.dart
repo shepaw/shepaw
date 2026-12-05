@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'bounded_expandable_body.dart';
+
 /// A wrapper widget that allows long content to be collapsed/expanded.
 ///
 /// Useful for "thinking" messages or verbose agent output that should
@@ -24,6 +26,14 @@ class CollapsibleMessageBubble extends StatefulWidget {
   /// The full body is still [child] and is rendered untouched once expanded.
   final String? collapsedPreview;
 
+  /// When set, the expanded body gets this max height and scrolls internally.
+  /// Thinking / tool progress can grow to tens of thousands of characters;
+  /// leaving it unbounded stretches the bubble across several screens.
+  final double? maxExpandedHeight;
+
+  /// Label for the compact collapse row shown below a height-bounded body.
+  final String? collapseLabel;
+
   const CollapsibleMessageBubble({
     Key? key,
     required this.child,
@@ -34,6 +44,8 @@ class CollapsibleMessageBubble extends StatefulWidget {
     this.isMyMessage = false,
     this.collapsedLabel,
     this.collapsedPreview,
+    this.maxExpandedHeight,
+    this.collapseLabel,
   }) : super(key: key);
 
   @override
@@ -155,7 +167,22 @@ class _CollapsibleMessageBubbleState extends State<CollapsibleMessageBubble> {
               ),
             ),
           ),
-        if (!_isCollapsed) widget.child,
+        if (!_isCollapsed) ...[
+          if (widget.maxExpandedHeight != null)
+            BoundedExpandableBody(
+              maxHeight: widget.maxExpandedHeight!,
+              followTail: widget.isStreaming,
+              child: widget.child,
+            )
+          else
+            widget.child,
+          if (widget.maxExpandedHeight != null)
+            CollapseBlockFooter(
+              color: headerColor,
+              label: widget.collapseLabel,
+              onTap: _toggle,
+            ),
+        ],
       ],
     );
   }

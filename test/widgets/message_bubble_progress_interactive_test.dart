@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/l10n/app_localizations.dart';
 import 'package:shepaw/models/client_device_info.dart';
 import 'package:shepaw/models/message.dart';
+import 'package:shepaw/widgets/bounded_expandable_body.dart';
 import 'package:shepaw/widgets/collapsible_message_bubble.dart';
 import 'package:shepaw/widgets/message_bubble.dart';
 
@@ -120,6 +121,40 @@ void main() {
     expect(find.byType(CollapsibleMessageBubble), findsOneWidget);
     expect(find.text('Edit'), findsOneWidget);
     expect(find.text('Analysis complete, running edits...'), findsOneWidget);
+  });
+
+  // 旧 progress_content 里的长 thinking 展开后同样限高，且底部能直接收起。
+  testWidgets('long thinking block bounds its expanded body and folds again',
+      (tester) async {
+    final message = Message(
+      id: 'm-thinking-long',
+      content: 'Done.',
+      timestampMs: 0,
+      from: MessageFrom(id: 'agent-1', type: 'agent', name: 'Agent'),
+      type: MessageType.text,
+      metadata: {
+        'progress_content': 'thinking line\n' * 150,
+        'collapsible_title': 'Thinking',
+        'collapsible': true,
+        'auto_collapse': true,
+      },
+    );
+
+    await pumpBubble(tester, message);
+    expect(find.byType(BoundedExpandableBody), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.chevron_right));
+    await tester.pumpAndSettle();
+
+    final bounded = find.byType(BoundedExpandableBody);
+    expect(bounded, findsOneWidget);
+    expect(tester.getSize(bounded).height, lessThanOrEqualTo(321));
+    expect(find.byType(CollapseBlockFooter), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.expand_less));
+    await tester.pumpAndSettle();
+    expect(find.byType(BoundedExpandableBody), findsNothing);
+    expect(find.text('Thinking'), findsOneWidget);
   });
 
   testWidgets('user message bubble displays client device icon and name below',
