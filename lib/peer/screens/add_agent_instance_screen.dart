@@ -21,6 +21,29 @@ import '../services/peer_connection.dart'
 import '../services/peer_connection_manager.dart';
 import '../services/peer_storage_service.dart';
 
+/// 节点上下线或能力位变化时合入新名单：主机行永远保留，工作节点只保留
+/// 新名单里仍有（且仍可管理）的那些，顺序沿用旧名单，新节点追加在后面。
+@visibleForTesting
+List<AgentTarget> mergeWorkerTargets(
+  Iterable<AgentTarget> current,
+  Iterable<AgentTarget> workers,
+) {
+  final byKey = <String, AgentTarget>{
+    for (final worker in workers) worker.key: worker,
+  };
+  final merged = <AgentTarget>[];
+  for (final target in current) {
+    if (target.nodeId == null) {
+      merged.add(target);
+      continue;
+    }
+    final fresh = byKey.remove(target.key);
+    if (fresh != null) merged.add(fresh);
+  }
+  merged.addAll(byKey.values);
+  return merged;
+}
+
 /// 没提交就关掉时留下的表单。换节点或提交成功后清掉。
 class AddAgentInstanceDraft {
   AddAgentInstanceDraft({
@@ -223,9 +246,11 @@ class _AddAgentInstanceScreenState extends State<AddAgentInstanceScreen> {
       ));
       targets.addAll(await _workerTargets(host.id));
     }
+    // 新建实例只能在放开了 manage 能力的节点上做；老工作节点按全托管兜底。
     final others = peers.where((peer) {
       if (peer.isBlocked || peer.id == hostId) return false;
       if (peer.effectiveRole == NodeRole.client) return false;
+      if (!peer.canManageAgents) return false;
       return service.isPeerConnected(peer.id);
     }).toList();
 
@@ -324,7 +349,7 @@ class _AddAgentInstanceScreenState extends State<AddAgentInstanceScreen> {
     if (view == null || view.host?.id != hostId) return const [];
     return [
       for (final device in view.inSection(ContactSection.worker))
-        if (device.nodeId != null)
+        if (device.nodeId != null && device.peer.canManageAgents)
           AgentTarget(
             peerId: hostId,
             nodeId: device.nodeId,
@@ -334,29 +359,16 @@ class _AddAgentInstanceScreenState extends State<AddAgentInstanceScreen> {
     ];
   }
 
-  /// 节点上下线时刷新选项；正在用的节点掉线，提交按钮跟着置灰。
+  /// 节点上下线、能力位变更时刷新选项；正在用的节点掉线，提交按钮跟着置灰。
   void _watchWorkers(String hostId) {
     if (!getIt.isRegistered<ContactsDirectory>()) return;
     _directorySub ??= getIt<ContactsDirectory>().snapshots.listen((view) {
       if (!mounted) return;
-      final workers = {
-        for (final worker in _workersIn(view, hostId)) worker.key: worker,
-      };
+      // 名单还没切到这台主机时不要拿空名单把现有节点清掉。
+      final workers = _workersIn(view, hostId);
+      if (workers.isEmpty && view.host?.id != hostId) return;
       setState(() {
-        _targets = [
-          for (final target in _targets)
-            if (target.nodeId == null)
-              target
-            else
-              workers.remove(target.key) ??
-                  AgentTarget(
-                    peerId: target.peerId,
-                    nodeId: target.nodeId,
-                    name: target.name,
-                    online: false,
-                  ),
-          ...workers.values,
-        ];
+        _targets = mergeWorkerTargets(_targets, workers);
         final current = _target;
         if (current != null) {
           _target = _targets.where((t) => t.key == current.key).firstOrNull ??

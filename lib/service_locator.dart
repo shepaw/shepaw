@@ -24,6 +24,7 @@ import 'services/update_service.dart';
 import 'services/vision/reference_album_service.dart';
 import 'peer/services/hub_event_client.dart';
 import 'peer/services/hub_group_registry.dart';
+import 'peer/services/hub_uplink_service.dart';
 import 'peer/services/hub_she_mind.dart';
 import 'peer/services/session_runtime_mirror.dart';
 import 'peer/services/peer_agent_client_service.dart';
@@ -125,6 +126,9 @@ void setupServiceLocator() {
       ));
   getIt.registerLazySingleton<HubGroupRegistry>(() => HubGroupRegistry());
   getIt.registerLazySingleton<HubSheMind>(() => HubSheMind());
+  // 提供方 A 的 uplink 管理帧客户端：懒加载后自己订阅 control 流里的
+  // uplink_status_changed，页面只读写这一份状态。
+  getIt.registerLazySingleton<HubUplinkService>(() => HubUplinkService());
 
   // AI 应用预览会话工厂：有 preview_session_token 时走真实 app 帧，仅
   // 本地组件测试/无令牌入口使用 mock 执行器。

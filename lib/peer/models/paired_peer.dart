@@ -86,6 +86,47 @@ class DeviceForm {
   }
 }
 
+/// 工作节点向宿主方开放的能力位（设计 A.2 / B.3）。
+///
+/// 能力位由提供方的 `uplinks.json` 决定，经 `device.hello` /
+/// `worker.agents` 同步给宿主方，再随设备名册下发给 App。
+class NodeCapabilities {
+  NodeCapabilities._();
+
+  static const agents = 'agents';
+  static const manage = 'manage';
+  static const fsBrowse = 'fs_browse';
+  static const engineControl = 'engine_control';
+  static const cmdExec = 'cmd_exec';
+
+  /// 老节点不上报 `capabilities` 时按「全托管」兜底：缺字段是老节点，
+  /// 不是「没有任何权限」。主机自己始终拥有完整能力。
+  static const legacyDefaults = <String>[
+    agents,
+    manage,
+    fsBrowse,
+    engineControl,
+    cmdExec,
+  ];
+}
+
+/// 宿主方对某工作节点的储物袋访问策略（设计 A.3）。
+class WorkerPouchAccess {
+  WorkerPouchAccess._();
+
+  static const standard = 'standard';
+  static const scoped = 'scoped';
+  static const none = 'none';
+
+  static const values = <String>[standard, scoped, none];
+
+  /// 未知 / 缺省取值一律退回默认策略，避免把老帧当成「完全隔离」。
+  static String normalize(Object? value) {
+    if (value is String && values.contains(value.trim())) return value.trim();
+    return standard;
+  }
+}
+
 /// 已配对的远端 Shepaw 设备
 class PairedPeer {
   /// 配对关系唯一 ID
@@ -138,6 +179,16 @@ class PairedPeer {
   /// 对方平台（`macos`、`android`……），旧数据为 null。
   final String? platform;
 
+  /// 工作节点开放给宿主方的能力位。空列表 + 工作节点/主机身份 = 老节点，
+  /// 按 [NodeCapabilities.legacyDefaults] 兜底，而不是「没有权限」。
+  final List<String> capabilities;
+
+  /// 宿主方给这个工作节点的储物袋访问策略，只有主机侧配置有意义。
+  final String pouchAccess;
+
+  /// 提供方的主机形态（`"full"` / `"lite"`），旧数据为 null。
+  final String? hostMode;
+
   PairedPeer({
     required this.id,
     required this.deviceName,
@@ -155,6 +206,9 @@ class PairedPeer {
     this.nodeRole,
     this.form,
     this.platform,
+    this.capabilities = const <String>[],
+    this.pouchAccess = WorkerPouchAccess.standard,
+    this.hostMode,
   });
 
   /// 身份，旧数据一律当作客户端。
@@ -192,6 +246,26 @@ class PairedPeer {
 
   /// 是否有可用端点
   bool get hasEndpoint => channelEndpoint != null || localEndpoint != null;
+
+  /// 实际生效的能力位。老节点（空 capabilities 的主机 / 工作节点）按全托管
+  /// 兜底；手机等客户端没有上报能力位就是没有能力位。
+  List<String> get effectiveCapabilities {
+    if (capabilities.isNotEmpty) return capabilities;
+    if (isHost || effectiveRole == NodeRole.worker) {
+      return NodeCapabilities.legacyDefaults;
+    }
+    return const <String>[];
+  }
+
+  bool _hasCapability(String cap) => effectiveCapabilities.contains(cap);
+
+  bool get canManageAgents => _hasCapability(NodeCapabilities.manage);
+  bool get canBrowseFs => _hasCapability(NodeCapabilities.fsBrowse);
+  bool get canControlEngine => _hasCapability(NodeCapabilities.engineControl);
+  bool get canExecCmd => _hasCapability(NodeCapabilities.cmdExec);
+
+  /// 本机主机，或开放了 `agents` 能力位的工作节点，都能跑 Agent。
+  bool get canHostAgents => isHost || _hasCapability(NodeCapabilities.agents);
 
   /// 角色短标签（用于会话列表/标题栏小徽标）。
   String? pairingRoleShortLabel(AppLocalizations l10n) {
@@ -238,12 +312,19 @@ class PairedPeer {
       nodeRole: _nonEmpty(json['role']),
       form: _nonEmpty(json['form']),
       platform: _nonEmpty(json['platform']),
+      capabilities: _stringList(json['capabilities']),
+      pouchAccess: WorkerPouchAccess.normalize(json['pouch_access']),
+      hostMode: _hostMode(json['host_mode']),
     );
   }
 
-  /// 转换为 JSON（用于数据库存储）
+  /// 转换为 JSON（用于数据库存储 / 名单帧）
+  ///
+  /// 设备级 SQLite 表没有新字段的列，所以只在值非默认时追加这三个键，
+  /// 老数据照旧能 `INSERT OR REPLACE`；能力位沿用 `public_key` 的写法存
+  /// JSON 字符串，[fromJson] 同时接受数组（线上名册帧）和字符串（本地行）。
   Map<String, dynamic> toJson() {
-    return {
+    final json = <String, dynamic>{
       'id': id,
       'device_name': deviceName,
       'device_id': deviceId,
@@ -260,6 +341,17 @@ class PairedPeer {
       'form': form,
       'platform': platform,
     };
+    if (capabilities.isNotEmpty) {
+      json['capabilities'] = jsonEncode(capabilities);
+    }
+    if (pouchAccess != WorkerPouchAccess.standard) {
+      json['pouch_access'] = pouchAccess;
+    }
+    final mode = hostMode;
+    if (mode != null && mode.isNotEmpty) {
+      json['host_mode'] = mode;
+    }
+    return json;
   }
 
   /// 复制并修改部分字段
@@ -281,6 +373,9 @@ class PairedPeer {
     String? nodeRole,
     String? form,
     String? platform,
+    List<String>? capabilities,
+    String? pouchAccess,
+    String? hostMode,
   }) {
     return PairedPeer(
       id: id ?? this.id,
@@ -301,6 +396,9 @@ class PairedPeer {
       nodeRole: nodeRole ?? this.nodeRole,
       form: form ?? this.form,
       platform: platform ?? this.platform,
+      capabilities: capabilities ?? this.capabilities,
+      pouchAccess: pouchAccess ?? this.pouchAccess,
+      hostMode: _hostMode(hostMode) ?? this.hostMode,
     );
   }
 
@@ -312,4 +410,30 @@ String? _nonEmpty(Object? value) {
   if (value is! String) return null;
   final text = value.trim();
   return text.isEmpty ? null : text;
+}
+
+/// 主机形态只有 full / lite 两种，空串和未知值都当作老节点没上报。
+String? _hostMode(Object? value) {
+  final text = _nonEmpty(value);
+  return text == 'full' || text == 'lite' ? text : null;
+}
+
+/// 名册帧给的是数组，本地 SQLite 行存的是 JSON 字符串；两种都要读得回来，
+/// 脏数据（非字符串元素、坏 JSON、其它类型）一律当成「没有上报能力位」。
+List<String> _stringList(Object? value) {
+  if (value is List) {
+    return <String>[
+      for (final item in value)
+        if (item is String && item.trim().isNotEmpty) item.trim(),
+    ];
+  }
+  if (value is String && value.trim().isNotEmpty) {
+    try {
+      final decoded = jsonDecode(value);
+      if (decoded is List) return _stringList(decoded);
+    } catch (_) {
+      // 坏字符串不作为能力位，交给老节点兜底逻辑。
+    }
+  }
+  return const <String>[];
 }

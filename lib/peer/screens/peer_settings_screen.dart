@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../config/product_features.dart';
 import '../../l10n/app_localizations.dart';
@@ -17,6 +18,56 @@ import '../widgets/peer_agent_manage_panel.dart';
 import 'peer_chat_screen.dart';
 import 'engine_management_screen.dart';
 import '../widgets/peer_device_icon.dart';
+
+/// 宿主方 B 对工作节点的储物袋访问策略帧（设计 B.3 / E.1）。
+const String kWorkerPolicySetReq = 'worker_policy_set_req';
+const String kWorkerPolicySetResp = 'worker_policy_set_resp';
+
+/// 「储物袋访问权限」三个选项。
+/// TODO(l10n): 这几个新文案还没有 .arb 键，先统一用中文纯字符串，
+/// 等 l10n 生成后再换成 AppLocalizations。
+const List<({String value, String label, String hint})>
+    kWorkerPouchAccessOptions = [
+  (
+    value: WorkerPouchAccess.standard,
+    label: '标准',
+    hint: '按标准储物袋权限读取公共与所属空间',
+  ),
+  (
+    value: WorkerPouchAccess.scoped,
+    label: '仅当前任务',
+    hint: '只放行本次任务或工作流绑定的空间',
+  ),
+  (
+    value: WorkerPouchAccess.none,
+    label: '完全隔离',
+    hint: '派活时不签发令牌，远程 Agent 接触不到储物袋',
+  ),
+];
+
+/// 策略帧固定发往本机已登录的主机；`node_id` 是工作节点指纹。
+Map<String, dynamic> buildWorkerPolicySetRequest({
+  required String requestId,
+  required String nodeId,
+  required String pouchAccess,
+}) =>
+    <String, dynamic>{
+      'type': kWorkerPolicySetReq,
+      'request_id': requestId,
+      'node_id': nodeId,
+      'pouch_access': WorkerPouchAccess.normalize(pouchAccess),
+    };
+
+/// 只认本机主机这条连接上、与本次 `request_id` 对应的回包。
+bool matchesWorkerPolicySetResponse({
+  required Map<String, dynamic> frame,
+  required String peerId,
+  required String hostPeerId,
+  required String requestId,
+}) =>
+    peerId == hostPeerId &&
+    frame['type'] == kWorkerPolicySetResp &&
+    frame['request_id'] == requestId;
 
 /// P2P 设备设置页面
 ///
@@ -67,10 +118,14 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
   late ContactDevice? _device;
   late String _deviceName;
   late bool _isConnected;
+  late String _pouchAccess;
   bool _isMaster = false;
   bool _reconnecting = false;
+  bool _policyBusy = false;
+  bool _policyTouched = false;
   StreamSubscription<void>? _peerListSub;
   StreamSubscription<ContactsView>? _directorySub;
+  final Uuid _uuid = const Uuid();
 
   @override
   void initState() {
@@ -78,6 +133,7 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
     _device = widget.device ?? _lookupDevice();
     _deviceName = widget.peer.deviceName;
     _isConnected = _onlineFrom(_device);
+    _pouchAccess = _device?.peer.pouchAccess ?? widget.peer.pouchAccess;
     _peerListSub = PeerConnectionManager.instance.peerListChanged.listen((_) {
       _refreshConnectionState();
     });
@@ -96,6 +152,10 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
           _device = fresh;
           _deviceName = fresh.peer.deviceName;
           _isConnected = _onlineFrom(fresh);
+          // 主机名册的策略是真相源；用户刚在本地改过就别用旧快照回卷。
+          if (!_policyTouched && !_policyBusy) {
+            _pouchAccess = fresh.peer.pouchAccess;
+          }
         });
       });
     }
@@ -127,6 +187,15 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
         ? getIt<ContactsDirectory>().latest?.host?.id
         : null;
     return host ?? widget.peer.id;
+  }
+
+  /// 储物袋策略帧只由宿主方 B 处理，哪怕从会话页进来没带通讯录那一行，
+  /// 也要发给当前登录的主机，不能发给工作节点自己的 id。
+  String get _policyHostPeerId {
+    final host = getIt.isRegistered<ContactsDirectory>()
+        ? getIt<ContactsDirectory>().latest?.host?.id
+        : null;
+    return host ?? _hostPeerId;
   }
 
   /// 名单设备的在线状态由通讯录算好；本机配对过的才能查连接管理器。
@@ -179,6 +248,89 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
     return EngineManagementScreen.show(context, peerId: widget.peer.id);
   }
 
+  /// 修改宿主方 B 对这个工作节点的储物袋访问策略。
+  ///
+  /// 请求走已登录主机的控制连接（`worker_policy_set_req`），按 request_id
+  /// 等 `worker_policy_set_resp`；只有收到 ok 才改本地选中态。
+  Future<void> _setPouchAccess(String value) async {
+    if (_policyBusy || value == _pouchAccess) return;
+    final nodeId = (_device?.peer ?? widget.peer).fingerprint.trim();
+    final hostPeerId = _policyHostPeerId;
+    if (nodeId.isEmpty) return;
+    final requestId = _uuid.v4();
+    final frame = buildWorkerPolicySetRequest(
+      requestId: requestId,
+      nodeId: nodeId,
+      pouchAccess: value,
+    );
+    setState(() => _policyBusy = true);
+    final done = Completer<Map<String, dynamic>>();
+    final sub = PeerConnectionManager.instance.controlEvents.listen(
+      (event) {
+        if (!mounted || done.isCompleted) return;
+        if (matchesWorkerPolicySetResponse(
+          frame: event.data,
+          peerId: event.peerId,
+          hostPeerId: hostPeerId,
+          requestId: requestId,
+        )) {
+          done.complete(event.data);
+          return;
+        }
+        // 没登录时主机不回 worker_policy_set_resp，直接弹重新登录，别苦等超时。
+        if (event.peerId == hostPeerId &&
+            event.type == 'pouch_login_required') {
+          done.completeError(
+            StateError(AppLocalizations.of(context).pouch_reloginTitle),
+          );
+        }
+      },
+      onError: (Object error) {
+        if (!done.isCompleted) done.completeError(error);
+      },
+      onDone: () {
+        if (!done.isCompleted) done.completeError(StateError('控制帧通道已关闭'));
+      },
+    );
+    try {
+      final sent = await PeerConnectionManager.instance.sendControl(
+        hostPeerId,
+        frame,
+      );
+      if (!sent) throw StateError('主机未连接');
+      final reply = await done.future.timeout(const Duration(seconds: 8));
+      if (reply['ok'] != true) {
+        throw StateError(reply['error'] as String? ??
+            reply['code'] as String? ??
+            '主机拒绝了策略修改');
+      }
+      if (!mounted) return;
+      // 老主机回包可能不带 pouch_access，这时以本次请求的取值为准。
+      final confirmed = reply['pouch_access'];
+      setState(() {
+        _pouchAccess = WorkerPouchAccess.values.contains(confirmed)
+            ? confirmed as String
+            : value;
+        _policyTouched = true;
+        _policyBusy = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _policyBusy = false);
+      // TODO(l10n): 超时文案也待补 .arb 键。
+      final message = error is TimeoutException ? '等待主机回复超时，请稍后重试' : '$error';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AppLocalizations.of(context).peerSettings_agentOpFailed(message),
+          ),
+        ),
+      );
+    } finally {
+      await sub.cancel();
+    }
+  }
+
   Future<void> _deletePeer() async {
     final confirm = await PeerDeviceActions.confirmDelete(
       context,
@@ -208,12 +360,14 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
         (widget.peer.effectiveRole == NodeRole.worker
             ? ContactSection.worker
             : ContactSection.pcClient);
-    // 只有主机和工作节点会跑 Agent / 引擎；客户端上这些区块没有意义。
+    // 只有开了对应能力位的工作节点会跑 Agent / 引擎；客户端上这些区块没有意义。
+    final peer = device?.peer ?? widget.peer;
     final sections = PeerDetailSections.of(
       isHost: isHost,
       section: section,
       unlistedNode: _isUnlistedNode,
       hasAgents: device?.agents.isNotEmpty ?? false,
+      capabilities: peer.effectiveCapabilities,
     );
 
     return Scaffold(
@@ -234,14 +388,17 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
             PeerAgentManagePanel(
               // 管理请求走主机：名单里的工作节点用的是主机侧 id，直接发没人认。
               peerId: _hostPeerId,
-              isPeerConnected: _isConnected,
+              // 面板自己没有「可管理」开关：没有 manage 能力位就按离线只读
+              // 渲染（只列本机缓存，不出现新建/删除/启停入口）。
+              isPeerConnected: _isConnected && sections.showManageAgents,
               nodeId: device?.nodeId,
               agentIds: device?.agents.map((a) => a.id).toSet(),
-              onAddAgent: widget.onAddAgent,
+              // 桌面右栏的「新建 Agent」入口同样受 manage 能力位约束。
+              onAddAgent: sections.showManageAgents ? widget.onAddAgent : null,
             ),
           ],
 
-          // 只有主机和工作节点会跑引擎。
+          // 只有本机主机和含 engine_control 能力位的工作节点能管引擎。
           if (sections.showEngine) ...[
             const SizedBox(height: 16),
             _buildSection(context, l10n.peerSettings_engineLabel, [
@@ -258,6 +415,11 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
                     : null,
               ),
             ]),
+          ],
+
+          if (section == ContactSection.worker && !isHost) ...[
+            const SizedBox(height: 16),
+            _buildPouchAccessSection(),
           ],
 
           const SizedBox(height: 8),
@@ -511,6 +673,43 @@ class _PeerSettingsScreenState extends State<PeerSettingsScreen> {
         ],
       ),
     );
+  }
+
+  /// 宿主方 B 决定派活时给这个工作节点签发什么储物袋令牌（设计 A.3）。
+  Widget _buildPouchAccessSection() {
+    return _buildSection(context, '储物袋访问权限', [
+      RadioGroup<String>(
+        groupValue: _pouchAccess,
+        onChanged: (value) {
+          if (_policyBusy || value == null) return;
+          unawaited(_setPouchAccess(value));
+        },
+        child: AbsorbPointer(
+          absorbing: _policyBusy,
+          child: Column(
+            children: [
+              for (final option in kWorkerPouchAccessOptions)
+                RadioListTile<String>(
+                  value: option.value,
+                  title: Text(option.label),
+                  subtitle: Text(option.hint),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                ),
+            ],
+          ),
+        ),
+      ),
+      if (_policyBusy)
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ),
+      // 新区块标题/选项待补 .arb 键；操作失败沿用已有 l10n 文案。
+    ]);
   }
 
   Widget _buildSection(
