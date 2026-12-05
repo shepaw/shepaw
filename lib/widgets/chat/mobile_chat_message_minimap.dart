@@ -80,6 +80,8 @@ class MobileChatMessageMinimap extends StatefulWidget {
 class _MobileChatMessageMinimapState
     extends State<MobileChatMessageMinimap> {
   static const double _railWidth = 14.0;
+  /// Wide enough for the same hover peaks the desktop rail draws.
+  static const double _expandedRailWidth = 28.0;
   static const double _olderHintHeight = 14.0;
   static const double _newerHintHeight = 14.0;
   static const Duration _longPressDelay = Duration(milliseconds: 320);
@@ -380,6 +382,11 @@ class _MobileChatMessageMinimapState
 
         final activeIndex = _activeEntryIndex;
         final activeEntry = _activeEntry;
+        final railWidth =
+            _interacting ? _expandedRailWidth : _railWidth;
+        final pointerIndex = _interacting && activeIndex != null
+            ? activeIndex.toDouble()
+            : -1.0;
         final previewTargetY = layout != null && activeIndex != null
             ? _trackTop +
                 layout.contentTop +
@@ -394,7 +401,7 @@ class _MobileChatMessageMinimapState
                 key: chatMobileMinimapRailKey,
                 left: railLeft,
                 top: _trackTop,
-                width: _railWidth,
+                width: railWidth,
                 height: trackHeight,
                 child: IgnorePointer(
                   child: RepaintBoundary(
@@ -403,8 +410,9 @@ class _MobileChatMessageMinimapState
                       painter: ChatMinimapPainter(
                         entries: layout.compression.entries,
                         activeIndex: layout.compression.activeIndex,
-                        pointerIndex: -1,
-                        hoverProgress: 0,
+                        pointerIndex: pointerIndex,
+                        hoverProgress: _interacting ? 1 : 0,
+                        emphasizeActive: _interacting,
                         contentTop: layout.contentTop,
                         pitch: layout.pitch,
                         trackHeight: trackHeight,
@@ -425,7 +433,7 @@ class _MobileChatMessageMinimapState
               _buildPreview(
                 l10n,
                 isDark: isDark,
-                left: railLeft + _railWidth + 8,
+                left: railLeft + railWidth + 8,
                 targetY: previewTargetY,
                 olderHint: _olderHintActive,
                 entry: activeEntry,

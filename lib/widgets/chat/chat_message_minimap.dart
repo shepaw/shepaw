@@ -1028,6 +1028,10 @@ class ChatMinimapPainter extends CustomPainter {
   /// pane border; mobile keeps the ticks inside its narrower rail.
   final double tickOriginX;
 
+  /// While set, the active tick uses its peak length even when the pointer
+  /// is on a different tick. Mobile turns this on during a scrub.
+  final bool emphasizeActive;
+
   const ChatMinimapPainter({
     required this.entries,
     required this.activeIndex,
@@ -1041,6 +1045,7 @@ class ChatMinimapPainter extends CustomPainter {
     required this.olderDotsHovered,
     required this.isDark,
     this.tickOriginX = 2.0,
+    this.emphasizeActive = false,
   });
 
   @override
@@ -1053,7 +1058,10 @@ class ChatMinimapPainter extends CustomPainter {
       final weight = pointerIndex < 0
           ? 0.0
           : math.exp(-(delta * delta) / (2 * _sigma * _sigma));
-      final effect = weight * hoverProgress.clamp(0.0, 1.0);
+      var effect = weight * hoverProgress.clamp(0.0, 1.0);
+      if (emphasizeActive && isActive) {
+        effect = math.max(effect, hoverProgress.clamp(0.0, 1.0));
+      }
       final width = _lerp(style.width, style.peakWidth, effect);
       final height = _lerp(style.height, style.peakHeight, effect);
       final y = contentTop + (i + 0.5) * pitch;
@@ -1211,7 +1219,8 @@ class ChatMinimapPainter extends CustomPainter {
         oldDelegate.showNewerDots != showNewerDots ||
         oldDelegate.olderDotsHovered != olderDotsHovered ||
         oldDelegate.isDark != isDark ||
-        oldDelegate.tickOriginX != tickOriginX;
+        oldDelegate.tickOriginX != tickOriginX ||
+        oldDelegate.emphasizeActive != emphasizeActive;
   }
 }
 
