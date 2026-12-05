@@ -6,7 +6,7 @@ import '../models/progress_step.dart';
 /// 气泡上方的多层折叠区：摘要行 → 步骤列表 → 单步详情（思考正文 / 工具入参与执行结果）。
 ///
 /// 数据来自主机下发的 `metadata.progress_steps`。摘要行流式时显示当前动作，
-/// 结束后收成「思考 3 秒 · 5 次工具调用」；展开是逐行的步骤，行尾显示精确毫秒
+/// 结束后收成「思考 925 毫秒 · 5 次工具调用」；展开是逐行的步骤，行尾显示精确毫秒
 /// 耗时，带有思考正文或工具入参/输出/错误的步骤可以再点开查看详情。
 class ProgressStepsView extends StatefulWidget {
   final List<ProgressStep> steps;
@@ -80,11 +80,11 @@ class ProgressStepsView extends StatefulWidget {
           break;
       }
     }
-    final thoughtSeconds = thoughtMs >= 1000 ? (thoughtMs / 1000).round() : 0;
     final parts = <String>[
       if (hasThought)
-        thoughtSeconds >= 1
-            ? l10n.progress_steps_thought_for(thoughtSeconds)
+        // 没有时间戳的老数据仍显示「已思考」：0ms 不能冒充真实耗时。
+        thoughtMs > 0
+            ? l10n.progress_steps_thought_for(thoughtMs)
             : l10n.progress_steps_thought,
       if (tools > 0) l10n.progress_steps_tool_calls(tools),
       if (failed > 0) l10n.progress_steps_failed(failed),

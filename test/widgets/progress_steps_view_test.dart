@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shepaw/l10n/app_localizations.dart';
+import 'package:shepaw/l10n/app_localizations_en.dart';
+import 'package:shepaw/l10n/app_localizations_zh.dart';
 import 'package:shepaw/models/progress_step.dart';
 import 'package:shepaw/widgets/progress_steps_view.dart';
 
@@ -149,6 +151,48 @@ void main() {
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: -1)),
       '',
+    );
+  });
+
+  test('headerText sums thought durations in real milliseconds', () {
+    final start = DateTime.fromMillisecondsSinceEpoch(1700000000000);
+    List<ProgressStep> thoughts(List<int> ms) => [
+          for (var i = 0; i < ms.length; i++)
+            ProgressStep(
+              id: 'th-$i',
+              type: ProgressStepType.thought,
+              title: 'Thinking',
+              status: ProgressStepStatus.completed,
+              startedAt: start,
+              endedAt: start.add(Duration(milliseconds: ms[i])),
+            ),
+        ];
+
+    // 245 + 680 = 925ms，不再 .round() 成「1 秒」。
+    expect(
+      ProgressStepsView.headerText(
+          AppLocalizationsEn(), thoughts(const [245, 680]),
+          streaming: false),
+      'Thought for 925ms',
+    );
+    expect(
+      ProgressStepsView.headerText(
+          AppLocalizationsZh(), thoughts(const [245, 680]),
+          streaming: false),
+      '思考 925 毫秒',
+    );
+    // 长耗时也不换算成分。
+    expect(
+      ProgressStepsView.headerText(
+          AppLocalizationsEn(), thoughts(const [59500]),
+          streaming: false),
+      'Thought for 59500ms',
+    );
+    // 没有时间戳的老数据仍只写「已思考」，不把未知说成 0 毫秒。
+    expect(
+      ProgressStepsView.headerText(AppLocalizationsEn(), _steps,
+          streaming: false),
+      'Thought · 2 tool calls · 1 failed',
     );
   });
 

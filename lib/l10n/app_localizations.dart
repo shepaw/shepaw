@@ -4547,8 +4547,8 @@ abstract class AppLocalizations {
   /// No description provided for @progress_steps_thought_for.
   ///
   /// In zh, this message translates to:
-  /// **'思考 {seconds} 秒'**
-  String progress_steps_thought_for(int seconds);
+  /// **'思考 {milliseconds} 毫秒'**
+  String progress_steps_thought_for(int milliseconds);
 
   /// No description provided for @progress_steps_tool_calls.
   ///
