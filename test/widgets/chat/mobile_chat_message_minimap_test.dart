@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart' show CupertinoPageRoute;
 import 'package:flutter/gestures.dart'
     show LongPressGestureRecognizer, PointerDeviceKind;
 import 'package:flutter/material.dart';
@@ -590,5 +591,72 @@ void main() {
     expect(find.byKey(_Harness.edgeKey), findsNothing);
     expect(find.byKey(_Harness.railKey), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('iOS 左侧导航条上纵向滑动带右偏时不触发页面侧滑返回，纯横向右滑仍可返回且取消预览',
+      (tester) async {
+    final harness = _Harness();
+    harness.scrollActive.value = true;
+    final navigatorKey = GlobalKey<NavigatorState>();
+    CupertinoPageRoute<void>? chatRoute;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigatorKey,
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: ThemeData(platform: TargetPlatform.iOS),
+        home: const Scaffold(body: Text('home-page')),
+      ),
+    );
+
+    chatRoute = CupertinoPageRoute<void>(
+      builder: (_) => Scaffold(
+        body: SizedBox(
+          width: 400,
+          height: 600,
+          child: harness.minimap(count: 10),
+        ),
+      ),
+    );
+    navigatorKey.currentState!.push(chatRoute);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(_Harness.railKey), findsOneWidget);
+
+    // 1. 从最左侧 10px（落在 iOS 20px 返回热区内）纵向滑动，同时伴随明显向右偏移
+    //    （总 dx = +48px >> 18px）：导航条抢先胜出竞技场，不触发侧滑返回。
+    final scrub = await tester.startGesture(const Offset(10, 200));
+    await tester.pump();
+    for (var i = 0; i < 12; i++) {
+      await scrub.moveBy(const Offset(4, 10));
+      await tester.pump();
+      expect(chatRoute.popGestureInProgress, isFalse);
+    }
+    expect(find.byKey(const Key('chat_mobile_minimap_preview')),
+        findsOneWidget);
+    await scrub.up();
+    await tester.pumpAndSettle();
+
+    expect(find.text('home-page'), findsNothing);
+    expect(find.byKey(_Harness.railKey), findsOneWidget);
+    expect(harness.selected, hasLength(1));
+
+    // 2. 纯横向右滑返回：导航条让位并收起预览，不触发跳转，页面正常侧滑返回。
+    harness.selected.clear();
+    final backSwipe = await tester.startGesture(const Offset(10, 200));
+    await tester.pump();
+    for (var i = 0; i < 20; i++) {
+      await backSwipe.moveBy(const Offset(25, 0));
+      await tester.pump();
+    }
+    expect(chatRoute.popGestureInProgress, isTrue);
+    expect(find.byKey(const Key('chat_mobile_minimap_preview')), findsNothing);
+    await backSwipe.up();
+    await tester.pumpAndSettle();
+
+    expect(find.text('home-page'), findsOneWidget);
+    expect(harness.selected, isEmpty);
   });
 }

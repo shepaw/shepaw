@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
-import 'package:flutter/gestures.dart' show kTouchSlop;
+import 'package:flutter/gestures.dart'
+    show GestureDisposition, OneSequenceGestureRecognizer, kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
@@ -37,13 +38,13 @@ const double _edgeWidth = 44.0;
 /// span x=2..14), so ChatScreen does not shift bubbles or reserve extra margin
 /// for the minimap.
 ///
-/// The edge strip uses a translucent [LongPressGestureRecognizer] instead of an
-/// opaque raw pointer listener: until the long press wins the gesture arena,
-/// vertical drags still go to the message list, horizontal swipes still go to
-/// the right-drawer detector or system back gesture, and taps/wheel events
-/// still reach the list below. Once the recognizer wins, the list and drawer
-/// recognizers are rejected and the vertical drag tracks the rail. The list
-/// itself stays put until release.
+/// The edge strip is only mounted while the rail is visible, and joins the
+/// gesture arena through [_MobileMinimapGestureRecognizer]: touching the rail
+/// gives immediate feedback while vertical scrubbing claims the arena early
+/// enough to reject iOS's left-edge interactive pop gesture
+/// (`_CupertinoBackGestureDetector`) before thumb drift reaches horizontal
+/// slop. Clear horizontal swipes still win for the right drawer or intentional
+/// edge back-swipe and cleanly dismiss the preview.
 class MobileChatMessageMinimap extends StatefulWidget {
   final ChatNavIndex navIndex;
   final ItemPositionsListener itemPositionsListener;
@@ -122,9 +123,6 @@ class _MobileChatMessageMinimapState
   /// passes with no finger on it and no further scrolling.
   bool _shown = false;
   Timer? _hideTimer;
-  int? _activePointer;
-  Offset? _pointerOrigin;
-  bool _horizontalYield = false;
   bool _engaged = false;
 
   @override
@@ -446,8 +444,10 @@ class _MobileChatMessageMinimapState
     );
   }
 
-  /// Wide enough to grab with a thumb once the rail is visible. A touch here
-  /// owns vertical movement immediately, so the list does not steal the drag.
+  /// Wide enough to grab with a thumb once the rail is visible. Joins the
+  /// gesture arena so vertical scrubbing rejects iOS left-edge swipe-back
+  /// (`_CupertinoBackGestureDetector`) while clear horizontal swipes still
+  /// reach the right drawer or intentional back-swipe.
   Widget _edgeStrip(double edgeLeft) {
     return Positioned(
       key: chatMobileMinimapEdgeKey,
@@ -455,67 +455,57 @@ class _MobileChatMessageMinimapState
       top: 0,
       bottom: 0,
       width: _edgeWidth,
-      child: Listener(
+      child: RawGestureDetector(
         behavior: HitTestBehavior.opaque,
-        onPointerDown: _onPointerDown,
-        onPointerMove: _onPointerMove,
-        onPointerUp: _onPointerUp,
-        onPointerCancel: _onPointerCancel,
+        gestures: <Type, GestureRecognizerFactory>{
+          _MobileMinimapGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<
+                  _MobileMinimapGestureRecognizer>(
+            () => _MobileMinimapGestureRecognizer(debugOwner: this),
+            (_MobileMinimapGestureRecognizer instance) {
+              instance
+                ..onTouchStart = _onTouchStart
+                ..onTouchMove = _onTouchMove
+                ..onTouchEnd = _onTouchEnd
+                ..onTouchCancel = _onTouchCancel;
+            },
+          ),
+        },
         child: const SizedBox.expand(),
       ),
     );
   }
 
-  void _onPointerDown(PointerDownEvent event) {
-    if (_activePointer != null) return;
-    _activePointer = event.pointer;
-    _pointerOrigin = event.localPosition;
-    _horizontalYield = false;
+  void _onTouchStart(Offset localPosition) {
     _hideTimer?.cancel();
-    _beginTouch(_trackLocalY(event.localPosition.dy));
+    _beginTouch(_trackLocalY(localPosition.dy));
   }
 
-  void _onPointerMove(PointerMoveEvent event) {
-    if (event.pointer != _activePointer || _pointerOrigin == null) return;
-    if (_horizontalYield) return;
-    final delta = event.localPosition - _pointerOrigin!;
-    if (delta.dx.abs() > kTouchSlop && delta.dx.abs() > delta.dy.abs()) {
-      _horizontalYield = true;
-      _finishInteraction(select: false);
-      return;
-    }
-    if (delta.dy.abs() > kTouchSlop) {
+  void _onTouchMove(Offset localPosition, bool exceededTouchSlop) {
+    if (exceededTouchSlop) {
       _engageIfNeeded();
     }
     if (_interacting) {
-      _updatePointer(_trackLocalY(event.localPosition.dy));
+      _updatePointer(_trackLocalY(localPosition.dy));
     }
   }
 
-  void _onPointerUp(PointerUpEvent event) {
-    if (event.pointer != _activePointer) return;
-    _activePointer = null;
-    _pointerOrigin = null;
-    if (_horizontalYield) {
-      _horizontalYield = false;
-      _scheduleHide();
-      return;
-    }
+  void _onTouchEnd(Offset localPosition) {
     if (_interacting) {
       _engageIfNeeded();
-      _updatePointer(_trackLocalY(event.localPosition.dy));
+      _updatePointer(_trackLocalY(localPosition.dy));
       _finishInteraction(select: true);
     } else {
       _scheduleHide();
     }
   }
 
-  void _onPointerCancel(PointerCancelEvent event) {
-    if (event.pointer != _activePointer) return;
-    _activePointer = null;
-    _pointerOrigin = null;
-    _horizontalYield = false;
-    _finishInteraction(select: false);
+  void _onTouchCancel() {
+    if (_interacting) {
+      _finishInteraction(select: false);
+    } else {
+      _scheduleHide();
+    }
   }
 
   Widget _buildPreview(
@@ -737,4 +727,139 @@ class _TrackLayout {
     required this.showOlderDots,
     required this.showNewerDots,
   });
+}
+
+/// Single-pointer gesture recognizer for [MobileChatMessageMinimap]'s edge strip.
+///
+/// Participates in the gesture arena so vertical scrubbing on the left rail
+/// rejects iOS's `_CupertinoBackGestureDetector` (`HorizontalDragGestureRecognizer`
+/// on the left 20px) before natural rightward thumb drift reaches `kTouchSlop`,
+/// while still yielding to clear horizontal swipes (such as opening the right
+/// drawer or an intentional horizontal edge back-swipe).
+class _MobileMinimapGestureRecognizer extends OneSequenceGestureRecognizer {
+  _MobileMinimapGestureRecognizer({super.debugOwner});
+
+  /// Vertical movement at which the rail claims the arena — well below
+  /// `kTouchSlop` (18px) so vertical or slightly diagonal scrubbing beats
+  /// `_CupertinoBackGestureDetector` before horizontal drift can trigger a pop.
+  static const double _verticalClaimSlop = 6.0;
+
+  void Function(Offset localPosition)? onTouchStart;
+  void Function(Offset localPosition, bool exceededTouchSlop)? onTouchMove;
+  void Function(Offset localPosition)? onTouchEnd;
+  VoidCallback? onTouchCancel;
+
+  int? _activePointer;
+  Offset? _origin;
+  bool _resolved = false;
+  bool _accepted = false;
+
+  @override
+  String get debugDescription => 'mobile minimap rail';
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    if (_activePointer != null) return;
+    _activePointer = event.pointer;
+    _origin = event.localPosition;
+    _resolved = false;
+    _accepted = false;
+    startTrackingPointer(event.pointer, event.transform);
+    onTouchStart?.call(event.localPosition);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event.pointer != _activePointer) return;
+    final origin = _origin;
+    if (origin == null) return;
+
+    if (event is PointerMoveEvent) {
+      final delta = event.localPosition - origin;
+      final absDx = delta.dx.abs();
+      final absDy = delta.dy.abs();
+
+      if (!_resolved) {
+        // Rightward drift competes with iOS left-edge swipe-back (left 20px,
+        // 18px horizontal slop). Allow up to 2:1 horizontal-to-vertical slant
+        // on rightward moves to claim for the rail once dy reaches 6px, while
+        // keeping leftward diagonal moves available to DrawerSwipeDetector.
+        final isVerticalClaim = delta.dx >= 0
+            ? absDy >= _verticalClaimSlop && absDy >= absDx * 0.5
+            : absDy >= _verticalClaimSlop && absDy >= absDx;
+        if (isVerticalClaim) {
+          _resolved = true;
+          _accepted = true;
+          resolvePointer(event.pointer, GestureDisposition.accepted);
+        } else if (absDx > kTouchSlop && absDx > absDy) {
+          final pointer = event.pointer;
+          _reset();
+          stopTrackingPointer(pointer);
+          resolvePointer(pointer, GestureDisposition.rejected);
+          onTouchCancel?.call();
+          return;
+        }
+      }
+
+      if (_activePointer != event.pointer) return;
+      onTouchMove?.call(event.localPosition, absDy > kTouchSlop);
+      return;
+    }
+
+    if (event is PointerUpEvent) {
+      final pointer = event.pointer;
+      final localPosition = event.localPosition;
+      if (!_resolved) {
+        _resolved = true;
+        _accepted = true;
+        resolvePointer(pointer, GestureDisposition.accepted);
+      }
+      if (_activePointer != pointer) return;
+      final accepted = _accepted;
+      stopTrackingPointer(pointer);
+      _reset();
+      if (accepted) {
+        onTouchEnd?.call(localPosition);
+      } else {
+        onTouchCancel?.call();
+      }
+      return;
+    }
+
+    if (event is PointerCancelEvent) {
+      final pointer = event.pointer;
+      final wasUnresolved = !_resolved;
+      _reset();
+      stopTrackingPointer(pointer);
+      if (wasUnresolved) {
+        resolvePointer(pointer, GestureDisposition.rejected);
+      }
+      onTouchCancel?.call();
+    }
+  }
+
+  @override
+  void acceptGesture(int pointer) {
+    if (pointer != _activePointer) return;
+    _resolved = true;
+    _accepted = true;
+  }
+
+  @override
+  void rejectGesture(int pointer) {
+    if (pointer != _activePointer) return;
+    _reset();
+    stopTrackingPointer(pointer);
+    onTouchCancel?.call();
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {}
+
+  void _reset() {
+    _activePointer = null;
+    _origin = null;
+    _resolved = false;
+    _accepted = false;
+  }
 }
