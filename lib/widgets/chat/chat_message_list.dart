@@ -80,11 +80,9 @@ class ChatMessageList extends StatefulWidget {
   /// Docked interaction card, rendered as a placeholder in the list only.
   final DockedInteraction? dockedInteraction;
 
-  /// Left list padding. Desktop reserves space for the message minimap.
+  /// Horizontal list paddings (default 16px on both sides; both desktop and
+  /// mobile minimaps overlay the left margin without shifting bubbles).
   final double leftPadding;
-
-  /// Right list padding. Mobile reserves space for the touch minimap's edge
-  /// strip, so bubbles (and their long-press menus) never sit under it.
   final double rightPadding;
 
   /// Shared display-order/grouping snapshot computed once by ChatScreen.

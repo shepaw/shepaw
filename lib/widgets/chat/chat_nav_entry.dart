@@ -26,6 +26,14 @@ const double chatNavMaxPitch = 14.0;
 const double chatNavFocusLine = 0.70;
 
 final Map<String, String> _chatNavDisplayContentCache = <String, String>{};
+final Map<String, int> _chatNavDisplayCharCountCache = <String, int>{};
+
+String _chatNavContentCacheKey(Message message, int metadataRevision) {
+  final metadata = message.metadata;
+  return '${message.id}|${message.content.length}'
+      '|${message.content.hashCode}|$metadataRevision'
+      '|${identityHashCode(metadata)}|${metadata?.length ?? -1}';
+}
 
 /// Bubble-visible body with task-status annotations removed for previews.
 /// The body-cleaning pipeline itself is shared with MessageBubble.
@@ -33,23 +41,60 @@ String chatNavDisplayContent(
   Message message, {
   int metadataRevision = 0,
 }) {
-  final metadata = message.metadata;
-  final key = '${message.id}|${message.content.length}'
-      '|${message.content.hashCode}|$metadataRevision'
-      '|${identityHashCode(metadata)}|${metadata?.length ?? -1}';
-  final cached = _chatNavDisplayContentCache[key];
-  if (cached != null) return cached;
+  final key = _chatNavContentCacheKey(message, metadataRevision);
+  final cached = _chatNavDisplayContentCache.remove(key);
+  if (cached != null) {
+    // Re-insert at the tail for LRU eviction.
+    _chatNavDisplayContentCache[key] = cached;
+    return cached;
+  }
 
   final result = GroupTaskStatusParser.strip(
     SessionUtils.visibleBubbleContent(message),
   );
-  if (_chatNavDisplayContentCache.length >= 256) {
+  if (_chatNavDisplayContentCache.length >= 128) {
     _chatNavDisplayContentCache.remove(
       _chatNavDisplayContentCache.keys.first,
     );
   }
   _chatNavDisplayContentCache[key] = result;
+  _putCharCountCache(key, result.length);
   return result;
+}
+
+/// Lightweight length-only lookup used while building the full nav index.
+///
+/// Storing only `int` lengths with a large LRU bound avoids both retaining
+/// megabytes of cleaned bodies and FIFO cache thrashing in >256-message chats.
+int chatNavDisplayCharCount(
+  Message message, {
+  int metadataRevision = 0,
+}) {
+  final key = _chatNavContentCacheKey(message, metadataRevision);
+  final cachedLength = _chatNavDisplayCharCountCache.remove(key);
+  if (cachedLength != null) {
+    _chatNavDisplayCharCountCache[key] = cachedLength;
+    return cachedLength;
+  }
+  final cachedBody = _chatNavDisplayContentCache[key];
+  if (cachedBody != null) {
+    _putCharCountCache(key, cachedBody.length);
+    return cachedBody.length;
+  }
+  final length = GroupTaskStatusParser.strip(
+    SessionUtils.visibleBubbleContent(message),
+  ).length;
+  _putCharCountCache(key, length);
+  return length;
+}
+
+void _putCharCountCache(String key, int length) {
+  if (_chatNavDisplayCharCountCache.length >= 4096) {
+    _chatNavDisplayCharCountCache.remove(
+      _chatNavDisplayCharCountCache.keys.first,
+    );
+  }
+  _chatNavDisplayCharCountCache[key] = length;
 }
 
 /// Kind of a chat minimap tick.
@@ -241,12 +286,28 @@ class ChatNavIndex {
   final ChatImageGrouping imageGrouping;
   final List<ChatNavEntry> entries;
 
+  /// Precomputed O(1) lookup from raw `ScrollablePositionedList` index to its
+  /// owning index in [entries], avoiding per-scroll-frame map allocations.
+  final Map<int, int> entryIndexByRawDisplayIndex;
+
   const ChatNavIndex({
     required this.structuralKey,
     required this.orderedMessages,
     required this.imageGrouping,
     required this.entries,
+    this.entryIndexByRawDisplayIndex = const <int, int>{},
   });
+}
+
+/// Build the raw list index -> [entries] index lookup table once per revision.
+Map<int, int> buildEntryIndexByRawDisplayIndex(List<ChatNavEntry> entries) {
+  final map = <int, int>{};
+  for (var entryIndex = 0; entryIndex < entries.length; entryIndex++) {
+    for (final rawIndex in entries[entryIndex].coveredDisplayIndices) {
+      map.putIfAbsent(rawIndex, () => entryIndex);
+    }
+  }
+  return Map<int, int>.unmodifiable(map);
 }
 
 /// Structural cache shared by [ChatMessageList] and [ChatMessageMinimap].
@@ -291,19 +352,21 @@ class ChatNavIndexMemo {
     );
     final imageGrouping = buildChatImageGrouping(ordered);
     final revision = '${++_nextVersion}';
+    final entries = buildChatNavEntriesFromOrdered(
+      ordered,
+      imageGrouping,
+      streamingIds: streamingIds,
+      reverse: reverse,
+      metadataRevision: metadataRevision,
+      navIndexRevision: revision,
+    );
     final result = ChatNavIndex(
       // Static counter avoids collisions if a parent replaces the memo instance.
       structuralKey: revision,
       orderedMessages: ordered,
       imageGrouping: imageGrouping,
-      entries: buildChatNavEntriesFromOrdered(
-        ordered,
-        imageGrouping,
-        streamingIds: streamingIds,
-        reverse: reverse,
-        metadataRevision: metadataRevision,
-        navIndexRevision: revision,
-      ),
+      entries: entries,
+      entryIndexByRawDisplayIndex: buildEntryIndexByRawDisplayIndex(entries),
     );
     _cached = result;
     _sourceMessages = messages;
@@ -377,10 +440,10 @@ List<ChatNavEntry> buildChatNavEntriesFromOrdered(
         isStandaloneFormCard(message) ||
         isDockablePendingApproval(message);
     final charCount = message.type == MessageType.text
-        ? chatNavDisplayContent(
+        ? chatNavDisplayCharCount(
             message,
             metadataRevision: metadataRevision,
-          ).length
+          )
         : message.content.length;
 
     final kind = isSystem
@@ -600,18 +663,12 @@ int resolveActiveNavIndex(
   List<ChatNavEntry> entries, {
   bool isAtBottom = false,
   bool reverse = true,
+  Map<int, int>? entryIndexByRawDisplayIndex,
 }) {
   if (entries.isEmpty) return -1;
   if (isAtBottom) return entries.length - 1;
 
   final focusLine = reverse ? chatNavFocusLine : 1.0 - chatNavFocusLine;
-  final indexByEntry = <int, int>{};
-  for (var entryIndex = 0; entryIndex < entries.length; entryIndex++) {
-    for (final rawIndex
-        in entries[entryIndex].coveredDisplayIndices) {
-      indexByEntry.putIfAbsent(rawIndex, () => entryIndex);
-    }
-  }
 
   ItemPosition? covering;
   ItemPosition? nearest;
@@ -633,9 +690,22 @@ int resolveActiveNavIndex(
 
   final target = covering ?? nearest;
   if (target == null) return -1;
-  final exact = indexByEntry[target.index];
+  final exact =
+      entryIndexByRawDisplayIndex != null &&
+              entryIndexByRawDisplayIndex.isNotEmpty
+          ? entryIndexByRawDisplayIndex[target.index]
+          : _findCoveringEntryIndex(entries, target.index);
   if (exact != null) return exact;
   return _nearestEntryIndex(entries, target.index);
+}
+
+int? _findCoveringEntryIndex(List<ChatNavEntry> entries, int rawDisplayIndex) {
+  for (var entryIndex = 0; entryIndex < entries.length; entryIndex++) {
+    if (entries[entryIndex].coveredDisplayIndices.contains(rawDisplayIndex)) {
+      return entryIndex;
+    }
+  }
+  return null;
 }
 
 int _nearestEntryIndex(List<ChatNavEntry> entries, int displayIndex) {

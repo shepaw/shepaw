@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -8,7 +7,6 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../theme/app_theme.dart';
-import '../../widgets/drawer_swipe_detector.dart';
 import 'chat_message_minimap.dart' show ChatMinimapPainter;
 import 'chat_nav_entry.dart';
 
@@ -26,27 +24,26 @@ const Key _chatMobileMinimapPreviewSlotKey =
     ValueKey<String>('chat_mobile_minimap_preview_slot');
 
 const double _edgeWidth = 18.0;
-const double _edgeRightInset = 2.0;
 
 /// Touch-first phase-two minimap for mobile chat.
 ///
-/// There is no hover state: a thin right-side rail is painted while the list is
-/// scrolling or while the user is scrubbing, and a long press on the edge strip
-/// pins it in place. The rail and the preview are [IgnorePointer] — only the
-/// edge strip is interactive.
+/// There is no hover state: a thin left-side rail is painted while the list is
+/// scrolling or while the user is scrubbing, and a long press on the left edge
+/// strip pins it in place. The rail and the preview are [IgnorePointer] — only
+/// the edge strip is interactive. A drag only moves the rail highlight and
+/// preview; the message list jumps when the finger lifts.
+///
+/// The rail sits within the message list's default 16px left padding (ticks
+/// span x=2..14), so ChatScreen does not shift bubbles or reserve extra margin
+/// for the minimap.
 ///
 /// The edge strip uses a translucent [LongPressGestureRecognizer] instead of an
 /// opaque raw pointer listener: until the long press wins the gesture arena,
 /// vertical drags still go to the message list, horizontal swipes still go to
-/// [DrawerSwipeDetector], and taps/wheel events still reach the list below.
-/// Once the recognizer wins, the list and drawer recognizers are rejected and
-/// the vertical drag becomes a scrub. The strip starts just outside the system
-/// gesture inset so iOS/Android back gestures are not contested; the same
-/// resolver as the drawer detector is used to keep both in sync.
-///
-/// [reservedRightPadding] is the list's right padding ChatScreen must use when
-/// this widget is mounted, so message bubbles (and their own long-press menu
-/// recognizers) never sit under the strip.
+/// the right-drawer detector or system back gesture, and taps/wheel events
+/// still reach the list below. Once the recognizer wins, the list and drawer
+/// recognizers are rejected and the vertical drag tracks the rail. The list
+/// itself stays put until release.
 class MobileChatMessageMinimap extends StatefulWidget {
   final ChatNavIndex navIndex;
   final ItemPositionsListener itemPositionsListener;
@@ -58,7 +55,6 @@ class MobileChatMessageMinimap extends StatefulWidget {
   final ValueListenable<bool> olderMessagesLoading;
   final int metadataRevision;
   final void Function(ChatNavEntry entry) onSelectEntry;
-  final void Function(ChatNavEntry entry) onScrubEntry;
   final VoidCallback onEngageUserScrolledUp;
   final VoidCallback onLoadOlder;
 
@@ -72,18 +68,9 @@ class MobileChatMessageMinimap extends StatefulWidget {
     required this.olderMessagesLoading,
     required this.metadataRevision,
     required this.onSelectEntry,
-    required this.onScrubEntry,
     required this.onEngageUserScrolledUp,
     required this.onLoadOlder,
   });
-
-  /// Right padding ChatScreen must reserve on the message list so bubbles and
-  /// their long-press menus never overlap the interactive edge strip.
-  static double reservedRightPadding(BuildContext context) =>
-      DrawerSwipeDetector.resolveTrailingEdgeBlockWidth(context) +
-      _edgeRightInset +
-      _edgeWidth +
-      2.0;
 
   @override
   State<MobileChatMessageMinimap> createState() =>
@@ -96,13 +83,13 @@ class _MobileChatMessageMinimapState
   static const double _olderHintHeight = 14.0;
   static const double _newerHintHeight = 14.0;
   static const Duration _longPressDelay = Duration(milliseconds: 320);
-  static const Duration _scrubThrottle = Duration(milliseconds: 50);
 
   bool _interacting = false;
   bool _didDrag = false;
   bool _olderHintActive = false;
   bool _hasMoreOlder = false;
   double _olderHintHitHeight = 0;
+  double _viewportWidth = 0;
   double _viewportHeight = 0;
   double _trackHeight = 0;
   double _contentTop = 0;
@@ -112,52 +99,227 @@ class _MobileChatMessageMinimapState
   ChatNavEntry? _activeEntry;
   int? _activeEntryIndex;
 
+  /// Current active tick index while scrolling; updated only when the focus
+  /// line crosses into a different entry so scrolling within one bubble does
+  /// not rebuild or repaint the minimap.
+  int _activeFullIndex = -1;
+
   /// Active-centered compression window is frozen while scrubbing, so list
   /// jumps cannot slide the entries under a stationary finger (desktop does
   /// the same). -1 outside an interaction.
   int _frozenActiveFullIndex = -1;
 
-  Timer? _scrubTimer;
-  ChatNavEntry? _pendingScrubEntry;
+  ChatNavCompressionResult? _cachedCompression;
+  String _cachedCompressionNavKey = '';
+  int _cachedCompressionMaxSlots = -1;
+  int _cachedCompressionActiveIndex = -2;
+
+  ItemPositionsListener? _attachedPositionsListener;
+  ValueListenable<bool>? _attachedScrollActive;
+  ValueListenable<bool>? _attachedHasMoreOlder;
+
+  @override
+  void initState() {
+    super.initState();
+    _hasMoreOlder = widget.hasMoreOlderMessages.value;
+    _attachScrollActive();
+    _attachHasMoreOlder();
+    _attachPositionsListener();
+    if (widget.scrollActive.value) {
+      _activeFullIndex = _resolveActiveIndex();
+    }
+  }
 
   @override
   void dispose() {
-    _scrubTimer?.cancel();
+    _attachedScrollActive?.removeListener(_onScrollActiveChanged);
+    _attachedHasMoreOlder?.removeListener(_onHasMoreOlderChanged);
+    _attachedPositionsListener?.itemPositions
+        .removeListener(_onPositionsChanged);
     super.dispose();
   }
 
   @override
   void didUpdateWidget(covariant MobileChatMessageMinimap oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.scrollActive != widget.scrollActive) {
+      _attachScrollActive();
+    }
+    if (oldWidget.hasMoreOlderMessages != widget.hasMoreOlderMessages) {
+      _hasMoreOlder = widget.hasMoreOlderMessages.value;
+      _attachHasMoreOlder();
+    }
+    if (oldWidget.itemPositionsListener != widget.itemPositionsListener) {
+      _attachPositionsListener();
+    }
     if (oldWidget.navIndex.structuralKey != widget.navIndex.structuralKey) {
       // The compressed entries changed under the pointer: drop the stale
-      // target (it could otherwise commit a jump to a removed message) and
-      // never let a trailing scrub use the old nav revision.
+      // target so release cannot jump to a message that no longer exists.
+      _invalidateCompressionCache();
       _clearActiveTarget();
-      _scrubTimer?.cancel();
-      _scrubTimer = null;
-      _pendingScrubEntry = null;
-      _frozenActiveFullIndex = _interacting
-          ? _frozenActiveFullIndex.clamp(-1, widget.navIndex.entries.length - 1).toInt()
-          : -1;
+      if (_interacting) {
+        _frozenActiveFullIndex = _frozenActiveFullIndex
+            .clamp(-1, widget.navIndex.entries.length - 1)
+            .toInt();
+      } else {
+        _frozenActiveFullIndex = -1;
+        if (widget.scrollActive.value) {
+          _activeFullIndex = _resolveActiveIndex();
+        }
+      }
     }
+  }
+
+  void _attachScrollActive() {
+    _attachedScrollActive?.removeListener(_onScrollActiveChanged);
+    _attachedScrollActive = widget.scrollActive;
+    widget.scrollActive.addListener(_onScrollActiveChanged);
+  }
+
+  void _attachHasMoreOlder() {
+    _attachedHasMoreOlder?.removeListener(_onHasMoreOlderChanged);
+    _attachedHasMoreOlder = widget.hasMoreOlderMessages;
+    widget.hasMoreOlderMessages.addListener(_onHasMoreOlderChanged);
+  }
+
+  void _attachPositionsListener() {
+    _attachedPositionsListener?.itemPositions
+        .removeListener(_onPositionsChanged);
+    _attachedPositionsListener = widget.itemPositionsListener;
+    widget.itemPositionsListener.itemPositions
+        .addListener(_onPositionsChanged);
+  }
+
+  void _onScrollActiveChanged() {
+    if (!mounted) return;
+    if (widget.scrollActive.value && !_interacting) {
+      _activeFullIndex = _resolveActiveIndex();
+    }
+    setState(() {});
+  }
+
+  void _onHasMoreOlderChanged() {
+    final next = widget.hasMoreOlderMessages.value;
+    if (_hasMoreOlder == next) return;
+    _hasMoreOlder = next;
+    // History can be exhausted mid-interaction; the dots then mean local
+    // truncation, not a remote page to load.
+    if (!_hasMoreOlder) _olderHintActive = false;
+    if (mounted && (widget.scrollActive.value || _interacting)) {
+      setState(() {});
+    }
+  }
+
+  void _onPositionsChanged() {
+    // Do zero work when the rail is hidden (idle / streaming) or frozen during
+    // an active scrub.
+    if (!mounted || _interacting || !widget.scrollActive.value) return;
+    final next = _resolveActiveIndex();
+    if (next == _activeFullIndex) return;
+    _activeFullIndex = next;
+    setState(() {});
+  }
+
+  void _invalidateCompressionCache() {
+    _cachedCompression = null;
+    _cachedCompressionNavKey = '';
+    _cachedCompressionMaxSlots = -1;
+    _cachedCompressionActiveIndex = -2;
+  }
+
+  ChatNavCompressionResult _resolveCompression({
+    required int maxSlots,
+    required int activeFullIndex,
+  }) {
+    final navKey = widget.navIndex.structuralKey;
+    final cached = _cachedCompression;
+    if (cached != null &&
+        _cachedCompressionNavKey == navKey &&
+        _cachedCompressionMaxSlots == maxSlots &&
+        _cachedCompressionActiveIndex == activeFullIndex) {
+      return cached;
+    }
+    final result = compressNavEntries(
+      widget.navIndex.entries,
+      maxSlots: maxSlots,
+      activeIndex: activeFullIndex,
+    );
+    _cachedCompression = result;
+    _cachedCompressionNavKey = navKey;
+    _cachedCompressionMaxSlots = maxSlots;
+    _cachedCompressionActiveIndex = activeFullIndex;
+    return result;
+  }
+
+  _TrackLayout? _computeTrackLayout({
+    required bool hasMoreOlder,
+    required int activeFullIndex,
+  }) {
+    final trackHeight = _trackHeight;
+    if (trackHeight <= 0 || widget.navIndex.entries.length < 3) {
+      _visibleEntries = const <ChatNavEntry>[];
+      _olderHintHitHeight = 0;
+      return null;
+    }
+    final mayShowDots = hasMoreOlder ||
+        widget.navIndex.entries.length > chatNavMaxSlots(trackHeight);
+    final slotHeight = math.max(
+      1.0,
+      trackHeight -
+          (mayShowDots ? _olderHintHeight + _newerHintHeight : 0.0),
+    );
+    final maxSlots = chatNavMaxSlots(slotHeight);
+    final compression = _resolveCompression(
+      maxSlots: maxSlots,
+      activeFullIndex: activeFullIndex,
+    );
+    final entries = compression.entries;
+    if (entries.length < 3) {
+      _visibleEntries = const <ChatNavEntry>[];
+      _olderHintHitHeight = 0;
+      return null;
+    }
+    final showOlderDots = hasMoreOlder || compression.hasOlderTruncation;
+    final showNewerDots = compression.hasNewerTruncation;
+    final olderPad = showOlderDots ? _olderHintHeight : 0.0;
+    final newerPad = showNewerDots ? _newerHintHeight : 0.0;
+    final availableHeight =
+        math.max(1.0, trackHeight - olderPad - newerPad);
+    final pitch = chatNavPitch(availableHeight, entries.length);
+    final drawnHeight = math.min(availableHeight, pitch * entries.length);
+    final contentTop = olderPad + (availableHeight - drawnHeight) / 2;
+
+    _contentTop = contentTop;
+    _pitch = pitch;
+    _visibleEntries = entries;
+    _olderHintHitHeight = olderPad;
+
+    return _TrackLayout(
+      compression: compression,
+      contentTop: contentTop,
+      pitch: pitch,
+      showOlderDots: showOlderDots,
+      showNewerDots: showNewerDots,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final trailingBlock =
-        DrawerSwipeDetector.resolveTrailingEdgeBlockWidth(context);
-    final edgeRight = trailingBlock + _edgeRightInset;
-    final railRight = trailingBlock + _edgeWidth + 6;
+    final leftInset = MediaQuery.paddingOf(context).left;
+    final edgeLeft = leftInset;
+    final railLeft = leftInset;
+    final scrolling = widget.scrollActive.value;
 
     return LayoutBuilder(
       builder: (context, constraints) {
+        final viewportWidth = constraints.maxWidth;
         final viewportHeight = constraints.maxHeight;
         if (!viewportHeight.isFinite || viewportHeight <= 0) {
           return const SizedBox.shrink();
         }
+        _viewportWidth = viewportWidth.isFinite ? viewportWidth : 0;
         _viewportHeight = viewportHeight;
         final trackHeight = math.min(
           (viewportHeight - 88.0).clamp(120.0, 720.0).toDouble(),
@@ -165,128 +327,86 @@ class _MobileChatMessageMinimapState
         );
         _trackTop = math.max(0.0, (viewportHeight - trackHeight) / 2);
         _trackHeight = trackHeight;
-        return ValueListenableBuilder<bool>(
-          valueListenable: widget.scrollActive,
-          builder: (context, scrolling, _) {
-            return ValueListenableBuilder<bool>(
-              valueListenable: widget.hasMoreOlderMessages,
-              builder: (context, hasMoreOlder, _) {
-                _hasMoreOlder = hasMoreOlder;
-                final mayShowDots = hasMoreOlder ||
-                    widget.navIndex.entries.length >
-                        chatNavMaxSlots(trackHeight);
-                final slotHeight = math.max(
-                  1.0,
-                  trackHeight -
-                      (mayShowDots
-                          ? _olderHintHeight + _newerHintHeight
-                          : 0.0),
-                );
-                final maxSlots = chatNavMaxSlots(slotHeight);
-                return ValueListenableBuilder<Iterable<ItemPosition>>(
-                  valueListenable: widget.itemPositionsListener.itemPositions,
-                  builder: (context, positions, _) {
-                    final activeFullIndex = _interacting
-                        ? _frozenActiveFullIndex
-                        : resolveActiveNavIndex(
-                            positions,
-                            widget.navIndex.entries,
-                            isAtBottom: widget.isAtBottom(positions),
-                          );
-                    if (!_interacting) {
-                      _frozenActiveFullIndex = activeFullIndex;
-                    }
-                    final compression = compressNavEntries(
-                      widget.navIndex.entries,
-                      maxSlots: maxSlots,
-                      activeIndex: activeFullIndex,
-                    );
-                    final entries = compression.entries;
-                    if (entries.length < 3) {
-                      _visibleEntries = const <ChatNavEntry>[];
-                      _olderHintHitHeight = 0;
-                      _clearActiveTarget();
-                      return Stack(children: [_edgeStrip(edgeRight)]);
-                    }
-                    final showOlderDots =
-                        hasMoreOlder || compression.hasOlderTruncation;
-                    final showNewerDots = compression.hasNewerTruncation;
-                    final olderPad =
-                        showOlderDots ? _olderHintHeight : 0.0;
-                    final newerPad =
-                        showNewerDots ? _newerHintHeight : 0.0;
-                    final availableHeight =
-                        math.max(1.0, trackHeight - olderPad - newerPad);
-                    final pitch =
-                        chatNavPitch(availableHeight, entries.length);
-                    final drawnHeight =
-                        math.min(availableHeight, pitch * entries.length);
-                    _contentTop =
-                        olderPad + (availableHeight - drawnHeight) / 2;
-                    _pitch = pitch;
-                    _visibleEntries = entries;
-                    _olderHintHitHeight = olderPad;
-                    // History can be exhausted mid-interaction; the dots then
-                    // mean local truncation, not a remote page to load.
-                    if (!_hasMoreOlder) _olderHintActive = false;
-                    final activeIndex = _activeEntryIndex;
-                    final activeEntry = _activeEntry;
-                    final previewTargetY = activeIndex != null
-                        ? _trackTop +
-                            _contentTop +
-                            (activeIndex + 0.5) * pitch
-                        : _trackTop + _olderHintHeight / 2;
 
-                    return Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        if (scrolling || _interacting)
-                          Positioned(
-                            key: chatMobileMinimapRailKey,
-                            right: railRight,
-                            top: _trackTop,
-                            width: _railWidth,
-                            height: trackHeight,
-                            child: IgnorePointer(
-                              child: CustomPaint(
-                                key: const Key(
-                                  'chat_mobile_minimap_painter',
-                                ),
-                                painter: ChatMinimapPainter(
-                                  entries: entries,
-                                  activeIndex: compression.activeIndex,
-                                  pointerIndex: -1,
-                                  hoverProgress: 0,
-                                  contentTop: _contentTop,
-                                  pitch: pitch,
-                                  trackHeight: trackHeight,
-                                  showOlderDots: showOlderDots,
-                                  showNewerDots: showNewerDots,
-                                  olderDotsHovered: false,
-                                  isDark: isDark,
-                                ),
-                                child: const SizedBox.expand(),
-                              ),
-                            ),
-                          ),
-                        _edgeStrip(edgeRight),
-                        if (_interacting &&
-                            (_olderHintActive || activeEntry != null))
-                          _buildPreview(
-                            l10n,
-                            isDark: isDark,
-                            right: railRight + _railWidth + 8,
-                            targetY: previewTargetY,
-                            olderHint: _olderHintActive,
-                            entry: activeEntry,
-                          ),
-                      ],
-                    );
-                  },
-                );
-              },
-            );
-          },
+        // While idle, skip compression and painter work completely; keep the
+        // exact same Stack depth so entering a long press never disposes the
+        // in-flight LongPressGestureRecognizer on _edgeStrip.
+        final showRail = scrolling || _interacting;
+        final _TrackLayout? layout;
+        if (showRail) {
+          final hasMoreOlder = widget.hasMoreOlderMessages.value;
+          _hasMoreOlder = hasMoreOlder;
+          final activeFullIndex = _interacting
+              ? _frozenActiveFullIndex
+              : _activeFullIndex;
+          layout = _computeTrackLayout(
+            hasMoreOlder: hasMoreOlder,
+            activeFullIndex: activeFullIndex,
+          );
+          if (layout == null) {
+            _clearActiveTarget();
+          } else if (!_hasMoreOlder) {
+            // History can be exhausted mid-interaction; the dots then mean
+            // local truncation, not a remote page to load.
+            _olderHintActive = false;
+          }
+        } else {
+          layout = null;
+        }
+
+        final activeIndex = _activeEntryIndex;
+        final activeEntry = _activeEntry;
+        final previewTargetY = layout != null && activeIndex != null
+            ? _trackTop +
+                layout.contentTop +
+                (activeIndex + 0.5) * layout.pitch
+            : _trackTop + _olderHintHeight / 2;
+
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            if (layout != null)
+              Positioned(
+                key: chatMobileMinimapRailKey,
+                left: railLeft,
+                top: _trackTop,
+                width: _railWidth,
+                height: trackHeight,
+                child: IgnorePointer(
+                  child: RepaintBoundary(
+                    child: CustomPaint(
+                      key: const Key('chat_mobile_minimap_painter'),
+                      painter: ChatMinimapPainter(
+                        entries: layout.compression.entries,
+                        activeIndex: layout.compression.activeIndex,
+                        pointerIndex: -1,
+                        hoverProgress: 0,
+                        contentTop: layout.contentTop,
+                        pitch: layout.pitch,
+                        trackHeight: trackHeight,
+                        showOlderDots: layout.showOlderDots,
+                        showNewerDots: layout.showNewerDots,
+                        olderDotsHovered: false,
+                        isDark: isDark,
+                      ),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                ),
+              ),
+            _edgeStrip(edgeLeft),
+            if (layout != null &&
+                _interacting &&
+                (_olderHintActive || activeEntry != null))
+              _buildPreview(
+                l10n,
+                isDark: isDark,
+                left: railLeft + _railWidth + 8,
+                targetY: previewTargetY,
+                olderHint: _olderHintActive,
+                entry: activeEntry,
+              ),
+          ],
         );
       },
     );
@@ -296,10 +416,10 @@ class _MobileChatMessageMinimapState
   /// blocking the message list or the drawer detector's hit-test path. Before
   /// the 320ms deadline, moving past the recognizer's touch slop rejects it,
   /// so ordinary scrolls and swipes win as they did before this widget existed.
-  Widget _edgeStrip(double edgeRight) {
+  Widget _edgeStrip(double edgeLeft) {
     return Positioned(
       key: chatMobileMinimapEdgeKey,
-      right: edgeRight,
+      left: edgeLeft,
       top: 0,
       bottom: 0,
       width: _edgeWidth,
@@ -315,10 +435,9 @@ class _MobileChatMessageMinimapState
                   _activateInteraction(_trackLocalY(details.localPosition.dy));
               instance.onLongPressMoveUpdate = (details) {
                 _didDrag = true;
-                _updatePointer(
-                  _trackLocalY(details.localPosition.dy),
-                  scrub: true,
-                );
+                // Highlight and preview follow the finger. The list waits
+                // until the finger lifts.
+                _updatePointer(_trackLocalY(details.localPosition.dy));
               };
               instance.onLongPressEnd = (details) {
                 _updatePointer(_trackLocalY(details.localPosition.dy));
@@ -337,7 +456,7 @@ class _MobileChatMessageMinimapState
   Widget _buildPreview(
     AppLocalizations l10n, {
     required bool isDark,
-    required double right,
+    required double left,
     required double targetY,
     required bool olderHint,
     required ChatNavEntry? entry,
@@ -349,9 +468,12 @@ class _MobileChatMessageMinimapState
       8.0,
       math.min(targetY - 28, _viewportHeight - 76),
     );
+    final previewWidth = _viewportWidth > 0
+        ? math.min(210.0, math.max(120.0, _viewportWidth - left - 12.0))
+        : 210.0;
     return Positioned(
       key: _chatMobileMinimapPreviewSlotKey,
-      right: right,
+      left: left,
       top: top,
       child: IgnorePointer(
         child: ValueListenableBuilder<bool>(
@@ -390,7 +512,7 @@ class _MobileChatMessageMinimapState
                 : '';
             return Container(
               key: const Key('chat_mobile_minimap_preview'),
-              width: 210,
+              width: previewWidth,
               padding: const EdgeInsets.symmetric(
                 horizontal: 10,
                 vertical: 7,
@@ -442,6 +564,7 @@ class _MobileChatMessageMinimapState
       positions,
       widget.navIndex.entries,
       isAtBottom: widget.isAtBottom(positions),
+      entryIndexByRawDisplayIndex: widget.navIndex.entryIndexByRawDisplayIndex,
     );
   }
 
@@ -457,14 +580,21 @@ class _MobileChatMessageMinimapState
   }
 
   void _activateInteraction(double localDy) {
-    if (_interacting || _visibleEntries.length < 3) return;
+    if (_interacting || widget.navIndex.entries.length < 3) return;
+    final activeFullIndex = _resolveActiveIndex();
+    _hasMoreOlder = widget.hasMoreOlderMessages.value;
+    final layout = _computeTrackLayout(
+      hasMoreOlder: _hasMoreOlder,
+      activeFullIndex: activeFullIndex,
+    );
+    if (layout == null || _visibleEntries.length < 3) return;
     _didDrag = false;
     _interacting = true;
-    _frozenActiveFullIndex = _resolveActiveIndex();
+    _frozenActiveFullIndex = activeFullIndex;
     widget.onEngageUserScrolledUp();
     if (mounted) setState(() {});
-    // Merely summoning the rail must not move the list: only an actual drag
-    // emits scrub jumps.
+    // Summoning the rail must not move the list. A later drag only updates
+    // the highlight; the list moves on release.
     _updatePointer(localDy);
   }
 
@@ -477,9 +607,6 @@ class _MobileChatMessageMinimapState
     _didDrag = false;
     _frozenActiveFullIndex = -1;
     _clearActiveTarget();
-    _scrubTimer?.cancel();
-    _scrubTimer = null;
-    _pendingScrubEntry = null;
     if (select) {
       if (olderHint) {
         if (_hasMoreOlder) {
@@ -489,15 +616,19 @@ class _MobileChatMessageMinimapState
           widget.onSelectEntry(_visibleEntries.first);
         }
       } else if (entry != null && didDrag) {
-        // A stationary long press only summons the rail; releasing it must
-        // not jump the list (or disable streaming follow) for no reason.
+        // The list stays put while the finger moves. Release is the only
+        // moment it jumps to the tick under the finger. A stationary long
+        // press only summons the rail.
         widget.onSelectEntry(entry);
       }
+    }
+    if (widget.scrollActive.value) {
+      _activeFullIndex = _resolveActiveIndex();
     }
     if (mounted) setState(() {});
   }
 
-  void _updatePointer(double localDy, {bool scrub = false}) {
+  void _updatePointer(double localDy) {
     final entries = _visibleEntries;
     if (entries.isEmpty) return;
     if (_hasMoreOlder &&
@@ -507,11 +638,6 @@ class _MobileChatMessageMinimapState
       _activeEntry = null;
       _activeEntryIndex = null;
       _olderHintActive = true;
-      // A trailing scrub must not fire after entering the dots: it would move
-      // the list and change the anchor used by the load-older request.
-      _scrubTimer?.cancel();
-      _scrubTimer = null;
-      _pendingScrubEntry = null;
       if (changed && mounted) setState(() {});
       return;
     }
@@ -526,20 +652,21 @@ class _MobileChatMessageMinimapState
     _activeEntryIndex = hovered;
     _olderHintActive = false;
     if (changed && mounted) setState(() {});
-    if (scrub) _emitScrub(entry);
   }
+}
 
-  void _emitScrub(ChatNavEntry entry) {
-    _pendingScrubEntry = entry;
-    if (_scrubTimer != null) return;
-    widget.onScrubEntry(entry);
-    _scrubTimer = Timer(_scrubThrottle, () {
-      _scrubTimer = null;
-      final pending = _pendingScrubEntry;
-      _pendingScrubEntry = null;
-      if (pending != null && _interacting && mounted) {
-        widget.onScrubEntry(pending);
-      }
-    });
-  }
+class _TrackLayout {
+  final ChatNavCompressionResult compression;
+  final double contentTop;
+  final double pitch;
+  final bool showOlderDots;
+  final bool showNewerDots;
+
+  const _TrackLayout({
+    required this.compression,
+    required this.contentTop,
+    required this.pitch,
+    required this.showOlderDots,
+    required this.showNewerDots,
+  });
 }

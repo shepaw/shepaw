@@ -53,7 +53,6 @@ class _Harness {
   int drawerOpens = 0;
   int bubbleLongPresses = 0;
   ScrollController? listController;
-  double bubbleRightPadding = 42;
 
   Widget minimap({
     int count = 4,
@@ -73,21 +72,19 @@ class _Harness {
       olderMessagesLoading: olderLoading,
       metadataRevision: 0,
       onSelectEntry: selected.add,
-      onScrubEntry: scrubbed.add,
       onEngageUserScrolledUp: () => engageCalls++,
       onLoadOlder: () => loadOlderCalls++,
     );
   }
 
-  /// Models ChatMessageList: the scrollable viewport covers the full width,
-  /// while its right padding keeps bubble content (and the bubbles' own
-  /// long-press recognizers) clear of the edge strip.
+  /// Models ChatMessageList: keeps the original 16px horizontal padding so
+  /// bubbles are not shifted for the left-side minimap.
   Widget _underlayList(bool withBubbleLongPress) {
     Widget row(int index) =>
         SizedBox(height: 80, child: Text('row $index'));
     return ListView.builder(
       controller: listController,
-      padding: EdgeInsets.only(right: bubbleRightPadding),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       itemCount: 60,
       itemBuilder: (context, index) {
         if (!withBubbleLongPress) return row(index);
@@ -120,6 +117,7 @@ class _Harness {
     bool withUnderlay = false,
     bool withDrawer = false,
     bool withBubbleLongPress = false,
+    EdgeInsets mediaPadding = EdgeInsets.zero,
   }) {
     hasMore.value = hasMoreOlder;
     olderLoading.value = olderMessagesLoading;
@@ -154,7 +152,13 @@ class _Harness {
       locale: const Locale('zh'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(body: body),
+      home: MediaQuery(
+        data: MediaQueryData(
+          size: const Size(400, 600),
+          padding: mediaPadding,
+        ),
+        child: Scaffold(body: body),
+      ),
     );
   }
 }
@@ -212,7 +216,9 @@ void main() {
 
     await gesture.moveBy(const Offset(0, 36));
     await tester.pump(const Duration(milliseconds: 60));
-    expect(harness.scrubbed, isNotEmpty);
+    expect(harness.scrubbed, isEmpty);
+    expect(harness.selected, isEmpty,
+        reason: 'the list waits until the finger lifts');
     final painterBeforeRelease = _painter(tester);
     await gesture.up();
     await tester.pump();
@@ -279,9 +285,10 @@ void main() {
       await tester.pump();
     }
     expect(find.text('点击加载更早消息'), findsOneWidget);
-    final count = harness.scrubbed.length;
+    expect(harness.scrubbed, isEmpty);
+    expect(harness.selected, isEmpty);
     await tester.pump(const Duration(milliseconds: 60));
-    expect(harness.scrubbed, hasLength(count));
+    expect(harness.scrubbed, isEmpty);
     await gesture.up();
     await tester.pump();
     expect(harness.loadOlderCalls, 1);
@@ -388,7 +395,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 340));
     await gesture.moveBy(const Offset(0, 36));
     await tester.pump(const Duration(milliseconds: 60));
-    expect(harness.scrubbed, isNotEmpty);
+    expect(harness.scrubbed, isEmpty);
+    expect(harness.selected, isEmpty);
     await gesture.cancel();
     await tester.pump();
     expect(harness.selected, isEmpty);
@@ -409,9 +417,11 @@ void main() {
     await second.moveBy(const Offset(0, 40));
     await tester.pump(const Duration(milliseconds: 60));
     expect(harness.scrubbed, isEmpty);
+    expect(harness.selected, isEmpty);
     await first.moveBy(const Offset(0, 36));
     await tester.pump(const Duration(milliseconds: 60));
-    expect(harness.scrubbed, isNotEmpty);
+    expect(harness.scrubbed, isEmpty);
+    expect(harness.selected, isEmpty);
     await second.up();
     await first.up();
     await tester.pump();
@@ -433,42 +443,108 @@ void main() {
     expect(find.byKey(const Key('chat_mobile_minimap_preview')), findsNothing);
   });
 
-  testWidgets('预留的列表右边距覆盖边缘热区', (tester) async {
+  testWidgets('热区、细轨与预览卡都在左侧，细轨完全落在默认 16px 左留白内',
+      (tester) async {
     final harness = _Harness();
     await tester.pumpWidget(harness.app());
-    final context = tester.element(find.byType(MobileChatMessageMinimap));
-    final reserved = MobileChatMessageMinimap.reservedRightPadding(context);
-    final stripLeft = tester.getTopLeft(find.byKey(_Harness.edgeKey)).dx;
-    // Harness viewport is 400px wide.
-    expect(reserved, greaterThanOrEqualTo(400 - stripLeft));
+    final edgeRect = tester.getRect(find.byKey(_Harness.edgeKey));
+    expect(edgeRect.left, 0);
+    expect(edgeRect.right, lessThanOrEqualTo(20));
+
+    final gesture = await tester.startGesture(edgeRect.center);
+    await tester.pump(const Duration(milliseconds: 340));
+    final railRect = tester.getRect(find.byKey(_Harness.railKey));
+    final previewRect = tester.getRect(
+      find.byKey(const Key('chat_mobile_minimap_preview')),
+    );
+    expect(railRect.left, 0);
+    expect(railRect.right, lessThanOrEqualTo(16));
+    expect(previewRect.left, greaterThan(railRect.right));
+    expect(previewRect.right, lessThan(400));
+
+    await gesture.up();
+    await tester.pump();
   });
 
-  testWidgets('气泡长按菜单与边缘长按各自生效、互不抢事件', (tester) async {
+  testWidgets('横屏左安全区下热区、细轨与预览卡避开左刘海', (tester) async {
+    final harness = _Harness();
+    await tester.pumpWidget(
+      harness.app(mediaPadding: const EdgeInsets.only(left: 44)),
+    );
+    final edgeRect = tester.getRect(find.byKey(_Harness.edgeKey));
+    expect(edgeRect.left, 44);
+
+    final gesture = await tester.startGesture(edgeRect.center);
+    await tester.pump(const Duration(milliseconds: 340));
+    final railRect = tester.getRect(find.byKey(_Harness.railKey));
+    final previewRect = tester.getRect(
+      find.byKey(const Key('chat_mobile_minimap_preview')),
+    );
+    expect(railRect.left, 44);
+    expect(previewRect.left, greaterThan(railRect.right));
+
+    await gesture.up();
+    await tester.pump();
+  });
+
+  testWidgets('气泡长按菜单与左侧边缘长按各自生效、互不抢事件', (tester) async {
     final harness = _Harness();
     await tester.pumpWidget(harness.app(
       withUnderlay: true,
       withDrawer: true,
       withBubbleLongPress: true,
     ));
-    // Bubble long press in the list area (padding keeps bubbles out of strip).
-    final bubbleGesture = await tester.startGesture(const Offset(200, 300));
-    await tester.pump(const Duration(milliseconds: 420));
-    expect(harness.bubbleLongPresses, 1);
+    // Bubble long press in the main list area and near the right edge both
+    // belong to the bubble, never to the minimap.
+    for (final x in <double>[200, 370]) {
+      final bubbleGesture = await tester.startGesture(Offset(x, 300));
+      await tester.pump(const Duration(milliseconds: 420));
+      await bubbleGesture.up();
+      await tester.pump();
+    }
+    expect(harness.bubbleLongPresses, 2);
     expect(harness.engageCalls, 0);
-    await bubbleGesture.up();
-    await tester.pump();
 
     final center = tester.getCenter(find.byKey(_Harness.edgeKey));
     final edgeGesture = await tester.startGesture(center);
     await tester.pump(const Duration(milliseconds: 420));
     expect(find.byKey(_Harness.railKey), findsOneWidget);
     expect(harness.engageCalls, 1);
-    expect(harness.bubbleLongPresses, 1);
+    expect(harness.bubbleLongPresses, 2);
     await edgeGesture.moveBy(const Offset(0, 36));
     await tester.pump(const Duration(milliseconds: 60));
     await edgeGesture.up();
     await tester.pump();
     expect(harness.selected, hasLength(1));
+  });
+
+  testWidgets('同一气泡内滚动不触发细轨重绘，跨气泡时更新高亮索引', (tester) async {
+    final harness = _Harness();
+    final positions = harness.positions.itemPositions
+        as ValueNotifier<Iterable<ItemPosition>>;
+    // Entry 3 (m4) is displayReversedIndex 0; entry 2 (m3) is index 1.
+    positions.value = const <ItemPosition>[
+      ItemPosition(index: 0, itemLeadingEdge: 0.40, itemTrailingEdge: 0.90),
+    ];
+    await tester.pumpWidget(harness.app(scrolling: true));
+    final firstPainter = _painter(tester);
+    expect(firstPainter.activeIndex, 3);
+
+    // Scrolling within the same bubble keeps the same active index and entries.
+    positions.value = const <ItemPosition>[
+      ItemPosition(index: 0, itemLeadingEdge: 0.55, itemTrailingEdge: 0.95),
+    ];
+    await tester.pump();
+    final sameBubblePainter = _painter(tester);
+    expect(identical(sameBubblePainter, firstPainter), isTrue);
+    expect(sameBubblePainter.shouldRepaint(firstPainter), isFalse);
+
+    // Crossing the focus line into m3 updates the active tick.
+    positions.value = const <ItemPosition>[
+      ItemPosition(index: 1, itemLeadingEdge: 0.55, itemTrailingEdge: 0.90),
+    ];
+    await tester.pump();
+    expect(_painter(tester).activeIndex, 2);
   });
 
   testWidgets('条目不足三条时只保留热区', (tester) async {

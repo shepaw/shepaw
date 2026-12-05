@@ -4522,11 +4522,6 @@ class _ChatScreenState extends State<ChatScreen>
                           navIndex.entries.length >= 3;
                   final showMobileMinimap =
                       !isDesktop && navIndex.entries.length >= 3;
-                  // Keep bubbles clear of the touch minimap's edge strip; its
-                  // long press must not steal the bubble long-press menu.
-                  final mobileMinimapRightPadding = showMobileMinimap
-                      ? MobileChatMessageMinimap.reservedRightPadding(context)
-                      : 16.0;
                   return Stack(
                     key: _messageStackKey,
                     children: [
@@ -4693,8 +4688,6 @@ class _ChatScreenState extends State<ChatScreen>
                                   streamingScrollAnchor: _streamingScrollAnchor,
                                   scrollOffsetController:
                                       _scrollOffsetController,
-                                  leftPadding: showMinimap ? 42 : 16,
-                                  rightPadding: mobileMinimapRightPadding,
                                   navIndex: navIndex,
                                 ),
                             ),
@@ -4740,7 +4733,6 @@ class _ChatScreenState extends State<ChatScreen>
                         metadataRevision: c.messageMetadataRevision,
                         onSelectEntry: (entry) =>
                             unawaited(_scrollToNavEntry(entry)),
-                        onScrubEntry: _jumpToNavEntry,
                         onEngageUserScrolledUp: _engageUserScrolledUp,
                         onLoadOlder: () {
                           _engageUserScrolledUp();

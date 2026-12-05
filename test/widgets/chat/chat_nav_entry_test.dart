@@ -524,4 +524,54 @@ void main() {
       );
     });
   });
+
+  group('性能索引与长度缓存', () {
+    test('ChatNavIndex 预建 raw->entry 映射与无表回退结果一致', () {
+      final messages = <Message>[
+        _message('u1', minute: 0, senderType: 'user', senderId: 'u'),
+        _message('img1', minute: 1, type: MessageType.image),
+        _message('img2', minute: 2, type: MessageType.image),
+        _message('a1', minute: 3, content: '回复'),
+      ];
+      final navIndex = ChatNavIndexMemo().apply(
+        messages: messages,
+        streamingIds: const <String>{},
+        metadataRevision: 0,
+        channelId: 'c1',
+      );
+      // Merged tail image (chrono 2 -> reverse index 1) maps to image group head (entry 1).
+      const positions = <ItemPosition>[
+        ItemPosition(index: 1, itemLeadingEdge: 0.5, itemTrailingEdge: 0.8),
+      ];
+      final fast = resolveActiveNavIndex(
+        positions,
+        navIndex.entries,
+        entryIndexByRawDisplayIndex: navIndex.entryIndexByRawDisplayIndex,
+      );
+      final fallback = resolveActiveNavIndex(positions, navIndex.entries);
+      expect(fast, 1);
+      expect(fast, fallback);
+    });
+
+    test('chatNavDisplayCharCount 与 chatNavDisplayContent.length 一致且支持超 256 条', () {
+      final messages = List<Message>.generate(
+        300,
+        (i) => _message(
+          'len-$i',
+          minute: i,
+          content: '消息正文 $i',
+        ),
+      );
+      for (final m in messages) {
+        expect(
+          chatNavDisplayCharCount(m),
+          chatNavDisplayContent(m).length,
+        );
+      }
+      // Second pass should remain consistent after >256 entries.
+      for (final m in messages) {
+        expect(chatNavDisplayCharCount(m), '消息正文 ${m.id.substring(4)}'.length);
+      }
+    });
+  });
 }

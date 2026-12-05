@@ -179,14 +179,26 @@ void main() {
     expect(entryById('m2').sourceMessage.content, '流式输出后的新摘要');
   });
 
-  testWidgets('单击刻度回传当前 ChatNavEntry', (tester) async {
+  testWidgets('单击静止刻度回传当前 ChatNavEntry，静止热区不侵入 16px 气泡区',
+      (tester) async {
     final harness = _Harness();
     await tester.pumpWidget(harness.app(_messages(4)));
 
+    final hotZoneRect = tester.getRect(find.byKey(_hotZoneKey));
+    expect(hotZoneRect.left, 0);
+    expect(hotZoneRect.right, 16);
+    // Ticks are inset from the pane edge and still end inside this gutter.
+    expect(_painter(tester).tickOriginX, 6);
+
     final center = _pointForEntry(tester, 2);
-    final hotZoneLeft = tester.getTopLeft(find.byKey(_hotZoneKey)).dx;
-    // x=22 covers the visible right end of a hover peak (x=2..26).
-    await tester.tapAt(Offset(hotZoneLeft + 22, center.dy));
+    // At rest, x=22 belongs to the message bubble area and must not be
+    // intercepted by the minimap.
+    await tester.tapAt(Offset(22, center.dy));
+    await tester.pump();
+    expect(harness.selected, isEmpty);
+
+    // Tapping inside the resting left margin selects the entry.
+    await tester.tapAt(Offset(hotZoneRect.left + 10, center.dy));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 160));
 
@@ -194,6 +206,36 @@ void main() {
     expect(harness.selected.single.messageId, 'm3');
     expect(harness.selected.single.displayReversedIndex, 1);
     expect(find.byKey(_previewKey), findsNothing);
+  });
+
+  testWidgets('悬停展开鱼眼后热区覆盖峰值右端，点击峰值仍可命中', (tester) async {
+    final harness = _Harness();
+    await tester.pumpWidget(harness.app(_messages(4)));
+
+    final center = _pointForEntry(tester, 2);
+    final gesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.addPointer(location: Offset.zero);
+    await tester.pump();
+    await gesture.moveTo(Offset(8, center.dy));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 160));
+
+    final expandedRect = tester.getRect(find.byKey(_hotZoneKey));
+    expect(expandedRect.right, 28);
+    expect(
+      tester.getTopLeft(find.byKey(_previewKey)).dx,
+      greaterThanOrEqualTo(expandedRect.right),
+    );
+
+    // x=22 sits on the hover peak (ticks start at x=6 and peak near x=28).
+    await tester.tapAt(Offset(expandedRect.left + 22, center.dy));
+    await tester.pump();
+
+    expect(harness.selected, hasLength(1));
+    expect(harness.selected.single.messageId, 'm3');
+    await gesture.removePointer();
   });
 
   testWidgets('顶部 ··· 悬停提示且点击加载更早消息', (tester) async {
