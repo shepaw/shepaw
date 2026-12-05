@@ -465,7 +465,10 @@ void main() {
       find.byKey(const Key('chat_mobile_minimap_preview')),
     );
     expect(railRect.left, 0);
-    expect(railRect.right, lessThanOrEqualTo(16));
+    // Sliding uses the desktop peak lengths, so the rail widens past the gutter.
+    expect(railRect.right, 28);
+    expect(_painter(tester).hoverProgress, 1);
+    expect(_painter(tester).emphasizeActive, isTrue);
     expect(previewRect.left, greaterThan(railRect.right));
     expect(previewRect.right, lessThan(400));
 
