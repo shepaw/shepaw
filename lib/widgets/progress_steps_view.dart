@@ -94,18 +94,18 @@ class ProgressStepsView extends StatefulWidget {
     return parts.join(' · ');
   }
 
-  /// 耗时自适应进位，优先用大单位：亚秒用 ms，秒档带上毫秒余数，超过一分钟
-  /// 不再展示毫秒（避免太长），更长的用小时档。全程不四舍五入，也不把
-  /// 245ms 说成 0s、1680ms 说成 2s。
+  /// 耗时自适应进位，最小单位是秒：毫秒写进秒的两位小数（10ms 精度），
+  /// 超过一分钟不再带小数，更长的用小时档。只按 10ms 精度取整，不做
+  /// 秒级四舍五入，所以 245ms 是 0.25s、1680ms 是 1.68s。
   static String formatDuration(Duration d) {
     if (d.isNegative) return '';
-    final ms = d.inMilliseconds;
-    if (ms < 1000) return '${ms}ms';
-    final seconds = ms ~/ 1000;
-    if (seconds < 60) {
-      final remMs = ms % 1000;
-      return remMs == 0 ? '${seconds}s' : '${seconds}s ${remMs}ms';
+    // 统一先收口到百分之一秒，避免秒档边界（59999ms → 1m）出现 60.00s。
+    final hundredths = (d.inMilliseconds + 5) ~/ 10;
+    if (hundredths < 6000) {
+      if (hundredths % 100 == 0) return '${hundredths ~/ 100}s';
+      return '${(hundredths / 100).toStringAsFixed(2)}s';
     }
+    final seconds = hundredths ~/ 100;
     final minutes = seconds ~/ 60;
     final remSeconds = seconds % 60;
     if (minutes < 60) {

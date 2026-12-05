@@ -118,43 +118,50 @@ void main() {
     expect(find.textContaining('pnpm test'), findsNothing);
   });
 
-  test('formatDuration carries into larger units without rounding', () {
-    expect(ProgressStepsView.formatDuration(Duration.zero), '0ms');
-    // 亚秒：毫秒档，不四舍五入。
+  test('formatDuration uses seconds with two decimals and larger units', () {
+    expect(ProgressStepsView.formatDuration(Duration.zero), '0s');
+    // 毫秒变成秒的两位小数（10ms 精度），最小单位始终是秒。
+    expect(
+      ProgressStepsView.formatDuration(const Duration(milliseconds: 1)),
+      '0s',
+    );
+    expect(
+      ProgressStepsView.formatDuration(const Duration(milliseconds: 5)),
+      '0.01s',
+    );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 245)),
-      '245ms',
+      '0.25s',
     );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 499)),
-      '499ms',
+      '0.50s',
     );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 999)),
-      '999ms',
+      '1s',
     );
-    // 秒档：进位到秒，保留毫秒余数。
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 1000)),
       '1s',
     );
     expect(
-      ProgressStepsView.formatDuration(const Duration(milliseconds: 1001)),
-      '1s 1ms',
-    );
-    expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 1250)),
-      '1s 250ms',
+      '1.25s',
     );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 1680)),
-      '1s 680ms',
+      '1.68s',
     );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 59500)),
-      '59s 500ms',
+      '59.50s',
     );
-    // 超过一分钟就不再带毫秒，避免太长。
+    // 两位小数取整正好跨过一分钟时，必须进位到分档，不能显示 60.00s。
+    expect(
+      ProgressStepsView.formatDuration(const Duration(milliseconds: 59999)),
+      '1m',
+    );
     expect(
       ProgressStepsView.formatDuration(const Duration(milliseconds: 60000)),
       '1m',
@@ -196,25 +203,25 @@ void main() {
             ),
         ];
 
-    // 245 + 680 = 925ms，仍是毫秒档。
+    // 245 + 680 = 925ms，按秒的两位小数显示。
     expect(
       ProgressStepsView.headerText(
           AppLocalizationsEn(), thoughts(const [245, 680]),
           streaming: false),
-      'Thought for 925ms',
+      'Thought for 0.93s',
     );
     expect(
       ProgressStepsView.headerText(
           AppLocalizationsZh(), thoughts(const [245, 680]),
           streaming: false),
-      '思考 925ms',
+      '思考 0.93s',
     );
-    // 一分钟内进位到秒，超过一分钟只到秒、不带毫秒。
+    // 一分钟内仍是秒档，超过一分钟只到分/秒、不带小数。
     expect(
       ProgressStepsView.headerText(
           AppLocalizationsEn(), thoughts(const [59500]),
           streaming: false),
-      'Thought for 59s 500ms',
+      'Thought for 59.50s',
     );
     expect(
       ProgressStepsView.headerText(
@@ -287,16 +294,15 @@ void main() {
     await tester.pumpWidget(_host(steps: steps, streaming: false));
     await tester.pumpAndSettle();
 
-    // 展开列表即可看到进位后的耗时，没有取整出来的 0s / 1s / 2s。
+    // 展开列表即可看到毫秒并入秒的两位小数、以及再往上的分档。
     await tester.tap(find.text('4 tool calls'));
     await tester.pump();
-    expect(find.text('245ms'), findsOneWidget);
-    expect(find.text('680ms'), findsOneWidget);
-    expect(find.text('1s 680ms'), findsOneWidget);
+    expect(find.text('0.25s'), findsOneWidget);
+    expect(find.text('0.68s'), findsOneWidget);
+    expect(find.text('1.68s'), findsOneWidget);
     expect(find.text('1m 10s'), findsOneWidget);
-    expect(find.text('0s'), findsNothing);
-    expect(find.text('1s'), findsNothing);
-    expect(find.text('2s'), findsNothing);
+    expect(find.text('245ms'), findsNothing);
+    expect(find.text('1s 680ms'), findsNothing);
 
     // 只有耗时的行不再多一层展开箭头（表头 + 带输出的那一行，共两个）。
     expect(find.byIcon(Icons.expand_more), findsNWidgets(2));
@@ -305,6 +311,6 @@ void main() {
     await tester.tap(find.textContaining('Bash'));
     await tester.pump();
     expect(find.text('All tests passed!'), findsOneWidget);
-    expect(find.text('1s 680ms'), findsOneWidget);
+    expect(find.text('1.68s'), findsOneWidget);
   });
 }
