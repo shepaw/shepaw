@@ -83,6 +83,10 @@ class ChatMessageList extends StatefulWidget {
   /// Left list padding. Desktop reserves space for the message minimap.
   final double leftPadding;
 
+  /// Right list padding. Mobile reserves space for the touch minimap's edge
+  /// strip, so bubbles (and their long-press menus) never sit under it.
+  final double rightPadding;
+
   /// Shared display-order/grouping snapshot computed once by ChatScreen.
   final ChatNavIndex navIndex;
 
@@ -119,6 +123,7 @@ class ChatMessageList extends StatefulWidget {
     this.streamingScrollAnchor,
     this.dockedInteraction,
     this.leftPadding = 16,
+    this.rightPadding = 16,
     required this.navIndex,
   });
 
@@ -210,7 +215,12 @@ class _ChatMessageListState extends State<ChatMessageList> {
         physics: widget.streamingScrollAnchor != null
             ? ChatStreamScrollPhysics(anchor: widget.streamingScrollAnchor!)
             : null,
-        padding: EdgeInsets.fromLTRB(widget.leftPadding, 16, 16, 16),
+        padding: EdgeInsets.fromLTRB(
+          widget.leftPadding,
+          16,
+          widget.rightPadding,
+          16,
+        ),
         // 大约一屏。滑出视口的气泡保留已解析的 Markdown，翻历史时不用重解析。
         minCacheExtent: MediaQuery.sizeOf(context).height,
         itemCount: messages.length,

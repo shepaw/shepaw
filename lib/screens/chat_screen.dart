@@ -43,6 +43,7 @@ import '../widgets/chat/chat_panel_scope.dart';
 import '../widgets/chat/chat_input_area.dart';
 import '../widgets/chat/chat_message_list.dart';
 import '../widgets/chat/chat_message_minimap.dart';
+import '../widgets/chat/mobile_chat_message_minimap.dart';
 import '../widgets/chat/chat_nav_entry.dart'
     show
         ChatNavEntry,
@@ -244,6 +245,17 @@ class _ChatScreenState extends State<ChatScreen>
   /// highlight/opening-correction work.
   int _navScrollGeneration = 0;
   bool _navControllerDisposed = false;
+
+  /// Drives the mobile minimap rail directly (ValueListenableBuilder inside the
+  /// widget); scroll notifications must not rebuild the whole chat screen.
+  final ValueNotifier<bool> _mobileMinimapScrollActive =
+      ValueNotifier<bool>(false);
+
+  void _setMobileMinimapScrollActive(bool active) {
+    if (!mounted) return;
+    if (_mobileMinimapScrollActive.value == active) return;
+    _mobileMinimapScrollActive.value = active;
+  }
 
   /// True while we drive scroll via jumpTo/scrollTo. Programmatic motion can
   /// emit [UserScrollNotification] and falsely set [_isUserScrolledUp].
@@ -547,6 +559,7 @@ class _ChatScreenState extends State<ChatScreen>
     _channelActivitySubscription?.cancel();
     _otherSessionsUnreadDebounce?.cancel();
     _hasOtherSessionsUnread.dispose();
+    _mobileMinimapScrollActive.dispose();
     _controller.removeListener(_onControllerChanged);
     _navControllerDisposed = true;
     _controller.dispose();
@@ -4506,6 +4519,13 @@ class _ChatScreenState extends State<ChatScreen>
                   final showMinimap =
                       LayoutUtils.isDesktopLayout(context) &&
                           navIndex.entries.length >= 3;
+                  final showMobileMinimap =
+                      !isDesktop && navIndex.entries.length >= 3;
+                  // Keep bubbles clear of the touch minimap's edge strip; its
+                  // long press must not steal the bubble long-press menu.
+                  final mobileMinimapRightPadding = showMobileMinimap
+                      ? MobileChatMessageMinimap.reservedRightPadding(context)
+                      : 16.0;
                   return Stack(
                     key: _messageStackKey,
                     children: [
@@ -4544,6 +4564,7 @@ class _ChatScreenState extends State<ChatScreen>
                                   notification.metrics;
                               if (notification is ScrollStartNotification) {
                                 _isScrollActive = true;
+                                _setMobileMinimapScrollActive(true);
                                 if (notification.dragDetails != null &&
                                     _isProgrammaticScrolling) {
                                   _isProgrammaticScrolling = false;
@@ -4559,6 +4580,7 @@ class _ChatScreenState extends State<ChatScreen>
                                   is ScrollEndNotification) {
                                 _onScrollEnd(notification.metrics);
                                 _isScrollActive = false;
+                                _setMobileMinimapScrollActive(false);
                                 if (_pendingHistoryReload) {
                                   _pendingHistoryReload = false;
                                   unawaited(
@@ -4671,6 +4693,7 @@ class _ChatScreenState extends State<ChatScreen>
                                   scrollOffsetController:
                                       _scrollOffsetController,
                                   leftPadding: showMinimap ? 42 : 16,
+                                  rightPadding: mobileMinimapRightPadding,
                                   navIndex: navIndex,
                                 ),
                             ),
@@ -4701,6 +4724,27 @@ class _ChatScreenState extends State<ChatScreen>
                           unawaited(_maybeLoadOlderMessages(force: true));
                         },
                         isAtBottom: _streamingScrollAnchor.isAtBottom,
+                      ),
+                    ),
+                  if (showMobileMinimap)
+                    Positioned.fill(
+                      child: MobileChatMessageMinimap(
+                        navIndex: navIndex,
+                        itemPositionsListener: _itemPositionsListener,
+                        isAtBottom: _streamingScrollAnchor.isAtBottom,
+                        scrollActive: _mobileMinimapScrollActive,
+                        hasMoreOlderMessages:
+                            c.hasMoreOlderMessagesNotifier,
+                        olderMessagesLoading: c.olderMessagesLoading,
+                        metadataRevision: c.messageMetadataRevision,
+                        onSelectEntry: (entry) =>
+                            unawaited(_scrollToNavEntry(entry)),
+                        onScrubEntry: _jumpToNavEntry,
+                        onEngageUserScrolledUp: _engageUserScrolledUp,
+                        onLoadOlder: () {
+                          _engageUserScrolledUp();
+                          unawaited(_maybeLoadOlderMessages(force: true));
+                        },
                       ),
                     ),
                   if (_isUserScrolledUp)
