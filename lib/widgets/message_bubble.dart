@@ -1090,8 +1090,9 @@ class MessageBubble extends StatelessWidget {
             if (hasAnswer) {
               children.add(const SizedBox(height: 8));
               children.add(answerWidget);
-              final liveSteps =
-                  ProgressStep.parseList(message.metadata?['progress_steps']);
+              final liveSteps = isStreaming
+                  ? ProgressStep.parseList(message.metadata?['progress_steps'])
+                  : const <ProgressStep>[];
               final interleavedRunning = isStreaming &&
                   liveSteps.isNotEmpty &&
                   (message.metadata?['collapsible'] == true ||

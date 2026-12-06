@@ -18,7 +18,7 @@ import '../../theme/app_theme.dart';
 import 'chat_nav_entry.dart';
 
 /// How long the rail stays after a manual scroll or a pointer leaves it.
-const Duration chatMinimapRailLinger = Duration(milliseconds: 1200);
+const Duration chatMinimapRailLinger = Duration(seconds: 3);
 
 typedef ChatNavEntryCallback = void Function(ChatNavEntry entry);
 typedef ChatNavBottomResolver = bool Function(Iterable<ItemPosition> positions);

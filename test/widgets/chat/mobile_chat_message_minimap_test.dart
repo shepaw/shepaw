@@ -200,12 +200,14 @@ void main() {
     await tester.pumpWidget(harness.app(scrolling: true));
     harness.scrollActive.value = false;
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 1000));
+    final almostExpired =
+        chatMinimapRailLinger - const Duration(milliseconds: 200);
+    await tester.pump(almostExpired);
     expect(find.byKey(_Harness.railKey), findsOneWidget);
 
     await tester.tapAt(tester.getCenter(find.byKey(_Harness.edgeKey)));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 1000));
+    await tester.pump(almostExpired);
     expect(find.byKey(_Harness.railKey), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byKey(_Harness.railKey), findsNothing);
@@ -593,7 +595,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('iOS 左侧导航条上纵向滑动带右偏时不触发页面侧滑返回，纯横向右滑仍可返回且取消预览',
+  testWidgets('iOS 左侧导航条上纵向滑动带右偏时不触发页面侧滑返回，斜向右滑返回也不误触导航条',
       (tester) async {
     final harness = _Harness();
     harness.scrollActive.value = true;
@@ -630,7 +632,7 @@ void main() {
     final scrub = await tester.startGesture(const Offset(10, 200));
     await tester.pump();
     for (var i = 0; i < 12; i++) {
-      await scrub.moveBy(const Offset(4, 10));
+      await scrub.moveBy(const Offset(4, 12));
       await tester.pump();
       expect(chatRoute.popGestureInProgress, isFalse);
     }
@@ -643,16 +645,30 @@ void main() {
     expect(find.byKey(_Harness.railKey), findsOneWidget);
     expect(harness.selected, hasLength(1));
 
-    // 2. 纯横向右滑返回：导航条让位并收起预览，不触发跳转，页面正常侧滑返回。
+    // 2. 导航条松手跳转完成后（scrollActive 已经为 false，但导航条仍在停留期），
+    //    列表位置变化会同步刷新高亮刻度。
+    harness.scrollActive.value = false;
+    await tester.pump();
+    final positions = harness.positions.itemPositions
+        as ValueNotifier<Iterable<ItemPosition>>;
+    positions.value = const <ItemPosition>[
+      ItemPosition(index: 5, itemLeadingEdge: 0.40, itemTrailingEdge: 0.85),
+    ];
+    await tester.pump();
+    expect(_painter(tester).activeIndex, 4);
+
+    // 3. 自然的左侧系统返回滑动（略带纵向偏斜 dx=12, dy=5）：全程不弹出预览卡、
+    //    不被导航条劫持，页面正常侧滑返回。
     harness.selected.clear();
     final backSwipe = await tester.startGesture(const Offset(10, 200));
-    await tester.pump();
-    for (var i = 0; i < 20; i++) {
-      await backSwipe.moveBy(const Offset(25, 0));
-      await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    for (var i = 0; i < 40; i++) {
+      await backSwipe.moveBy(const Offset(12, 5));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(find.byKey(const Key('chat_mobile_minimap_preview')),
+          findsNothing);
     }
     expect(chatRoute.popGestureInProgress, isTrue);
-    expect(find.byKey(const Key('chat_mobile_minimap_preview')), findsNothing);
     await backSwipe.up();
     await tester.pumpAndSettle();
 

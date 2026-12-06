@@ -86,6 +86,12 @@ class _MobileChatMessageMinimapState
   static const double _olderHintHeight = 14.0;
   static const double _newerHintHeight = 14.0;
 
+  /// Brief delay before showing expanded ticks / preview on touchdown so a
+  /// left-edge system back-swipe or right-drawer swipe never flashes the rail
+  /// preview before horizontal movement rejects it. Vertical scrubbing opens
+  /// immediately without waiting for this timer.
+  static const Duration _pressFeedbackDelay = Duration(milliseconds: 80);
+
   bool _interacting = false;
   bool _olderHintActive = false;
   bool _hasMoreOlder = false;
@@ -123,6 +129,8 @@ class _MobileChatMessageMinimapState
   /// passes with no finger on it and no further scrolling.
   bool _shown = false;
   Timer? _hideTimer;
+  Timer? _pressFeedbackTimer;
+  double? _pendingTouchY;
   bool _engaged = false;
 
   @override
@@ -145,6 +153,7 @@ class _MobileChatMessageMinimapState
     _attachedPositionsListener?.itemPositions
         .removeListener(_onPositionsChanged);
     _hideTimer?.cancel();
+    _pressFeedbackTimer?.cancel();
     super.dispose();
   }
 
@@ -240,8 +249,11 @@ class _MobileChatMessageMinimapState
 
   void _onPositionsChanged() {
     // Do zero work when the rail is hidden (idle / streaming) or frozen during
-    // an active scrub.
-    if (!mounted || _interacting || !widget.scrollActive.value) return;
+    // an active scrub. Keep updating while the rail lingers after a minimap
+    // jump so the active tick moves to the newly landed message.
+    if (!mounted || _interacting || !(_shown || widget.scrollActive.value)) {
+      return;
+    }
     final next = _resolveActiveIndex();
     if (next == _activeFullIndex) return;
     _activeFullIndex = next;
@@ -465,6 +477,8 @@ class _MobileChatMessageMinimapState
             (_MobileMinimapGestureRecognizer instance) {
               instance
                 ..onTouchStart = _onTouchStart
+                ..onVerticalClaim = _onVerticalClaim
+                ..onHorizontalBias = _onHorizontalBias
                 ..onTouchMove = _onTouchMove
                 ..onTouchEnd = _onTouchEnd
                 ..onTouchCancel = _onTouchCancel;
@@ -478,22 +492,53 @@ class _MobileChatMessageMinimapState
 
   void _onTouchStart(Offset localPosition) {
     _hideTimer?.cancel();
-    _beginTouch(_trackLocalY(localPosition.dy));
+    _pressFeedbackTimer?.cancel();
+    final localY = _trackLocalY(localPosition.dy);
+    _pendingTouchY = localY;
+    _pressFeedbackTimer = Timer(_pressFeedbackDelay, () {
+      _pressFeedbackTimer = null;
+      if (!mounted || _interacting) return;
+      final pendingY = _pendingTouchY;
+      if (pendingY == null) return;
+      _beginTouch(pendingY);
+    });
+  }
+
+  void _onVerticalClaim(Offset localPosition) {
+    _pressFeedbackTimer?.cancel();
+    _pressFeedbackTimer = null;
+    if (!_interacting) {
+      _beginTouch(_trackLocalY(localPosition.dy));
+    }
+  }
+
+  void _onHorizontalBias() {
+    _pressFeedbackTimer?.cancel();
+    _pressFeedbackTimer = null;
   }
 
   void _onTouchMove(Offset localPosition, bool exceededTouchSlop) {
+    final localY = _trackLocalY(localPosition.dy);
+    _pendingTouchY = localY;
     if (exceededTouchSlop) {
       _engageIfNeeded();
     }
     if (_interacting) {
-      _updatePointer(_trackLocalY(localPosition.dy));
+      _updatePointer(localY);
     }
   }
 
   void _onTouchEnd(Offset localPosition) {
+    _pressFeedbackTimer?.cancel();
+    _pressFeedbackTimer = null;
+    _pendingTouchY = null;
+    final localY = _trackLocalY(localPosition.dy);
+    if (!_interacting) {
+      _beginTouch(localY);
+    }
     if (_interacting) {
       _engageIfNeeded();
-      _updatePointer(_trackLocalY(localPosition.dy));
+      _updatePointer(localY);
       _finishInteraction(select: true);
     } else {
       _scheduleHide();
@@ -501,6 +546,9 @@ class _MobileChatMessageMinimapState
   }
 
   void _onTouchCancel() {
+    _pressFeedbackTimer?.cancel();
+    _pressFeedbackTimer = null;
+    _pendingTouchY = null;
     if (_interacting) {
       _finishInteraction(select: false);
     } else {
@@ -739,12 +787,17 @@ class _TrackLayout {
 class _MobileMinimapGestureRecognizer extends OneSequenceGestureRecognizer {
   _MobileMinimapGestureRecognizer({super.debugOwner});
 
-  /// Vertical movement at which the rail claims the arena — well below
-  /// `kTouchSlop` (18px) so vertical or slightly diagonal scrubbing beats
-  /// `_CupertinoBackGestureDetector` before horizontal drift can trigger a pop.
-  static const double _verticalClaimSlop = 6.0;
+  /// Vertical movement at which the rail claims the arena — below `kTouchSlop`
+  /// (18px) so genuine vertical scrubbing beats `_CupertinoBackGestureDetector`
+  /// before thumb drift reaches 18px horizontally, while requiring vertical
+  /// dominance so natural left-edge back swipes are never hijacked.
+  static const double _verticalClaimSlop = 10.0;
+  static const double _horizontalBiasSlop = 6.0;
+  static const double _verticalDominanceRatio = 1.2;
 
   void Function(Offset localPosition)? onTouchStart;
+  void Function(Offset localPosition)? onVerticalClaim;
+  VoidCallback? onHorizontalBias;
   void Function(Offset localPosition, bool exceededTouchSlop)? onTouchMove;
   void Function(Offset localPosition)? onTouchEnd;
   VoidCallback? onTouchCancel;
@@ -780,17 +833,13 @@ class _MobileMinimapGestureRecognizer extends OneSequenceGestureRecognizer {
       final absDy = delta.dy.abs();
 
       if (!_resolved) {
-        // Rightward drift competes with iOS left-edge swipe-back (left 20px,
-        // 18px horizontal slop). Allow up to 2:1 horizontal-to-vertical slant
-        // on rightward moves to claim for the rail once dy reaches 6px, while
-        // keeping leftward diagonal moves available to DrawerSwipeDetector.
-        final isVerticalClaim = delta.dx >= 0
-            ? absDy >= _verticalClaimSlop && absDy >= absDx * 0.5
-            : absDy >= _verticalClaimSlop && absDy >= absDx;
-        if (isVerticalClaim) {
+        if (absDy >= _verticalClaimSlop &&
+            absDy > absDx * _verticalDominanceRatio) {
           _resolved = true;
           _accepted = true;
           resolvePointer(event.pointer, GestureDisposition.accepted);
+          if (_activePointer != event.pointer) return;
+          onVerticalClaim?.call(event.localPosition);
         } else if (absDx > kTouchSlop && absDx > absDy) {
           final pointer = event.pointer;
           _reset();
@@ -798,6 +847,8 @@ class _MobileMinimapGestureRecognizer extends OneSequenceGestureRecognizer {
           resolvePointer(pointer, GestureDisposition.rejected);
           onTouchCancel?.call();
           return;
+        } else if (absDx >= _horizontalBiasSlop && absDx > absDy) {
+          onHorizontalBias?.call();
         }
       }
 

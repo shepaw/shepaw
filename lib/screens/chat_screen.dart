@@ -219,6 +219,8 @@ class _ChatScreenState extends State<ChatScreen>
 
   // Scroll state (UI-bound)
   bool _isUserScrolledUp = false;
+  final ValueNotifier<({bool visible, int unread})> _scrollToBottomState =
+      ValueNotifier<({bool visible, int unread})>((visible: false, unread: 0));
   final _streamingScrollAnchor = StreamingScrollAnchor();
 
   /// True while the user has an active pointer (finger or mouse button) down on
@@ -244,6 +246,7 @@ class _ChatScreenState extends State<ChatScreen>
   /// Serializes smooth scroll requests; a newer request invalidates older
   /// highlight/opening-correction work.
   int _navScrollGeneration = 0;
+  bool _navScrollAnimationInFlight = false;
   bool _navControllerDisposed = false;
 
   /// True while the user is dragging or wheeling the message list. Both rails
@@ -560,6 +563,7 @@ class _ChatScreenState extends State<ChatScreen>
     _channelActivitySubscription?.cancel();
     _otherSessionsUnreadDebounce?.cancel();
     _hasOtherSessionsUnread.dispose();
+    _scrollToBottomState.dispose();
     _mobileMinimapScrollActive.dispose();
     _minimapWheelIdle?.cancel();
     _controller.removeListener(_onControllerChanged);
@@ -1135,10 +1139,16 @@ class _ChatScreenState extends State<ChatScreen>
   /// `ItemScrollController` has no cancel API, but `jumpTo` calls the package's
   /// internal `_stopScroll`; using the first visible item's leading edge makes
   /// that stop effectively position-preserving.
-  void _cancelInFlightScrollAnimation() {
-    if (!_itemScrollController.isAttached) return;
+  ///
+  /// Returns `true` when an in-flight animation was actually stopped via
+  /// `jumpTo`, so callers that immediately follow up with `scrollTo` can wait
+  /// one frame for `PositionedList` to lay out its updated anchor.
+  bool _cancelInFlightScrollAnimation() {
+    if (!_navScrollAnimationInFlight || !_itemScrollController.isAttached) {
+      return false;
+    }
     final positions = _itemPositionsListener.itemPositions.value;
-    if (positions.isEmpty) return;
+    if (positions.isEmpty) return false;
     // Use an item whose leading edge is actually inside the viewport; clamping
     // a negative edge to 0 would move the list, and positions.first is not
     // guaranteed to be that item.
@@ -1152,15 +1162,27 @@ class _ChatScreenState extends State<ChatScreen>
         anchor = position;
       }
     }
-    if (anchor == null) return;
+    if (anchor == null) return false;
     try {
+      _lastUserScrollDirection = ScrollDirection.idle;
       _currentAnchorIndex = anchor.index;
+      _beginProgrammaticScroll();
       _itemScrollController.jumpTo(
         index: anchor.index,
         alignment: anchor.itemLeadingEdge,
       );
+      return true;
     } catch (_) {
       // The positioned list may be transitioning; the new navigation retries.
+      return false;
+    }
+  }
+
+  void _syncScrollToBottomButton() {
+    if (!mounted) return;
+    final next = (visible: _isUserScrolledUp, unread: _unreadMessageCount);
+    if (_scrollToBottomState.value != next) {
+      _scrollToBottomState.value = next;
     }
   }
 
@@ -1170,24 +1192,24 @@ class _ChatScreenState extends State<ChatScreen>
     _programmaticScrollClearTimer?.cancel();
     _streamingScrollAnchor.isUserScrolledUp = true;
     if (!_isUserScrolledUp) {
-      // Update synchronously before setState so controller callbacks in the
-      // same frame observe the updated state immediately.
+      // Update synchronously before notifying the button so controller
+      // callbacks in the same frame observe the updated state immediately,
+      // without rebuilding the whole ChatScreen during the first scroll frame.
       _isUserScrolledUp = true;
       _controller.isUserScrolledUp = true;
-      if (mounted) setState(() {});
+      _syncScrollToBottomButton();
     }
   }
 
   void _clearScrolledUpState({bool notify = true}) {
-    // 值没变就不 setState：itemPositions 在惯性滚动中高频触发，空转的
-    // setState 会让整个页面跟着白跑。
+    // 值没变就不通知：itemPositions 在惯性滚动中高频触发。
     final unchanged = !_isUserScrolledUp && _unreadMessageCount == 0;
     _isUserScrolledUp = false;
     _unreadMessageCount = 0;
     _controller.isUserScrolledUp = false;
     _streamingScrollAnchor.isUserScrolledUp = false;
     _streamingScrollAnchor.clearPendingDelta();
-    if (notify && !unchanged && mounted) setState(() {});
+    if (notify && !unchanged) _syncScrollToBottomButton();
   }
 
   void _jumpToIndex(int index, {double alignment = 0.0}) {
@@ -1235,7 +1257,10 @@ class _ChatScreenState extends State<ChatScreen>
 
     void settle() {
       if (!mounted || generation != _programmaticScrollGeneration) return;
-      if (_isAtBottom() || DateTime.now().difference(startedAt) >= maxWait) {
+      final settledAtBottom = _currentAnchorIndex == 0 &&
+          !_navScrollAnimationInFlight &&
+          _isAtBottom();
+      if (settledAtBottom || DateTime.now().difference(startedAt) >= maxWait) {
         _isProgrammaticScrolling = false;
         return;
       }
@@ -1256,7 +1281,11 @@ class _ChatScreenState extends State<ChatScreen>
       _clearScrolledUpState();
       _scheduleMarkMessagesAsRead();
     }
-    unawaited(_maybeLoadOlderMessages());
+    if (_controller.hasMoreOlderMessages &&
+        !_controller.isLoadingOlderMessages &&
+        !_liveFollowStreaming) {
+      unawaited(_maybeLoadOlderMessages());
+    }
   }
 
   /// When the user scrolls near the oldest loaded edge, prepend the next page
@@ -1370,10 +1399,14 @@ class _ChatScreenState extends State<ChatScreen>
 
   void _onScrollEnd(ScrollMetrics metrics) {
     // Capture whether this end-of-scroll belongs to a user gesture before the
-    // direction is reset; a programmatic jump to index 0 must not cancel itself.
+    // direction is reset; a programmatic jump must not cancel itself or snap
+    // back to index 0 when navigating away from the bottom.
     final wasUserScrolling = _isPointerDown ||
         _lastUserScrollDirection != ScrollDirection.idle;
     _lastUserScrollDirection = ScrollDirection.idle;
+    if (_isProgrammaticScrolling && !_isPointerDown) {
+      return;
+    }
     // When the user finishes scrolling and the list is at the very bottom
     // (pixels within tolerance of minScrollExtent and index 0's bottom edge
     // visible), clear the scrolled-up state.
@@ -1437,9 +1470,8 @@ class _ChatScreenState extends State<ChatScreen>
     if (_controller.messages.isEmpty) return;
     if (!force && (_isUserScrolledUp || _isPointerDown)) {
       if (isNewMessage) {
-        setState(() {
-          _unreadMessageCount++;
-        });
+        _unreadMessageCount++;
+        _syncScrollToBottomButton();
       }
       return;
     }
@@ -1558,7 +1590,12 @@ class _ChatScreenState extends State<ChatScreen>
 
   Future<void> _scrollToMessage(String messageId) async {
     final generation = ++_navScrollGeneration;
-    _cancelInFlightScrollAnimation();
+    _lastUserScrollDirection = ScrollDirection.idle;
+    final stopped = _cancelInFlightScrollAnimation();
+    if (stopped) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!_isCurrentNavScroll(generation)) return;
+    }
     final messagesBefore = _controller.messages;
     final lengthBefore = messagesBefore.length;
     final loaded = await _controller.ensureMessageLoaded(messageId);
@@ -1607,7 +1644,12 @@ class _ChatScreenState extends State<ChatScreen>
 
   Future<void> _scrollToNavEntry(ChatNavEntry entry) async {
     final generation = ++_navScrollGeneration;
-    _cancelInFlightScrollAnimation();
+    _lastUserScrollDirection = ScrollDirection.idle;
+    final stopped = _cancelInFlightScrollAnimation();
+    if (stopped) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!_isCurrentNavScroll(generation)) return;
+    }
     final currentIndex = _currentNavDisplayIndex(entry);
     if (currentIndex < 0) return;
     await _scrollToReversedIndex(
@@ -1786,6 +1828,7 @@ class _ChatScreenState extends State<ChatScreen>
   }) async {
     if (!_isCurrentNavScroll(generation)) return false;
     if (offset <= 1) return true;
+    _navScrollAnimationInFlight = true;
     try {
       _beginProgrammaticScroll();
       await _scrollOffsetController.animateScroll(
@@ -1797,6 +1840,8 @@ class _ChatScreenState extends State<ChatScreen>
     } catch (_) {
       await WidgetsBinding.instance.endOfFrame;
       return false;
+    } finally {
+      _navScrollAnimationInFlight = false;
     }
   }
 
@@ -1805,6 +1850,7 @@ class _ChatScreenState extends State<ChatScreen>
     double alignment,
     Duration duration,
   ) async {
+    _navScrollAnimationInFlight = true;
     try {
       _currentAnchorIndex = index;
       await _itemScrollController.scrollTo(
@@ -1817,6 +1863,8 @@ class _ChatScreenState extends State<ChatScreen>
     } catch (_) {
       await WidgetsBinding.instance.endOfFrame;
       return false;
+    } finally {
+      _navScrollAnimationInFlight = false;
     }
   }
 
@@ -4774,16 +4822,23 @@ class _ChatScreenState extends State<ChatScreen>
                         },
                       ),
                     ),
-                  if (_isUserScrolledUp)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 12,
-                      child: Align(
-                        alignment: Alignment.bottomCenter,
-                        child: _buildScrollToBottomButton(),
-                      ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 12,
+                    child: ValueListenableBuilder<({bool visible, int unread})>(
+                      valueListenable: _scrollToBottomState,
+                      builder: (context, state, _) {
+                        if (!state.visible) return const SizedBox.shrink();
+                        return Align(
+                          alignment: Alignment.bottomCenter,
+                          child: _buildScrollToBottomButton(
+                            unreadCount: state.unread,
+                          ),
+                        );
+                      },
                     ),
+                  ),
                   ValueListenableBuilder<bool>(
                     valueListenable: _controller.olderMessagesLoading,
                     builder: (context, loading, child) =>
@@ -5847,7 +5902,7 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
-  Widget _buildScrollToBottomButton() {
+  Widget _buildScrollToBottomButton({required int unreadCount}) {
     final isStreaming = _controller.streamingMessageId != null ||
         _controller.groupStreamingMessageIds.isNotEmpty;
     return GestureDetector(
@@ -5878,14 +5933,14 @@ class _ChatScreenState extends State<ChatScreen>
               ),
               const SizedBox(width: 6),
             ],
-            if (_unreadMessageCount > 0) ...[
+            if (unreadCount > 0) ...[
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
                     color: Theme.of(context).primaryColor,
                     borderRadius: BorderRadius.circular(10)),
                 child: Text(
-                  _unreadMessageCount > 99 ? '99+' : '$_unreadMessageCount',
+                  unreadCount > 99 ? '99+' : '$unreadCount',
                   style: const TextStyle(
                       color: Colors.white,
                       fontSize: 11,
